@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 import rl "vendor:raylib"
@@ -87,7 +88,7 @@ run :: proc() {
 	app := new_app()
 
 	rl.InitWindow(1200, 840, "heightmap2bls")
-	rl.SetWindowMinSize(960, 700)
+	rl.SetWindowMinSize(960, 760)
 	rl.SetTargetFPS(60)
 
 	for !rl.WindowShouldClose() {
@@ -203,15 +204,15 @@ frame :: proc(app: ^App) {
 	draw_label("heightmap2bls", panel.x + 16, 16, col_white)
 	draw_label("heightmap + colour map -> blockland .bls", panel.x + 16, 34, col_text_dim)
 
-	// --- file rows -----------------------------------------------------------
+	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
-	row.y = 64
+	row.y = 72
 	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap")
-	row.y += 38
+	row.y += 46
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap")
-	row.y += 38
+	row.y += 46
 	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset")
-	row.y += 38
+	row.y += 46
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
 
 	// --- parameters ----------------------------------------------------------
@@ -418,6 +419,8 @@ generate_bls :: proc(app: ^App) {
 	status, ok := hm.generate(params)
 	secs := time.duration_seconds(time.since(start))
 	app.gen_secs = secs
-	app.status = strings.clone(status)
+	// Status shows the file name only; full paths would overrun the panel.
+	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
+	app.status = strings.clone(short)
 	log.infof("generate: ok=%v %s (%.2fs)", ok, status, secs)
 }
