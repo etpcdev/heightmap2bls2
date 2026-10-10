@@ -352,6 +352,24 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   Ctrl+V paste, per-frame temp reset. Revalidated: 0 overlaps, pitches 0.5/2.0,
   Linecount exact on all presets.
 
+## 17. Git workflow (local repo at the project root, branch `main`)
+
+- The repo tracks everything (code, `res/` test maps, `example/` reference).
+  Ignored (see `.gitignore`): regenerable outputs (`hm2bls/out/`,
+  `example/.../out/`), `__pycache__`, locally built binaries, editor junk.
+- `main` must always build (`odin check hm2bls` clean) and generate valid saves.
+- New features and fixes are developed on short-lived branches
+  (`feat/<name>`, `fix/<name>`) cut from `main`.
+- A branch merges to `main` only after it is tested and working:
+  1. `odin check hm2bls` clean + full `odin build hm2bls` succeeds;
+  2. headless generation succeeds for every affected preset and the output
+      passes the structural checks (header, 64 colours, `Linecount`,
+      field counts, CRLF, zero brick-volume overlaps);
+  3. GUI smoke: window runs and exits with no segfault.
+- Commit after each completed piece of work with a descriptive message;
+  never commit a red tree. Commit the AGENTS.md progress-log update
+  together with the change it describes.
+
 ## 14. Out of scope / non-goals
 
 - No terrain mesh output, no Brickadia `.brs`, no parsing of arbitrary existing saves
