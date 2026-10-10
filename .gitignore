@@ -1,0 +1,20 @@
+# Generated output saves (regenerable via the Generate button)
+hm2bls/out/
+example/heightmap2bls/out/
+
+# Python bytecode from the reference implementation
+__pycache__/
+*.pyc
+*.pyo
+
+# Locally built binaries
+hm2bls_test
+smoke_bin
+hmtest_bin
+*.exe
+
+# Editor / OS leftovers
+.vscode/
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,291 @@
+package gui
+
+import "core:c"
+import "core:fmt"
+import "core:math"
+import "core:strings"
+import "core:unicode/utf8"
+import rl "vendor:raylib"
+
+// ---------------------------------------------------------------------------
+// Basic types
+// ---------------------------------------------------------------------------
+
+Rect :: struct {
+	x: int,
+	y: int,
+	w: int,
+	h: int,
+}
+
+// UI is the per-frame immediate-mode context shared by all widgets.
+UI :: struct {
+	focus:          int, // id of the focused widget (0 = none)
+	mouse_pos:      rl.Vector2,
+	mouse_down:     bool,
+	mouse_clicked:  bool,
+	mouse_released: bool,
+}
+
+// Theme --------------------------------------------------------------------
+
+col_bg           :: rl.Color{24, 25, 29, 255}
+col_panel        :: rl.Color{33, 35, 41, 255}
+col_border       :: rl.Color{55, 58, 66, 255}
+col_field_bg     :: rl.Color{21, 22, 26, 255}
+col_field_focus  :: rl.Color{70, 130, 230, 255}
+col_text         :: rl.Color{214, 217, 224, 255}
+col_text_dim     :: rl.Color{120, 123, 132, 255}
+col_accent       :: rl.Color{60, 120, 220, 255}
+col_accent_hover :: rl.Color{80, 140, 240, 255}
+col_white        :: rl.Color{255, 255, 255, 255}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+new_ui :: proc() -> UI {
+	pos := rl.GetMousePosition()
+	return UI {
+		mouse_pos = pos,
+		mouse_down = rl.IsMouseButtonDown(rl.MouseButton.LEFT),
+		mouse_clicked = rl.IsMouseButtonPressed(rl.MouseButton.LEFT),
+		mouse_released = rl.IsMouseButtonReleased(rl.MouseButton.LEFT),
+	}
+}
+
+// Call at the start of each frame: any click clears text focus before
+// widgets get a chance to claim it.
+steal_focus :: proc(ui: ^UI) {
+	if ui.mouse_clicked {
+		ui.focus = 0
+	}
+}
+
+point_in :: proc(p: rl.Vector2, r: Rect) -> bool {
+	px := int(math.floor(p.x))
+	py := int(math.floor(p.y))
+	return px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+}
+
+draw_rect :: proc(r: Rect, color: rl.Color) {
+	rl.DrawRectangle(c.int(r.x), c.int(r.y), c.int(r.w), c.int(r.h), color)
+}
+
+draw_rect_outline :: proc(r: Rect, color: rl.Color) {
+	rl.DrawRectangleLines(c.int(r.x), c.int(r.y), c.int(r.w), c.int(r.h), color)
+}
+
+draw_label :: proc(text: string, x, y: int, color := col_text) {
+	c_text := strings.clone_to_cstring(text, context.temp_allocator)
+	rl.DrawText(c_text, c.int(x), c.int(y), 16, color)
+}
+
+// draw_text_centred draws text vertically+horizontally centered inside r.
+draw_text_centred :: proc(r: Rect, text: string, color: rl.Color) {
+	c_text := strings.clone_to_cstring(text, context.temp_allocator)
+	w := int(rl.MeasureText(c_text, 16))
+	rl.DrawText(c_text, c.int(r.x + (r.w - w) / 2), c.int(r.y + (r.h - 16) / 2), 16, color)
+}
+
+// ---------------------------------------------------------------------------
+// Widgets
+// ---------------------------------------------------------------------------
+
+// button returns true the frame the mouse is released inside it.
+button :: proc(ui: ^UI, r: Rect, text: string, hovered_bg := col_field_bg, text_color := col_text) -> bool {
+	hover := point_in(ui.mouse_pos, r)
+	bg := hovered_bg
+	if hover {
+		bg = col_accent_hover
+	}
+	draw_rect(r, bg)
+	draw_rect_outline(r, col_border)
+	draw_text_centred(r, text, text_color)
+	return hover && ui.mouse_released
+}
+
+// checkbox draws a 16x16 box with a label to its right; toggles value on click.
+checkbox :: proc(ui: ^UI, r: Rect, label: string, value: ^bool) {
+	box := Rect{x = r.x, y = r.y, w = 16, h = 16}
+	hover := point_in(ui.mouse_pos, box)
+	click := hover && ui.mouse_released
+
+	bg := col_field_bg
+	border := col_border
+	if hover {
+		border = col_accent
+	}
+	if value^ {
+		bg = col_accent
+	}
+	draw_rect(box, bg)
+	draw_rect_outline(box, border)
+	draw_label(label, r.x + 22, r.y)
+
+	if click {
+		value^ = !value^
+	}
+}
+
+// text_box: editable string field.
+//  - id: unique widget id used for focus tracking
+//  - cursor: caret position (in bytes; ASCII paths), persisted by the caller
+// returns true if the text was edited this frame.
+text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool {
+	pad_x := 4
+	inner_w := r.w - 2 * pad_x
+
+	edited := false
+
+	// focus on click
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+		ui.focus = id
+		cursor^ = len(text^)
+	}
+
+	if ui.focus == id {
+		// navigation
+		if rl.IsKeyPressed(rl.KeyboardKey.HOME) {
+			cursor^ = 0
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.END) {
+			cursor^ = len(text^)
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.LEFT) {
+			if cursor^ > 0 {
+				cursor^ -= 1
+			}
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.RIGHT) {
+			if cursor^ < len(text^) {
+				cursor^ += 1
+			}
+		}
+
+		// backspace / delete
+		if rl.IsKeyPressed(rl.KeyboardKey.BACKSPACE) && cursor^ > 0 {
+			text^ = strings.concatenate({text^[ : cursor^-1], text^[cursor^:]}, context.allocator)
+			cursor^ -= 1
+			edited = true
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.DELETE) && cursor^ < len(text^) {
+			text^ = strings.concatenate({text^[ : cursor^], text^[cursor^+1:]}, context.allocator)
+			edited = true
+		}
+
+		// printable characters
+		for char := rl.GetCharPressed(); char != 0; char = rl.GetCharPressed() {
+			if char < 32 {
+				continue
+			}
+			buf, n := utf8.encode_rune(char)
+			ch := string(buf[:n])
+			text^ = strings.concatenate({text^[ : cursor^], ch, text^[cursor^:]}, context.allocator)
+			cursor^ += n
+			edited = true
+		}
+
+		// ctrl+v pastes the clipboard at the caret (handy for file paths)
+		ctrl := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
+		if ctrl && rl.IsKeyPressed(rl.KeyboardKey.V) {
+			clip := rl.GetClipboardText()
+			if clip != nil && len(string(clip)) > 0 {
+				pasted := strings.clone(string(clip), context.temp_allocator)
+				text^ = strings.concatenate({text^[ : cursor^], pasted, text^[cursor^:]}, context.allocator)
+				cursor^ += len(pasted)
+				edited = true
+			}
+		}
+	}
+
+	// clamp cursor
+	if cursor^ < 0 {
+		cursor^ = 0
+	}
+	if cursor^ > len(text^) {
+		cursor^ = len(text^)
+	}
+
+	// draw
+	bg := col_field_bg
+	border := col_border
+	if ui.focus == id {
+		border = col_field_focus
+	}
+	draw_rect(r, bg)
+	draw_rect_outline(r, border)
+
+	// clip to visible width: show the tail (where the caret usually is)
+	start := 0
+	for len(text^[start:]) > 0 {
+		vis := strings.clone_to_cstring(text^[start:], context.temp_allocator)
+		if int(rl.MeasureText(vis, 16)) <= inner_w {
+			break
+		}
+		start += 1
+	}
+	if start > 0 && cursor^ < start {
+		// keep caret visible: shift back to it
+		start = cursor^
+	}
+	vis_all := strings.clone_to_cstring(text^[start:], context.temp_allocator)
+	rl.DrawText(vis_all, c.int(r.x + pad_x), c.int(r.y + (r.h - 16) / 2), 16, col_text)
+
+	// blinking caret
+	if ui.focus == id && int(rl.GetTime() * 4) % 2 == 0 {
+		caret_part := strings.clone_to_cstring(text^[start:cursor^], context.temp_allocator)
+		caret_x := r.x + pad_x + int(rl.MeasureText(caret_part, 16))
+		rl.DrawRectangle(c.int(caret_x), c.int(r.y + 4), 1, c.int(r.h - 8), col_field_focus)
+	}
+
+	return edited
+}
+
+// int_box: integer field. Digits append (capped at 9 digits), backspace pops.
+// returns true if the value changed this frame.
+int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int) -> bool {
+	pad_x := 4
+	inner_w := r.w - 2 * pad_x
+
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+		ui.focus = id
+	}
+
+	changed := false
+
+	if ui.focus == id {
+		for code := rl.GetCharPressed(); code != 0; code = rl.GetCharPressed() {
+			if code >= '0' && code <= '9' && abs(value^) < 100_000_000 {
+				value^ = value^ * 10 + int(code - '0')
+				changed = true
+			}
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.BACKSPACE) {
+			value^ /= 10
+			changed = true
+		}
+	}
+
+	bg := col_field_bg
+	border := col_border
+	if ui.focus == id {
+		border = col_field_focus
+	}
+	draw_rect(r, bg)
+	draw_rect_outline(r, border)
+
+	text := fmt.tprintf("%d", value^)
+	if len(text) > 0 {
+		c_text := strings.clone_to_cstring(text, context.temp_allocator)
+		if int(rl.MeasureText(c_text, 16)) > inner_w {
+			if len(text) > 3 {
+				text = strings.concatenate({"…", text[len(text)-3:]}, context.temp_allocator)
+			}
+		}
+	}
+	c_final := strings.clone_to_cstring(text, context.temp_allocator)
+	rl.DrawText(c_final, c.int(r.x + pad_x), c.int(r.y + (r.h - 16) / 2), 16, col_text)
+
+	return changed
+}

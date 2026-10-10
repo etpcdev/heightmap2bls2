@@ -1,0 +1,370 @@
+package gui
+
+import "core:c"
+import "core:log"
+import "core:math"
+import "core:strings"
+import rl "vendor:raylib"
+import hm "../utils"
+
+// ---------------------------------------------------------------------------
+// App state
+// ---------------------------------------------------------------------------
+
+// widget focus ids
+ID_HM_PATH  :: 1
+ID_CM_PATH  :: 2
+ID_CS_PATH  :: 3
+ID_OUT_PATH :: 4
+ID_W        :: 10
+ID_H        :: 11
+ID_Z        :: 12
+ID_STEP     :: 13
+ID_BLID     :: 14
+
+App :: struct {
+	// file paths (and their caret positions)
+	hm_path:    string,
+	cm_path:    string,
+	cs_path:    string,
+	out_path:   string,
+	hm_cursor:  int,
+	cm_cursor:  int,
+	cs_cursor:  int,
+	out_cursor: int,
+
+	// parameters
+	target_w:    int, // 0 = keep native size
+	target_h:    int, // 0 = keep native size
+	max_z:       int, // 0 = do not rescale height range
+	step:        int, // vertical quantisation in plates (1 = plate, 3 = brick)
+	bl_id:       int,
+	ground:      bool,
+	gapfill:     bool,
+	optimize:    bool,
+	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
+	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall
+
+	status: string,
+
+	// immediate-mode UI state that must survive across frames
+	ui_focus: int,
+
+	// previews
+	hm_loaded: string,
+	cm_loaded: string,
+	hm_img:    hm.ImageRGBA,
+	cm_img:    hm.ImageRGBA,
+	hm_tex:    rl.Texture2D,
+	cm_tex:    rl.Texture2D,
+}
+
+new_app :: proc() -> App {
+	return App{
+		hm_path  = "res/heightmap.png",
+		cm_path  = "res/colormap.png",
+		cs_path  = "../example/heightmap2bls/res/default/colorSet.txt",
+		out_path = "out/map.bls",
+		step     = 1,
+		bl_id    = 999999,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+run :: proc() {
+	app := new_app()
+
+	rl.InitWindow(1200, 780, "heightmap2bls")
+	rl.SetWindowMinSize(960, 640)
+	rl.SetTargetFPS(60)
+
+	for !rl.WindowShouldClose() {
+		free_all(context.temp_allocator)
+		rl.BeginDrawing()
+		rl.ClearBackground(col_bg)
+		frame(&app)
+		rl.EndDrawing()
+	}
+
+	// unload GPU resources BEFORE destroying the GL context
+	app_free(&app)
+	rl.CloseWindow()
+}
+
+app_free :: proc(app: ^App) {
+	if app.hm_tex.id != 0 {
+		rl.UnloadTexture(app.hm_tex)
+	}
+	if app.cm_tex.id != 0 {
+		rl.UnloadTexture(app.cm_tex)
+	}
+	// textures own their pixel data via LoadTextureFromImage, && the stb
+	// image buffers are no longer needed once the textures are gone
+}
+
+// ---------------------------------------------------------------------------
+// Image loading / previews
+// ---------------------------------------------------------------------------
+
+// load_texture loads path into a GPU texture, replacing any previous one.
+// NOTE: the RGBA pixels are owned by the stb allocator (see utils), not by
+// raylib — never pass that buffer to rl.UnloadImage; only the texture itself
+// is raylib's to manage.
+load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
+	// slot: 0 = heightmap, 1 = colormap
+	img, ok := hm.load_image_rgba(path, 0, 0)
+	if !ok {
+		app.status = strings.concatenate({"cannot load: ", path}, context.allocator)
+		return false
+	}
+
+	old_tex := rl.Texture2D{}
+	if slot == 0 {
+		old_tex = app.hm_tex
+	} else {
+		old_tex = app.cm_tex
+	}
+	if old_tex.id != 0 {
+		rl.UnloadTexture(old_tex)
+	}
+
+	tex := rl.LoadTextureFromImage(
+		rl.Image{
+			data = raw_data(img.rgba),
+			width = c.int(img.width),
+			height = c.int(img.height),
+			mipmaps = 1,
+			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
+		},
+	)
+
+	if slot == 0 {
+		app.hm_img = img
+		app.hm_tex = tex
+		app.hm_loaded = path
+	} else {
+		app.cm_img = img
+		app.cm_tex = tex
+		app.cm_loaded = path
+	}
+	return true
+}
+
+refresh_previews :: proc(app: ^App) {
+	if app.hm_path != app.hm_loaded {
+		if app.hm_path == "" {
+			app.hm_loaded = ""
+		} else {
+			load_texture(app, 0, app.hm_path)
+		}
+	}
+	if app.cm_path != app.cm_loaded {
+		if app.cm_path == "" {
+			app.cm_loaded = ""
+		} else {
+			load_texture(app, 1, app.cm_path)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+// ---------------------------------------------------------------------------
+
+frame :: proc(app: ^App) {
+	ui := new_ui()
+	// focus lives in App: a fresh UI each frame would otherwise drop it
+	ui.focus = app.ui_focus
+	steal_focus(&ui)
+
+	screen_w := int(rl.GetScreenWidth())
+	screen_h := int(rl.GetScreenHeight())
+
+	refresh_previews(app)
+
+	panel_w := 380
+	panel := Rect{x = 0, y = 0, w = panel_w, h = screen_h}
+	draw_rect(panel, col_panel)
+	rl.DrawRectangle(c.int(panel_w), 0, 1, c.int(screen_h), col_border)
+
+	// title
+	draw_label("heightmap2bls", panel.x + 16, 16, col_white)
+	draw_label("heightmap + colour map -> blockland .bls", panel.x + 16, 34, col_text_dim)
+
+	// --- file rows -----------------------------------------------------------
+	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
+	row.y = 64
+	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap")
+	row.y += 36
+	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap")
+	row.y += 36
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset")
+	row.y += 36
+	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
+
+	// --- parameters ----------------------------------------------------------
+	row.y += 28
+	draw_label("Width (0 = native)", row.x, row.y, col_text_dim)
+	row.y += 20
+	num_row(&ui, "Width", &app.target_w, ID_W, row)
+	row.y += 32
+	num_row(&ui, "Height", &app.target_h, ID_H, row)
+	row.y += 32
+	num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
+	row.y += 32
+	num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
+	row.y += 32
+	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row)
+
+	// --- toggles -------------------------------------------------------------
+	row.y += 40
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
+	row.y += 24
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+	row.y += 24
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+	row.y += 24
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
+
+	// --- brick preset (radio row) --------------------------------------------
+	row.y += 28
+	draw_label("Brick set", row.x, row.y - 18, col_text_dim)
+	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
+	preset_btn_w := (preset_row.w - 8) / 3
+	preset_names := [3]string{"Default", "Mini 4x4", "Mini Tall"}
+	for i in 0 ..< 3 {
+		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.preset == hm.Brick_Preset(i) {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(&ui, b, preset_names[i], bg, fg) {
+			app.preset = hm.Brick_Preset(i)
+		}
+	}
+
+	// --- generate ------------------------------------------------------------
+	row.y += 36
+	generate := Rect{x = row.x, y = row.y, w = row.w, h = 40}
+	if button(&ui, generate, "Generate .bls", col_accent, col_white) {
+		generate_bls(app)
+	}
+
+	// status
+	row.y += 52
+	draw_label(app.status, row.x, row.y, col_text_dim)
+
+	// --- preview area --------------------------------------------------------
+	pad := 12
+	preview := Rect{x = panel_w + pad, y = pad, w = screen_w - panel_w - 2 * pad, h = screen_h - 2 * pad}
+	if preview.w < 200 {
+		preview.w = 0
+	}
+	if preview.w > 0 {
+		half := preview.w / 2
+		left := Rect{x = preview.x, y = preview.y, w = half - pad, h = preview.h}
+		right := Rect{x = left.x + left.w + 2 * pad, y = preview.y, w = half - pad, h = preview.h}
+		draw_preview(&ui, left, "heightmap", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path)
+		draw_preview(&ui, right, "colormap", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path)
+	}
+
+	app.ui_focus = ui.focus
+}
+
+file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string) {
+	draw_label(label, row.x, row.y - 18, col_text_dim)
+	browse_w := 30
+	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4, h = row.h}
+	_ = text_box(ui, id, box, path, cursor)
+	btn := Rect{x = box.x + box.w + 4, y = row.y, w = browse_w, h = row.h}
+	if button(ui, btn, "...", col_field_bg, col_text) {
+		if sel, ok := browse_file(title, path^, is_save); ok {
+			path^ = sel
+			cursor^ = len(sel)
+		} else if dialog_tool() == .None {
+			app.status = "no system file dialog found (install zenity)"
+		}
+	}
+}
+
+num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
+	draw_label(label, row.x, row.y - 18, col_text_dim)
+	box := Rect{x = row.x, y = row.y, w = row.w, h = row.h}
+	_ = int_box(ui, id, box, value)
+}
+
+// draw_preview renders one preview slot (title + fitted image || placeholder).
+draw_preview :: proc(
+	ui: ^UI,
+	r: Rect,
+	title: string,
+	loaded: ^string,
+	img: ^hm.ImageRGBA,
+	tex: ^rl.Texture2D,
+	path: ^string,
+) {
+	_ = ui
+	draw_rect_outline(r, col_border)
+
+	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
+	if loaded^ == "" {
+		draw_label("no file", inner.x + 8, inner.y + 8, col_text_dim)
+		return
+	}
+	if img == nil || img.rgba == nil || tex == nil || tex.id == 0 {
+		draw_label("not loaded", inner.x + 8, inner.y + 8, col_text_dim)
+		return
+	}
+
+	// fit image into the slot, preserving aspect ratio
+	fit_w := f32(inner.w) / f32(img.width)
+	fit_h := f32(inner.h) / f32(img.height)
+	scale := math.min(fit_w, fit_h)
+	ox := f32(inner.x) + (f32(inner.w) - f32(img.width) * scale) / 2
+	oy := f32(inner.y) + (f32(inner.h) - f32(img.height) * scale) / 2
+
+	rl.DrawTextureEx(tex^, rl.Vector2{ox, oy}, 0, scale, col_white)
+	// checkerboard-style base under the image is unnecessary: terrain images
+	// are opaque; just draw a subtle border around the fitted area
+	fw := int(math.floor(f32(img.width) * scale))
+	fh := int(math.floor(f32(img.height) * scale))
+	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+
+	// caption
+	draw_label(strings.concatenate({title, ": ", path^}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+}
+
+// ---------------------------------------------------------------------------
+// Generation (placeholder until the pipeline lands)
+// ---------------------------------------------------------------------------
+
+generate_bls :: proc(app: ^App) {
+	if app.hm_path == "" {
+		app.status = "no heightmap selected"
+		return
+	}
+	params := hm.Generate_Params{
+		hm_path     = app.hm_path,
+		cm_path     = app.cm_path,
+		cs_path     = app.cs_path,
+		out_path    = app.out_path,
+		target_w    = app.target_w,
+		target_h    = app.target_h,
+		max_z       = app.max_z,
+		step        = app.step,
+		bl_id       = app.bl_id,
+		do_ground   = app.ground,
+		do_gapfill  = app.gapfill,
+		do_optimize = app.optimize,
+		preset      = app.preset,
+		write_owner = app.write_owner,
+	}
+	status, ok := hm.generate(params)
+	app.status = strings.clone(status)
+	log.infof("generate: ok=%v %s", ok, status)
+}

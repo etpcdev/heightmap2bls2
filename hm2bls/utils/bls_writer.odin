@@ -1,0 +1,86 @@
+package utils
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+BLS_HEADER := "This is a Blockland save file.  You probably shouldn't modify it cause you'll screw it up."
+BLS_DESCRIPTION := "Map Generated with hm2bls"
+BLS_PAD_COLOR := "1.000000 0.000000 1.000000 0.000000"
+
+escape_description :: proc(s: string, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	for r in s {
+		switch r {
+		case '\\':
+			strings.write_string(&b, "\\\\")
+		case '"':
+			strings.write_string(&b, "\\\"")
+		case '\n':
+			strings.write_string(&b, "\\n")
+		case '\r':
+			strings.write_string(&b, "\\n")
+		case:
+			strings.write_rune(&b, r)
+		}
+	}
+	return strings.to_string(b)
+}
+
+// brick_line assembles one brick line plus an optional OWNER line,
+// CRLF terminated. Empty print yields the visible double space
+// (parity with real saves). Real saves (e.g. Apartment.bls) ship zero
+// OWNER lines: ownerless bricks load as public, so ownership is opt-in.
+brick_line :: proc(
+	b: ^strings.Builder,
+	ui_name: string,
+	x, y: f32,
+	z: f32,
+	color_index: int,
+	bl_id: int,
+	write_owner: bool,
+) {
+	// <uiName>" <x:.2f> <y:.2f> <z:.1f> 0 0 <color> <empty print> 0 0 1 1 1
+	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f 0 0 %d  0 0 1 1 1\r\n", ui_name, x, y, z, color_index)
+	if write_owner {
+		fmt.sbprintf(b, "+-OWNER %d\r\n", bl_id)
+	}
+}
+
+palette_line :: proc(b: ^strings.Builder, c: ColorF) {
+	fmt.sbprintf(b, "%.6f %.6f %.6f %.6f\r\n", c.r, c.g, c.b, c.a)
+}
+
+// brick_z is the centre height (sec 5): z = 0.2*h_bottom + 0.1*shape_z.
+brick_z :: proc(h_bottom_plates: int, shape_z_plates: int) -> f32 {
+	return f32(h_bottom_plates) * 0.2 + f32(shape_z_plates) * 0.1
+}
+
+// cell_center is the centre of a span of cells along one axis (see sec 5).
+// One pixel = one cell = one small brick; the world pitch of a cell is half
+// the small brick's stud footprint (1x1 -> 0.5, 4x4 -> 2.0) so same-size
+// bricks tile edge-to-edge instead of overlapping.
+cell_center :: proc(cell: int, pitch: f32, span_cells: int) -> f32 {
+	return pitch * (f32(cell) + f32(span_cells) * 0.5)
+}
+
+write_bls_file :: proc(path: string, cs: Colorset, desc: string, bricks: string, brick_count: int) -> bool {
+	b := strings.builder_make(context.temp_allocator)
+
+	strings.write_string(&b, BLS_HEADER)
+	strings.write_string(&b, "\r\n")
+	ed := escape_description(desc, context.temp_allocator)
+	fmt.sbprintf(&b, "1\r\n%s\r\n", ed)
+	for i in 0 ..< 64 {
+		if i < cs.count {
+			palette_line(&b, cs.colors[i])
+		} else {
+			strings.write_string(&b, BLS_PAD_COLOR)
+			strings.write_string(&b, "\r\n")
+		}
+	}
+	fmt.sbprintf(&b, "Linecount %d\r\n", brick_count)
+	strings.write_string(&b, bricks)
+
+	return os.write_entire_file(path, b.buf[:]) == nil
+}

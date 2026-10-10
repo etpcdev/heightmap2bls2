@@ -1,0 +1,360 @@
+# AGENTS.md — heightmap2bls (Odin)
+
+## 1. Goal
+
+A fast, lightweight **GUI program written in Odin** that converts:
+
+1. a **2D heightmap** (greyscale image, R channel = height),
+2. a corresponding **terrain colour image** (RGB(A)),
+3. a **Blockland colourset file** (palette text file),
+
+into a **valid Blockland `.bls` save file**, where the terrain is represented **as bricks in
+game** (Blockland saves can only store bricks, not terrain meshes).
+
+The colour of every terrain pixel is mapped to the **closest colour in the colourset**
+(nearest-neighbour), and the save file's embedded 64-colour palette is written from the
+colourset so brick `color_index` values are valid.
+
+## 2. Constraints
+
+- **Odin only**, default/bundled dependencies (vendor libs from the Odin SDK are OK).
+  Local toolchain: `odin` at `/usr/bin/odin`, SDK root `/usr/lib/odin/`.
+- Vendored and available (verified): `vendor:stb/image`, `vendor:raylib`,
+  `vendor:microui`, `vendor:nanovg`, `vendor:glfw`, `vendor:sdl2/sdl3`, `vendor:zlib`, …
+- System X11/GL headers exist (`/usr/include/X11/Xlib.h`, `/usr/include/GL/gl.h`).
+- **GUI choice: raylib (recommended) or microui** — both vendored. Verified:
+  a minimal `vendor:raylib` program builds in ~0.3 s and links (74 KB binary).
+  - raylib: window + input + GL + image loading + text in one package; widgets must be
+    hand-rolled (small immediate-mode helpers: label, button, textbox, checkbox, number
+    field, dropdown, simple in-app file browser via `os.read_dir`).
+  - microui: full widget set (incl. textbox) but needs a window/GL backend
+    (vendor:glfw + GL) and ~150–200 lines of renderer glue.
+- No network access, no non-vendor packages, no Python runtime dependencies.
+
+## 3. Project layout
+
+```
+slopdev/heightmap2bls/            ← project root
+├── hm2bls/                       ← existing Odin package (working dir for builds)
+│   ├── main.odin                 ← current state: tiny CLI test harness (loads images)
+│   ├── utils/
+│   │   ├── image_utils.odin      ← load_image_rgba(path, resize_w, resize_h) via vendor:stb/image
+│   │   ├── heightmap.odin        ← heightmap_from_image_rgba() → HeightMap{data: []f32 0..1 (R/255)}
+│   │   └── flat_idx.odin         ← flat_idx(y, x, width)
+│   └── res/                      ← test images: 1.gif (500×211), 2.jpg (1280×733), 3.png (4033×4033)
+├── example/                      ← reference material (read-only reference!)
+│   ├── heightmap2bls/            ← the author's 2-years-old Python reference implementation
+│   │   ├── hm2bls.py             ← CLI (argparse) — feature list & flags
+│   │   ├── hm2bls/{__init__,blsutils,maps}.py ← pipeline + BLS writer + colourset (see §10)
+│   │   ├── res/default/{colorSet.txt,defaultBricks.json,colorMap.png}
+│   │   ├── res/{terrainBricks.json,terrainTall.json,Brick_4n8brick*.zip,brickTemplate.json}
+│   │   ├── demomaps/*.bls        ← outputs of the old tool (8–12 MB each)
+│   │   └── README.md             ← usage docs of the reference tool
+│   └── default_saves/*.bls       ← REAL game saves (ground truth for format verification)
+│       ├── brickparams.bls       ← 2.6 KB, tiny hand-made parameter test save
+│       ├── Blockland Sign.bls    ← 5.4 KB, real save, empty description
+│       └── Apartment/Cottage/…   ← real saves, non-empty descriptions
+└── AGENTS.md                     ← this file
+```
+
+**Context-safety rule: NEVER `cat`/read a whole `.bls` file.** They are up to 12 MB
+(hundreds of thousands of lines) and will wipe the context window. Use
+`head`/`sed -n 'A,Bp'`/`tail`/`grep -m1`/`wc -l` only.
+
+## 4. The .bls file format (VERIFIED against real saves + `brickadia/bl_save` parser)
+
+Plain text, **CP1252/ISO-8859-1** encoding, **CRLF (`\r\n`) line endings** (the Python
+reference only produced CRLF because Python on Windows translates `\n` → `\r\n` in text
+mode; our writer must emit `\r\n` explicitly, always, in binary mode).
+
+Structure, exactly:
+
+```
+Line 1:  This is a Blockland save file.  You probably shouldn't modify it cause you'll screw it up.
+Line 2:  <N>                                  ← description line count (integer)
+Lines:   <N description lines>                ← e.g. "Author: Anybody", or one empty line
+64 lines: <r> <g> <b> <a>                     ← the colourset, %.6f each, values 0.0–1.0,
+                                                ALWAYS exactly 64 lines; pad unused slots
+                                                with: 1.000000 0.000000 1.000000 0.000000
+Next:    Linecount <B>                        ← brick count B (exactly once, first brick-section line)
+Then:    <B brick lines, each optionally followed by "+-" extra lines>
+```
+
+Header line 1 (two spaces after the first period):
+
+```
+This is a Blockland save file.  You probably shouldn't modify it cause you'll screw it up.
+```
+
+Description escaping (only relevant if user text may contain special chars):
+`\` → `\\`, `"` → `\"` (verified: `Made by Alexander \"ACM\" Cowie.`), `\n` escape
+sequences for multi-line. Simplest safe output: one single-line description with `\` and
+`"` escaped, count = 1.
+
+### Brick line
+
+```
+<uiName><space>" <x> <y> <z> <angle> <isBaseplate> <colorIndex> <print> <colorFx> <shapeFx> <raycast> <collision> <render>
+```
+
+- Everything **before the first `"`** is the uiName (may contain spaces, even non-ASCII
+  like `-45° Ramp 2x`; the parser splits on the first quote character).
+- Exactly one space after the `"` (the print field's leading space), then 12 fields.
+- `print` is a bare word (texture/print name) or **empty** — an empty print produces a
+  visible **double space** between `colorIndex` and `colorFx` (normal, real saves do this).
+- Verified real examples (`\r` stripped):
+
+  ```
+  16x32 Base" 28 26.5 0.1 3 1 51  0 0 1 1 1
+  2x2x5" 72.5 90 1.5 0 1 0  0 0 1 1 1
+  -45° Ramp 2x" 72.5 64 0.3 2 1 8  0 0 1 1 1
+  ```
+
+- Extra-data lines start with `+-` and belong to the brick directly above, e.g.
+  `+-OWNER 999999` (optional; the reference tool always writes it: owner = BL_ID).
+  Verified against real saves (`Blockland Sign.bls`, `Apartment.bls`, `Cottage.bls`):
+  they ship ZERO `+-` lines and load fine, so ownerless (public) bricks are valid.
+  Our writer omits OWNER lines by default (GUI checkbox opts back in).
+- Field semantics: `angle` 0–3 (90° steps); `isBaseplate` 0/1; `colorIndex` 0–63;
+  `colorFx`/`shapeFx` 0 (0 = none; 1/2 metallic, 3 glow for colorFx); last three are
+  raycast/collision/render flags, normally `1 1 1`.
+
+For our tool each brick line looks like:
+
+```
+1x1x5" 12.50 8.00 28.3 0 0 19  0 0 1 1 1
++-OWNER 999999
+```
+
+## 5. Coordinate system (VERIFIED against real saves)
+
+- Position `<x> <y> <z>` is the **centre** of the brick in all three axes.
+  - Verified: `2x2" 72.5 65 0.3` adjacent to `2x2" 72.5 66 0.3` → a 2x2 brick occupies
+    1.0 world unit → **1 stud = 0.5 world units** → an `N×M` brick = `N/2 × M/2` units.
+- **1 plate = 0.2 units**, **1 standard brick = 3 plates = 0.6 units**.
+  - Verified: `2x2` (3 plates) resting on ground → `z = 0.3`; `2x2x3` (9 plates) → `z = 0.9`;
+    `2x2x5` (15 plates) → `z = 1.5`; baseplate (1 plate) → `z = 0.1`.
+- General z formula (matches the reference tool):
+  **`z = 0.2 × h_bottom_plates + 0.1 × shape_z_plates`**
+  (for a 15-plate tower: `z = 0.2·h + 1.5`).
+- Terrain grid convention: **1 heightmap pixel = 1 stud = 0.5 world units** (a 1×1 brick
+  column per pixel). For a brick covering pixel columns `[c, c+W)`, rows `[r, r+H)`:
+  - `x = 0.5·c + 0.25·W` (centre of the covered span),
+  - `y = 0.5·r + 0.25·H`,
+  - uniform offsets are harmless (whole-map shift); what matters is the 0.5-unit pitch so
+    columns tile exactly.
+- ⚠ The example's hand-tuned position formulas (`x = shape.x·i/2` etc. in `set_pos` /
+  `set_pos_large`) are internally inconsistent by ±0.25 units between brick sizes — do
+  **not** copy them verbatim; implement the clean rules above. The example's *demo map
+  outputs* do tile correctly (8x8 centres spaced 4 units, 4x4 spaced 2 units) — that is
+  the behaviour to reproduce.
+
+## 6. Colourset file format (input)
+
+Text file, one colour per line: `r g b a` (4 whitespace-separated numbers).
+
+- Values either **0–1 floats** or **0–255 integers** (if any component of a line > 1,
+  divide all four by 255 — per-line decision in the reference; simplest: per-line).
+- Group headers like `DIV:Standard`, `DIV: Bold`, `DIV: Sepia` — **must be skipped**.
+  (Reference bug: it checks `"DIV" in line.split()` which does NOT match `"DIV:Standard"`
+  and crashes. Fix: skip any line whose first whitespace token starts with `DIV`.)
+- Blank lines separate groups (cosmetic; skip).
+- Colours are flattened in file order → this flat index (0…63) is the `colorIndex` used in
+  brick lines and the palette order in the save.
+- Must yield **≤ 64 colours**; the save always writes exactly 64 (pad the rest with
+  `1.000000 0.000000 1.000000 0.000000`).
+- Bundled defaults: `example/heightmap2bls/res/default/colorSet.txt` (Blockland default,
+  mixes float and 0–255 lines) and `example/heightmap2bls/demomaps/colorSet.txt`.
+
+## 7. Colour mapping (pixel colour → colourset index)
+
+- Normalise pixel RGBA to 0–1, find colourset entry minimising **Euclidean distance in
+  RGBA** (the reference includes alpha; keep parity — colourmap alpha is usually 1.0,
+  colourset alpha sometimes 0.7/0.69).
+- Performance: hash-map cache keyed by the quantised/packed pixel colour → index
+  (colormaps have few unique colours vs millions of pixels). Do NOT rescan 64 entries
+  per pixel without a cache.
+- The mapped index is what goes into each brick's `colorIndex` field.
+
+## 8. Pipeline (feature set — from the reference CLI, all become GUI controls)
+
+Order (matches `example/heightmap2bls/hm2bls.py`):
+
+1. **Load heightmap** (greyscale; R channel → height 0–255; force RGBA via stb).
+2. **Resize both images** to target W×H if requested (bicubic in reference;
+   `stbi.resize_uint8` in existing `load_image_rgba` is fine).
+   - ⚠ Reference axis quirk: its `-x` = image *height/rows*, `-y` = image *width/cols*.
+     Do NOT copy this; GUI fields are plain Width/Height.
+3. **Load colourmap** (same target size as heightmap).
+4. **Load colourset** (§6) and **map colours** (§7) → per-pixel `colorIndex`.
+5. **resize_z (-z)**: stretch heights so the range spans Z plates above minimum:
+   `h = min + (h−min)/(max−min) × Z`, then round to integer plates.
+6. **clamp_step**: round heights to nearest multiple of `step` (1 = plate precision,
+   3 = brick-aligned terrain).
+7. **ground**: subtract global min so the lowest column sits at plate 0.
+8. **gapfill**: for each column, compare with its 4 neighbours; if a drop to a lower
+   neighbour exceeds the tower brick height (15 plates for shape [1,1,15]), the column
+   gets `ceil(gap / 15)` stacked towers so cliff walls are solid.
+   (Reference writes full extra towers even for 1-plate gaps → inefficient; acceptable
+   parity, but a `ceil`-based floor of extra plates is a possible improvement.)
+9. **optimize**: merge uniform blocks of identical height+colour into the *large* brick
+   from the brick file. Block size **must equal the large brick's pixel footprint**
+   (studs = pixels: 2x2 brick → 2×2 pixels, 8x8 → 8×8).
+   (Reference bug: it always merges 2×2 regardless of brick size — mismatched with the
+   terrain brick files. Do not copy.)
+10. **Emit bricks**: per column, stack of towers (count from step 8), top tower's bottom
+    at `h` plates, centre per §5 z-formula; `angle 0`, `is_baseplate 0`, print empty,
+    fx 0, `1 1 1`, `+-OWNER <blid>`.
+11. **Write file** (§4): header, description, 64 colours, `Linecount`, bricks.
+    Brick count must equal the number of brick lines exactly.
+
+Brick files (JSON) — keep the reference schema (or hardcode both presets):
+
+```json
+{"bricks":[
+  {"ui_name":"1x1x5", "shape":[1,1,15], "offset":[0,0],  "is_baseplate":0, "print_id":"",
+   "color_fx_id":0, "shape_fx_id":0, "raycasting":1, "colliding":1, "rendering":1},
+  {"ui_name":"2x2x5", "shape":[2,2,15], "offset":[0.5,0.5], ...}
+]}
+```
+
+- First entry = small brick (per-pixel), second = large brick (merged blocks).
+- Presets: **default** `1x1x5`/`2x2x5` (no add-on needed — reference calls these the
+  "default bricks"); **miniterrain add-on** `4x4 5brick`/`8x8 5brick`
+  (Goldtits `Brick_4n8brickH.zip`, in `example/.../res/`). `shape` = [studsX, studsY,
+  platesZ]; studs = pixel footprint.
+
+## 9. Existing Odin code (start from this)
+
+- `utils.load_image_rgba(path, resize_width: i32, resize_height: i32) -> (ImageRGBA, bool)`
+  — stb_image load forced to 4 channels + optional `stbi.resize_uint8`. `0, 0` = keep size.
+  Leaks a cloned cstring path (minor; can fix). `ImageRGBA{width, height, pixel_bytes=4, rgba: []u8}`.
+- `utils.heightmap_from_image_rgba(img) -> (HeightMap, bool)` — R channel / 255 → `[]f32`
+  0..1, plus `x = height, y = width` (⚠ swapped-looking field names — verify/normalise),
+  `z_product` field is unused.
+- `main.odin` is throwaway test code; replace with the GUI entry point.
+- Build: `odin build hm2bls -out:<path>` from the project root; `odin check hm2bls` for
+  fast type-checking. No `odin.mod` required (package directory is enough).
+
+## 10. Reference implementation notes (and its known bugs)
+
+Read `example/heightmap2bls/hm2bls/{blsutils,maps,__init__}.py` for logic to port:
+
+- `BLS_ColorSet` — colorset parsing + `map_colors()` nearest-match + `get_colorset()`
+  (64-line writer with magenta padding).
+- `BLS_Brick.get_brick()` — exact line assembly incl. the empty-print double space.
+- `MapGenerator` — setup/gapfill/optimize/create_save loops.
+- `maps.py` — load/resize/resize_z/clamp_step/ground.
+
+Known bugs **not** to replicate:
+
+1. colourset `DIV` line check crashes on `DIV:Standard` (§6);
+2. optimize merges 2×2 regardless of the large brick's footprint (§8.9);
+3. position formulas inconsistent between brick sizes by ±0.25 (§5);
+4. `-x`/`-y` axis naming inverted (§8.2);
+5. writes `\n` only on Linux (§4 — must be `\r\n`);
+6. `set_pos`/`set_pos_large` offsets hand-tuned per brick file.
+
+Reference usage docs: `example/heightmap2bls/README.md`.
+
+## 11. Performance / practical limits
+
+- Brick line ≈ **64 bytes** incl. OWNER line (measured: 8.7 MB / 137 443 bricks).
+- Reference demo maps ≈ 137 k bricks (OK). A full-res 4033×4033 heightmap would be
+  **16 M bricks ≈ 1 GB — insane**; the GUI must warn and suggest downscaling
+  (typical good maps: 128×128 … 512×512 → 16 k … 262 k bricks).
+- Generation: stream brick lines into an in-memory buffer (`bytes.Buffer`), then write
+  header + `Linecount` + buffer in one pass (count is known after the buffer is built).
+- Colour mapping with a cache (§7) makes even 16 M-pixel maps fast.
+
+## 12. GUI sketch (raylib)
+
+Layout (single resizable window, e.g. 1280×800):
+
+- **Left panel — inputs:** file rows for [heightmap, colourmap, colourset, output] each =
+  text field + `...` button opening the NATIVE system file dialog (zenity, kdialog
+  fallback, via `os.process_exec`; NOT an in-app browser). Brick-set radio row
+  (Default / Mini 4x4 / Mini Tall),  BL_ID field, W/H fields (0 = native), Z plates, step (1/2/3), checkboxes:
+  ground / gapfill / optimize. **Generate** button, brick-count + file-size estimate,
+  status/log line (progress during generation).
+- **Center — previews (toggle tabs):** heightmap (greyscale), colourmap, **mapped
+  colours** (colourmap quantised to the colourset — shows what the save will look like).
+  Textures from `ImageRGBA` via `LoadTextureFromImage`; pan/zoom optional (nice-to-have).
+- Immediate-mode helper widgets hand-rolled on raylib (`rl.DrawText`, mouse, keyboard);
+  clipboard paste for paths (`GetClipboardText`).
+- Keep the conversion logic GUI-independent (pure `utils` procs) so it can also be
+  smoke-tested headlessly.
+
+## 13. Testing / validation
+
+1. `odin check hm2bls` fast; `odin build hm2bls` for full build.
+2. Generate a small save (e.g. resize `res/3.png` to 64×64 or 128×128) with defaults.
+3. Structural checks (shell): line 1 exact header; line 2 = desc count; 64 colour lines;
+   `Linecount N`; `wc -l` = 67 + 2·N (+desc); every brick line has 12 fields after `"`
+   and is followed by `+-OWNER`; file reports CRLF (`file` → "with CRLF line terminators").
+4. Compare structure against `example/default_saves/brickparams.bls` (tiny) and
+   `Blockland Sign.bls`.
+5. In-game smoke test (from reference README): write the output directly into the game's
+   `saves/` folder (e.g. `.../Blockland/saves/map.bls`) while the game is running, then
+   reload the save to hot-swap without restarting.
+6. Determinism: same inputs → byte-identical output (helps regression testing).
+
+## 15. Local toolchain notes (Odin dev-2026-09 — syntax differs from older Odin!)
+
+Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
+
+- **Boolean operators are C-style**: `!`, `&&`, `||`. The words `not`, `and`, `or`
+  are **not** keywords anymore.
+- **Constants**: `NAME :: literal` (no type, no `=`), e.g. `VERSION_MAJOR :: 6`;
+  typed via literal conversion: `X :: int(5)`, `col :: rl.Color{24, 25, 29, 255}`.
+  There is no `NAME :: type = value` form.
+- **`const` keyword is gone** — use `:=` for local variables (constness is implicit;
+  the compiler enforces it where the value is constant).
+- **Global/struct declarations: one declarator per line, trailing commas**:
+  `a: string,` `b: int,` — never `a, b: T`.
+- **No struct field default values** (`step: int = 1` is illegal) — set defaults in
+  the constructor proc.
+- Composite literals use no space: `rl.Image{...}`, positional for C structs:
+  `rl.Vector2{ox, oy}`.
+- Multi-declarator proc parameter lists are fine: `proc(x, y: int)`.
+- `odin check hm2bls` = fast parse/type check; `odin build hm2bls -out:<path>` full build.
+
+## 16. Progress log
+
+- 2026-10-03: Research complete (BLS format verified against `example/default_saves/`).
+  Basic raylib GUI skeleton written: `hm2bls/gui/widgets.odin` (button/checkbox/
+  text_box/int_box immediate-mode widgets), `hm2bls/gui/gui.odin` (App state, layout,
+  image previews), `hm2bls/main.odin` (entry point). Status: mid-syntax-port to the
+  local Odin dev-2026-09 grammar; next: get `odin check hm2bls` clean, then
+  `odin build`, then wire the conversion pipeline (colourset parsing, colour mapping,
+  brick emission, .bls writer).
+- 2026-10-10: GUI skeleton ported to dev-2026-09 grammar (`odin check` clean, build
+  589 KB). Full conversion pipeline implemented in `hm2bls/utils/`: `colorset.odin`
+  (§6, DIV-skip + per-line /255), `colormap.odin` (§7, cached nearest-RGBA),
+  `heights.odin` (§8.5-7), `bricks.odin` (hardcoded default/miniterrain presets),
+  `bls_writer.odin` (§4-5, CRLF, 64-line palette, centre-formula positions),
+  `pipeline.odin` (§8, gapfill + footprint-correct optimize + 1M-pixel guard).
+  `Generate` button wired. Validated headlessly at 64×64: header/desc/64 colours/
+  `Linecount`/field counts/CRLF all pass, merged 2×2 bricks tile-aligned,
+  byte-identical re-runs. Remaining GUI nice-to-haves (§12): brick-count estimate,
+  mapped-colour preview tab.
+- 2026-10-10 (2): Miniterrain post-mortem + fixes. The old model (1 px = 1 stud for
+  every preset) placed 4-stud bricks on a 0.5-unit pitch -> 11,904 overlapping
+  volume pairs per 64x64 map, which is why Blockland only planted ~7% of mini
+  bricks. Corrected model: 1 pixel = 1 CELL = 1 small brick; cell pitch = half
+  the small brick's stud footprint (1x1 -> 0.5, 4x4 -> 2.0). Optimize now merges
+  (large/small)^2 cells via `merge_ratio` (2x2 for all shipped presets; the
+  reference's hardcoded 2x2 merge was accidentally correct for its own files).
+  New `Brick_Preset` enum: Default / Mini / Mini_Tall (terrainTall.json, 90-plate
+  bricks). `+-OWNER` now opt-in (checkbox, default off): real saves prove
+  ownerless bricks load as public, and there is NO file-level BLID field in the
+  format. GUI: preset radio row, owner checkbox, native dialog (zenity/kdialog),
+  Ctrl+V paste, per-frame temp reset. Revalidated: 0 overlaps, pitches 0.5/2.0,
+  Linecount exact on all presets.
+
+## 14. Out of scope / non-goals
+
+- No terrain mesh output, no Brickadia `.brs`, no parsing of arbitrary existing saves
+  (except optionally reading a colourset out of a save later — not required).
+- No add-on downloading; `Brick_4n8brick*.zip` already exists under `example/.../res/`.
+- Do not modify anything under `example/` (reference material).
