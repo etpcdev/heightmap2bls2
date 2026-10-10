@@ -6,7 +6,8 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns (~64MB save)
+MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns
+MAX_BRICKS :: 1000000 // refuse above ~1M emitted bricks (~64MB file)
 
 Generate_Params :: struct {
 	hm_path:       string,
@@ -23,7 +24,7 @@ Generate_Params :: struct {
 	do_optimize:   bool,
 	preset:        Brick_Preset,
 	write_owner:   bool, // emit +-OWNER lines; off = public bricks like real saves
-	modter_slopes: bool, // ModTer mode: ramp cells rising one step toward higher neighbour
+	modter_slopes: bool, // ModTer mode: ramp cells descending one step toward lower neighbour
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -89,14 +90,17 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	is_modter := p.preset == .ModTer
 	step := p.step
+	do_ground := p.do_ground
 	if is_modter {
-		// Heights follow the modTer cube: 10 plates per step, no manual step.
+		// Heights follow the modTer cube: 10 plates per step, no manual
+		// step; columns always stand on plate 0 (solid terrain).
 		step = 10
+		do_ground = true
 	}
 	if step > 1 {
 		clamp_step(heights, step)
 	}
-	if p.do_ground {
+	if do_ground {
 		ground_heights(heights)
 	}
 
@@ -107,7 +111,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	pitch_x := f32(small.shape_x) * 0.5
 	pitch_y := f32(small.shape_y) * 0.5
 
-	// --- per-column work data ---
+	// --- per-column work data (tower modes only; modTer builds full columns) ---
 	stacks := make([]int, w * h)
 	defer delete(stacks)
 	for i in 0 ..< len(stacks) {
@@ -119,7 +123,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	defer delete(skip)
 
 	// --- gapfill: ceil(gap / small_z) towers where drop exceeds small_z ---
-	if p.do_gapfill {
+	// (skipped for modTer: full columns already reach plate 0.)
+	if p.do_gapfill && !is_modter {
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
@@ -211,36 +216,79 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
-	// --- modTer slopes: cells exactly one step below a single cardinal
-	// neighbour ramp up toward it; everything else stays a cube.
+	// --- modTer slopes: a cell with exactly one lower cardinal neighbour,
+	// whose two side neighbours (perpendicular to the fall line) are at
+	// least as high, gets a ramp descending toward the lower neighbour.
+	// Everything else stays a cube. Side rule keeps ramp flanks backed by
+	// solid columns, so no triangular holes open up.
 	ramp_angle := make([]int, w * h)
 	defer delete(ramp_angle)
 	for i in 0 ..< len(ramp_angle) {
 		ramp_angle[i] = -1
 	}
 	if is_modter && p.modter_slopes {
+		at_least :: proc(hs: []int, w, h, col, row, want: int) -> bool {
+			if col < 0 || col >= w || row < 0 || row >= h {
+				return false
+			}
+			return hs[row*w+col] >= want
+		}
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
 				hv := heights[idx]
-				up_dx, up_dy, up_count := 0, 0, 0
-				if col + 1 < w && heights[idx+1] == hv + step {
-					up_dx, up_dy, up_count = 1, 0, up_count + 1
+				ldx, ldy, lcount := 0, 0, 0
+				if col + 1 < w && heights[idx+1] <= hv - step {
+					ldx, ldy, lcount = 1, 0, lcount + 1
 				}
-				if col > 0 && heights[idx-1] == hv + step {
-					up_dx, up_dy, up_count = -1, 0, up_count + 1
+				if col > 0 && heights[idx-1] <= hv - step {
+					ldx, ldy, lcount = -1, 0, lcount + 1
 				}
-				if row + 1 < h && heights[idx+w] == hv + step {
-					up_dx, up_dy, up_count = 0, 1, up_count + 1
+				if row + 1 < h && heights[idx+w] <= hv - step {
+					ldx, ldy, lcount = 0, 1, lcount + 1
 				}
-				if row > 0 && heights[idx-w] == hv + step {
-					up_dx, up_dy, up_count = 0, -1, up_count + 1
+				if row > 0 && heights[idx-w] <= hv - step {
+					ldx, ldy, lcount = 0, -1, lcount + 1
 				}
-				if up_count == 1 {
-					ramp_angle[idx] = modter_slope_angle(up_dx, up_dy)
+				if lcount != 1 {
+					continue
 				}
+				s1x, s1y, s2x, s2y: int
+				if ldx != 0 {
+					s1x, s1y = col, row - 1
+					s2x, s2y = col, row + 1
+				} else {
+					s1x, s1y = col - 1, row
+					s2x, s2y = col + 1, row
+				}
+				if !at_least(heights, w, h, s1x, s1y, hv) {
+					continue
+				}
+				if !at_least(heights, w, h, s2x, s2y, hv) {
+					continue
+				}
+				ramp_angle[idx] = modter_slope_angle(ldx, ldy)
 			}
 		}
+	}
+
+	// --- brick estimate guard (before the heavy emit) ---
+	total_est := 0
+	if is_modter {
+		for v in heights {
+			total_est += v / step + 1
+		}
+	} else {
+		for s in stacks {
+			total_est += s
+		}
+	}
+	if total_est > MAX_BRICKS {
+		return fmt.tprintf(
+			"too many bricks (est. %d, limit %d): shrink Width/Height or Max height",
+			total_est,
+			MAX_BRICKS,
+		), false
 	}
 
 	// --- emit bricks ---
@@ -255,35 +303,38 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				continue
 			}
 			top := heights[idx]
-			count := stacks[idx]
 			ci := int(indices[idx])
-			if use_large[idx] {
+			bx := cell_center(col, pitch_x, 1)
+			by := cell_center(row, pitch_y, 1)
+			if is_modter {
+				// Solid column: cubes from plate 0, ramp (or cube) on top.
+				n := top / step + 1
+				angle := ramp_angle[idx]
+				for s in 0 ..< n - 1 {
+					brick_line(&bb, small.ui_name, bx, by, brick_z(s*step, small.shape_z), 0, ci, p.bl_id, p.write_owner)
+					brick_count += 1
+				}
+				if angle >= 0 {
+					brick_line(&bb, ramp.ui_name, bx, by, brick_z(top, ramp.shape_z), angle, ci, p.bl_id, p.write_owner)
+				} else {
+					brick_line(&bb, small.ui_name, bx, by, brick_z(top, small.shape_z), 0, ci, p.bl_id, p.write_owner)
+				}
+				brick_count += 1
+			} else if use_large[idx] {
 				bx := cell_center(col, pitch_x, kx)
 				by := cell_center(row, pitch_y, ky)
+				count := stacks[idx]
 				for s in 0 ..< count {
 					bottom := top - (count - 1 - s) * small.shape_z
 					brick_line(&bb, large.ui_name, bx, by, brick_z(bottom, large.shape_z), 0, ci, p.bl_id, p.write_owner)
 					brick_count += 1
 				}
 			} else {
-				bx := cell_center(col, pitch_x, 1)
-				by := cell_center(row, pitch_y, 1)
-				angle := ramp_angle[idx]
-				if angle >= 0 {
-					// Slope cell: filler cubes below, ramp on top.
-					for s in 0 ..< count - 1 {
-						bottom := top - (count - 1 - s) * small.shape_z
-						brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
-						brick_count += 1
-					}
-					brick_line(&bb, ramp.ui_name, bx, by, brick_z(top, ramp.shape_z), angle, ci, p.bl_id, p.write_owner)
+				count := stacks[idx]
+				for s in 0 ..< count {
+					bottom := top - (count - 1 - s) * small.shape_z
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
 					brick_count += 1
-				} else {
-					for s in 0 ..< count {
-						bottom := top - (count - 1 - s) * small.shape_z
-						brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
-						brick_count += 1
-					}
 				}
 			}
 		}

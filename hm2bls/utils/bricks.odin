@@ -47,19 +47,22 @@ modter_ramp_def :: proc() -> BrickDef {
 	return BrickDef{ui_name = "4x Ramp", shape_x = 4, shape_y = 4, shape_z = 10}
 }
 
-// modter_slope_angle maps the direction of the exactly-one-step-higher
-// neighbour to a brick angle. Assumes angles rotate counter-clockwise seen
-// from above: +x -> 0, +y -> 1, -x -> 2, -y -> 3.
-// VERIFY IN GAME: if slopes face backwards, flip this table.
+// modter_slope_angle maps the direction of the cell's single LOWER cardinal
+// neighbour to a brick angle: the ramp sits in the UPPER cell and descends
+// toward the lower neighbour, i.e. its high edge faces away from it.
+// Convention is clockwise seen from above: high +x -> 0, +y -> 3, -x -> 2,
+// -y -> 1, so lower +x -> 2, lower -x -> 0, lower +y -> 1, lower -y -> 3.
+// (An earlier counter-clockwise table had N/S-facing ramps mirrored in game;
+// if slopes still face wrong, the remaining suspect is a flipped Y axis.)
 modter_slope_angle :: proc(dx, dy: int) -> int {
 	if dx == 1 {
+		return 2
+	}
+	if dx == -1 {
 		return 0
 	}
 	if dy == 1 {
 		return 1
-	}
-	if dx == -1 {
-		return 2
 	}
 	return 3
 }

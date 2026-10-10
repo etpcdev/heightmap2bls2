@@ -64,8 +64,8 @@ new_app :: proc() -> App {
 	return App{
 		hm_path  = "res/heightmap.png",
 		cm_path  = "res/colormap.png",
-		cs_path  = "../example/heightmap2bls/res/default/colorSet.txt",
-		out_path = "out/map.bls",
+		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
+		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
 		step     = 1,
 		bl_id    = 999999,
 		modter_slopes = true,
@@ -233,13 +233,15 @@ frame :: proc(app: ^App) {
 
 	// --- toggles -------------------------------------------------------------
 	row.y += 40
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
-	row.y += 24
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
-	row.y += 24
 	if is_modter {
+		draw_label("Solid columns to plate 0 (built in)", row.x, row.y, col_text_dim)
+		row.y += 20
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (4x ramps on single steps)", &app.modter_slopes)
 	} else {
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
+		row.y += 24
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		row.y += 24
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
 	}
 	row.y += 24
