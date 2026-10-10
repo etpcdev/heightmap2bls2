@@ -24,7 +24,8 @@ Generate_Params :: struct {
 	do_optimize:   bool,
 	preset:        Brick_Preset,
 	write_owner:   bool, // emit +-OWNER lines; off = public bricks like real saves
-	modter_slopes: bool, // ModTer mode: ramp cells descending one step toward lower neighbour
+	modter_slopes: bool, // ModTer mode: ramp/steep cells on clean step transitions
+	modter_size:   int, // ModTer cell size in studs: 4/8/16/32/64 (px per cell)
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -75,28 +76,68 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	defer colorset_destroy(&cs)
 
-	// --- map colours ---
-	indices, map_ok := map_colors(cm_img, cs)
+	// --- map colours (per pixel; modTer samples the cell centre later) ---
+	indices_px, map_ok := map_colors(cm_img, cs)
 	if !map_ok {
 		return "colour mapping failed", false
 	}
-	defer delete(indices)
+	// NOTE: no defer here; ownership transfers to `indices` below, and the
+	// modTer branch frees the pixel arrays explicitly after resampling.
 
-	// --- heights ---
-	heights, _ := heights_from_image_rgba(hm_img)
-	defer delete(heights)
+	// --- heights (per pixel) ---
+	heights_px, _ := heights_from_image_rgba(hm_img)
 	if p.max_z > 0 {
-		resize_z(heights, p.max_z)
+		resize_z(heights_px, p.max_z)
 	}
+
 	is_modter := p.preset == .ModTer
 	step := p.step
 	do_ground := p.do_ground
+	cropped_note := ""
+	heights := heights_px
+	indices := indices_px
 	if is_modter {
-		// Heights follow the modTer cube: 10 plates per step, no manual
-		// step; columns always stand on plate 0 (solid terrain).
-		step = 10
+		// Resample to brick cells: one cell = size x size pixels (1 px =
+		// 1 stud, so world scale is constant across sizes). Cell height =
+		// rounded block average, colour = block centre pixel. Remainder
+		// pixels are cropped.
+		s := modter_valid_size(p.modter_size)
+		cw, ch := w / s, h / s
+		if cw < 1 || ch < 1 {
+			return fmt.tprintf("map %dx%d smaller than one %dx%d cell", w, h, s, s), false
+		}
+		if cw * s != w || ch * s != h {
+			cropped_note = fmt.tprintf(" (cropped to %dx%d cells)", cw, ch)
+		}
+		cell_h := make([]int, cw * ch)
+		for r in 0 ..< ch {
+			for c in 0 ..< cw {
+				sum := 0
+				for dr in 0 ..< s {
+					for dc in 0 ..< s {
+						sum += heights_px[(r*s+dr)*w + (c*s+dc)]
+					}
+				}
+				cell_h[r*cw+c] = (sum + s * s / 2) / (s * s)
+			}
+		}
+		cell_c := make([]u8, cw * ch)
+		for r in 0 ..< ch {
+			for c in 0 ..< cw {
+				cell_c[r*cw+c] = indices_px[(r*s+s/2)*w + (c*s+s/2)]
+			}
+		}
+		heights, indices = cell_h, cell_c
+		delete(heights_px)
+		delete(indices_px)
+		w, h = cw, ch
+		// Heights follow the modTer cube; columns always stand on plate 0.
+		small_probe, _, _, _ := modter_set(s)
+		step = small_probe.shape_z
 		do_ground = true
 	}
+	defer delete(heights)
+	defer delete(indices)
 	if step > 1 {
 		clamp_step(heights, step)
 	}
@@ -105,13 +146,21 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	small, large := preset_bricks(p.preset)
+	ramp: BrickDef
+	steep: BrickDef
+	has_steep := false
+	if is_modter {
+		cube, r, st, hs := modter_set(modter_valid_size(p.modter_size))
+		small, large = cube, cube
+		ramp, steep, has_steep = r, st, hs
+	}
 
-	// World pitch of one cell (= one pixel = one small brick): half the
+	// World pitch of one cell (= one pixel, or one modTer cell): half the
 	// small brick's stud footprint, so same-size bricks tile edge-to-edge.
 	pitch_x := f32(small.shape_x) * 0.5
 	pitch_y := f32(small.shape_y) * 0.5
 
-	// --- per-column work data (tower modes only; modTer builds full columns) ---
+	// --- per-column work data ---
 	stacks := make([]int, w * h)
 	defer delete(stacks)
 	for i in 0 ..< len(stacks) {
@@ -123,8 +172,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	defer delete(skip)
 
 	// --- gapfill: ceil(gap / small_z) towers where drop exceeds small_z ---
-	// (skipped for modTer: full columns already reach plate 0.)
-	if p.do_gapfill && !is_modter {
+	if p.do_gapfill {
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
@@ -216,15 +264,20 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
-	// --- modTer slopes: a cell with exactly one lower cardinal neighbour,
-	// whose two side neighbours (perpendicular to the fall line) are at
-	// least as high, gets a ramp descending toward the lower neighbour.
-	// Everything else stays a cube. Side rule keeps ramp flanks backed by
-	// solid columns, so no triangular holes open up.
+	// --- modTer slopes: exactly one lower cardinal neighbour, flanks backed.
+	// One step down -> Full ramp; exactly two steps down -> Steep ramp
+	// (8/16/32 only); anything else stays a cube. Flanks (perpendicular to
+	// the fall line) must be at least as high, else the ramp's open sides
+	// would show triangular holes.
 	ramp_angle := make([]int, w * h)
 	defer delete(ramp_angle)
 	for i in 0 ..< len(ramp_angle) {
 		ramp_angle[i] = -1
+	}
+	steep_angle := make([]int, w * h)
+	defer delete(steep_angle)
+	for i in 0 ..< len(steep_angle) {
+		steep_angle[i] = -1
 	}
 	if is_modter && p.modter_slopes {
 		at_least :: proc(hs: []int, w, h, col, row, want: int) -> bool {
@@ -233,22 +286,26 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 			return hs[row*w+col] >= want
 		}
+		lower_at :: proc(hs: []int, w, h, col, row: int) -> (dh: int, present: bool) {
+			if col < 0 || col >= w || row < 0 || row >= h {
+				return 0, false
+			}
+			return hs[row*w+col], true
+		}
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
 				hv := heights[idx]
-				ldx, ldy, lcount := 0, 0, 0
-				if col + 1 < w && heights[idx+1] <= hv - step {
-					ldx, ldy, lcount = 1, 0, lcount + 1
-				}
-				if col > 0 && heights[idx-1] <= hv - step {
-					ldx, ldy, lcount = -1, 0, lcount + 1
-				}
-				if row + 1 < h && heights[idx+w] <= hv - step {
-					ldx, ldy, lcount = 0, 1, lcount + 1
-				}
-				if row > 0 && heights[idx-w] <= hv - step {
-					ldx, ldy, lcount = 0, -1, lcount + 1
+				ldx, ldy, lcount, ldepth := 0, 0, 0, 0
+				ndirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+				for d in ndirs {
+					nh, ok := lower_at(heights, w, h, col + d[0], row + d[1])
+					if !ok || nh > hv - step {
+						continue
+					}
+					lcount += 1
+					ldx, ldy = d[0], d[1]
+					ldepth = hv - nh
 				}
 				if lcount != 1 {
 					continue
@@ -267,21 +324,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				if !at_least(heights, w, h, s2x, s2y, hv) {
 					continue
 				}
-				ramp_angle[idx] = modter_slope_angle(ldx, ldy)
+				if ldepth == step {
+					ramp_angle[idx] = modter_slope_angle(ldx, ldy)
+				} else if ldepth == 2 * step && has_steep {
+					steep_angle[idx] = modter_slope_angle(ldx, ldy)
+				}
 			}
 		}
 	}
 
 	// --- brick estimate guard (before the heavy emit) ---
 	total_est := 0
-	if is_modter {
-		for v in heights {
-			total_est += v / step + 1
-		}
-	} else {
-		for s in stacks {
-			total_est += s
-		}
+	for s in stacks {
+		total_est += s
 	}
 	if total_est > MAX_BRICKS {
 		return fmt.tprintf(
@@ -295,7 +350,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	bb := strings.builder_make(context.temp_allocator)
 	brick_count := 0
 	kx, ky := merge_ratio(small, large)
-	ramp := modter_ramp_def()
 	for row in 0 ..< h {
 		for col in 0 ..< w {
 			idx := row * w + col
@@ -303,37 +357,42 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				continue
 			}
 			top := heights[idx]
+			count := stacks[idx]
 			ci := int(indices[idx])
 			bx := cell_center(col, pitch_x, 1)
 			by := cell_center(row, pitch_y, 1)
-			if is_modter {
-				// Solid column: cubes from plate 0, ramp (or cube) on top.
-				n := top / step + 1
-				angle := ramp_angle[idx]
-				for s in 0 ..< n - 1 {
-					brick_line(&bb, small.ui_name, bx, by, brick_z(s*step, small.shape_z), 0, ci, p.bl_id, p.write_owner)
-					brick_count += 1
-				}
-				if angle >= 0 {
-					brick_line(&bb, ramp.ui_name, bx, by, brick_z(top, ramp.shape_z), angle, ci, p.bl_id, p.write_owner)
-				} else {
-					brick_line(&bb, small.ui_name, bx, by, brick_z(top, small.shape_z), 0, ci, p.bl_id, p.write_owner)
-				}
-				brick_count += 1
-			} else if use_large[idx] {
-				bx := cell_center(col, pitch_x, kx)
-				by := cell_center(row, pitch_y, ky)
-				count := stacks[idx]
+			if steep_angle[idx] >= 0 {
+				// Steep ramp spans two bands at top-step; cubes below it.
 				for s in 0 ..< count {
 					bottom := top - (count - 1 - s) * small.shape_z
-					brick_line(&bb, large.ui_name, bx, by, brick_z(bottom, large.shape_z), 0, ci, p.bl_id, p.write_owner)
+					if bottom > top - 2 * step {
+						continue
+					}
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
 					brick_count += 1
 				}
-			} else {
-				count := stacks[idx]
-				for s in 0 ..< count {
+				brick_line(&bb, steep.ui_name, bx, by, brick_z(top-step, steep.shape_z), steep_angle[idx], ci, p.bl_id, p.write_owner)
+				brick_count += 1
+			} else if ramp_angle[idx] >= 0 && !use_large[idx] {
+				// Ramp replaces the top band; filler cubes below it.
+				for s in 0 ..< count - 1 {
 					bottom := top - (count - 1 - s) * small.shape_z
 					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
+					brick_count += 1
+				}
+				brick_line(&bb, ramp.ui_name, bx, by, brick_z(top, ramp.shape_z), ramp_angle[idx], ci, p.bl_id, p.write_owner)
+				brick_count += 1
+			} else {
+				// Plain tower (merged large brick for optimized blocks).
+				def := small
+				if use_large[idx] {
+					def = large
+					bx = cell_center(col, pitch_x, kx)
+					by = cell_center(row, pitch_y, ky)
+				}
+				for s in 0 ..< count {
+					bottom := top - (count - 1 - s) * small.shape_z
+					brick_line(&bb, def.ui_name, bx, by, brick_z(bottom, def.shape_z), 0, ci, p.bl_id, p.write_owner)
 					brick_count += 1
 				}
 			}
@@ -350,5 +409,5 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		return fmt.tprintf("cannot write output: %s", p.out_path), false
 	}
 
-	return fmt.tprintf("%d bricks -> %s (%dx%d)", brick_count, p.out_path, w, h), true
+	return fmt.tprintf("%d bricks -> %s (%dx%d)%s", brick_count, p.out_path, w, h, cropped_note), true
 }

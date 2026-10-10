@@ -79,3 +79,50 @@ merge_ratio :: proc(small, large: BrickDef) -> (kx, ky: int) {
 	}
 	return large.shape_x / small.shape_x, large.shape_y / small.shape_y
 }
+
+// ModTer cell sizes (studs per side). Cube height is always 2.5x the
+// footprint (4->10, 8->20, 16->40, 32->80, 64->160 plates).
+ModTer_Sizes :: [5]int{4, 8, 16, 32, 64}
+
+modter_valid_size :: proc(s: int) -> int {
+	for v in ModTer_Sizes {
+		if s == v {
+			return s
+		}
+	}
+	return 8
+}
+
+modter_step :: proc(size: int) -> int {
+	return 5 * size / 2
+}
+
+// modter_set returns the cube, full-height ramp (1-step rise) and steep ramp
+// (2-step rise) for a cell size. Steep only exists for 8/16/32.
+// uiNames are byte-exact from the mod: " 4x Cube" has a LEADING space,
+// "Nx Cube " a TRAILING one.
+modter_set :: proc(size: int) -> (cube, ramp, steep: BrickDef, has_steep: bool) {
+	switch size {
+	case 4:
+		return BrickDef{ui_name = " 4x Cube", shape_x = 4, shape_y = 4, shape_z = 10},
+			BrickDef{ui_name = "4x Ramp", shape_x = 4, shape_y = 4, shape_z = 10},
+			{}, false
+	case 8:
+		return BrickDef{ui_name = "8x Cube ", shape_x = 8, shape_y = 8, shape_z = 20},
+			BrickDef{ui_name = "8x Ramp", shape_x = 8, shape_y = 8, shape_z = 20},
+			BrickDef{ui_name = "8x Ramp Steep", shape_x = 8, shape_y = 8, shape_z = 40}, true
+	case 16:
+		return BrickDef{ui_name = "16x Cube ", shape_x = 16, shape_y = 16, shape_z = 40},
+			BrickDef{ui_name = "16x Ramp", shape_x = 16, shape_y = 16, shape_z = 40},
+			BrickDef{ui_name = "16x Ramp Steep", shape_x = 16, shape_y = 16, shape_z = 80}, true
+	case 32:
+		return BrickDef{ui_name = "32x Cube ", shape_x = 32, shape_y = 32, shape_z = 80},
+			BrickDef{ui_name = "32x Ramp", shape_x = 32, shape_y = 32, shape_z = 80},
+			BrickDef{ui_name = "32x Ramp Steep", shape_x = 32, shape_y = 32, shape_z = 160}, true
+	case 64:
+		return BrickDef{ui_name = "64x Cube ", shape_x = 64, shape_y = 64, shape_z = 160},
+			BrickDef{ui_name = "64x Ramp", shape_x = 64, shape_y = 64, shape_z = 160},
+			{}, false
+	}
+	return modter_set(8)
+}

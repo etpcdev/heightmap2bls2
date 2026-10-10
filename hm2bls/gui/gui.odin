@@ -1,6 +1,7 @@
 package gui
 
 import "core:c"
+import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:strings"
@@ -45,6 +46,7 @@ App :: struct {
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTer
 	modter_slopes: bool, // ModTer mode: ramp single-step transitions
+	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
 
 	status: string,
 
@@ -68,7 +70,9 @@ new_app :: proc() -> App {
 		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
 		step     = 1,
 		bl_id    = 999999,
+		gapfill  = true,
 		modter_slopes = true,
+		modter_size = 8,
 	}
 }
 
@@ -234,9 +238,29 @@ frame :: proc(app: ^App) {
 	// --- toggles -------------------------------------------------------------
 	row.y += 40
 	if is_modter {
-		draw_label("Solid columns to plate 0 (built in)", row.x, row.y, col_text_dim)
+		sz := hm.modter_valid_size(app.modter_size)
+		draw_label(fmt.tprintf("Cell %dx%d px, cube step %d", sz, sz, hm.modter_step(sz)), row.x, row.y, col_text_dim)
 		row.y += 20
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (4x ramps on single steps)", &app.modter_slopes)
+		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
+		size_btn_w := (size_row.w - 16) / 5
+		sizes := hm.ModTer_Sizes
+		for i in 0 ..< 5 {
+			v := sizes[i]
+			b := Rect{x = size_row.x + i * (size_btn_w + 4), y = size_row.y, w = size_btn_w, h = size_row.h}
+			bg := col_field_bg
+			fg := col_text_dim
+			if app.modter_size == v {
+				bg = col_accent
+				fg = col_white
+			}
+			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg) {
+				app.modter_size = v
+			}
+		}
+		row.y += 32
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (ramps on clean steps)", &app.modter_slopes)
+		row.y += 24
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 	} else {
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
 		row.y += 24
@@ -382,6 +406,7 @@ generate_bls :: proc(app: ^App) {
 		preset      = app.preset,
 		write_owner = app.write_owner,
 		modter_slopes = app.modter_slopes,
+		modter_size = app.modter_size,
 	}
 	status, ok := hm.generate(params)
 	app.status = strings.clone(status)
