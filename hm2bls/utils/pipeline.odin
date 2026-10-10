@@ -139,44 +139,70 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	skip := make([]bool, w * h)
 	defer delete(skip)
 
-	// --- gapfill: ceil(gap / small_z) towers where drop exceeds small_z ---
+	// --- gapfill: ceil(gap / small_z) towers where drop exceeds small_z.
+	// modTer also compares the four diagonal neighbours: at large cell
+	// sizes a diagonal drop leaves under-tower bands visible at grazing
+	// angles (diagonal point-contacts are not faces, so nothing else seals
+	// them). 1x1-scale presets keep cardinal-only behaviour.
 	if p.do_gapfill {
+		diag := is_modter
+		fill_from :: proc(hv, nh, brick_h: int) -> int {
+			gap := hv - nh
+			if gap > brick_h {
+				return int(math.ceil(f32(gap) / f32(brick_h)))
+			}
+			return 1
+		}
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
 				hv := heights[idx]
 				best := 1
 				if row > 0 {
-					gap := hv - heights[(row-1)*w+col]
-					if gap > small.shape_z {
-						n := int(math.ceil(f32(gap) / f32(small.shape_z)))
-						if n > best {
-							best = n
-						}
+					n := fill_from(hv, heights[(row-1)*w+col], small.shape_z)
+					if n > best {
+						best = n
 					}
 				}
 				if row < h - 1 {
-					gap := hv - heights[(row+1)*w+col]
-					if gap > small.shape_z {
-						n := int(math.ceil(f32(gap) / f32(small.shape_z)))
-						if n > best {
-							best = n
-						}
+					n := fill_from(hv, heights[(row+1)*w+col], small.shape_z)
+					if n > best {
+						best = n
 					}
 				}
 				if col > 0 {
-					gap := hv - heights[row*w+col-1]
-					if gap > small.shape_z {
-						n := int(math.ceil(f32(gap) / f32(small.shape_z)))
+					n := fill_from(hv, heights[row*w+col-1], small.shape_z)
+					if n > best {
+						best = n
+					}
+				}
+				if col < w - 1 {
+					n := fill_from(hv, heights[row*w+col+1], small.shape_z)
+					if n > best {
+						best = n
+					}
+				}
+				if diag {
+					if row > 0 && col > 0 {
+						n := fill_from(hv, heights[(row-1)*w+col-1], small.shape_z)
 						if n > best {
 							best = n
 						}
 					}
-				}
-				if col < w - 1 {
-					gap := hv - heights[row*w+col+1]
-					if gap > small.shape_z {
-						n := int(math.ceil(f32(gap) / f32(small.shape_z)))
+					if row > 0 && col < w - 1 {
+						n := fill_from(hv, heights[(row-1)*w+col+1], small.shape_z)
+						if n > best {
+							best = n
+						}
+					}
+					if row < h - 1 && col > 0 {
+						n := fill_from(hv, heights[(row+1)*w+col-1], small.shape_z)
+						if n > best {
+							best = n
+						}
+					}
+					if row < h - 1 && col < w - 1 {
+						n := fill_from(hv, heights[(row+1)*w+col+1], small.shape_z)
 						if n > best {
 							best = n
 						}

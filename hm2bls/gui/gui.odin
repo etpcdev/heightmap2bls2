@@ -48,6 +48,7 @@ App :: struct {
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTer
 	modter_slopes: bool, // ModTer mode: ramp single-step transitions
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
+	gen_secs: f64, // last generation wall time, -1 = never ran
 
 	status: string,
 
@@ -74,6 +75,7 @@ new_app :: proc() -> App {
 		gapfill  = true,
 		modter_slopes = true,
 		modter_size = 8,
+		gen_secs = -1,
 	}
 }
 
@@ -84,8 +86,8 @@ new_app :: proc() -> App {
 run :: proc() {
 	app := new_app()
 
-	rl.InitWindow(1200, 780, "heightmap2bls")
-	rl.SetWindowMinSize(960, 640)
+	rl.InitWindow(1200, 840, "heightmap2bls")
+	rl.SetWindowMinSize(960, 700)
 	rl.SetTargetFPS(60)
 
 	for !rl.WindowShouldClose() {
@@ -205,43 +207,40 @@ frame :: proc(app: ^App) {
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
 	row.y = 64
 	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap")
-	row.y += 36
+	row.y += 38
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap")
-	row.y += 36
+	row.y += 38
 	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset")
-	row.y += 36
+	row.y += 38
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
 
 	// --- parameters ----------------------------------------------------------
 	// Width/Length = brick counts on the horizontal plane (0 = native image
 	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
-	row.y += 28
+	row.y += 30
 	is_modter := app.preset == hm.Brick_Preset.ModTer
 	num_row(&ui, "Width (blocks, 0 = native)", &app.target_w, ID_W, row)
-	row.y += 32
+	row.y += 33
 	num_row(&ui, "Length (blocks, 0 = native)", &app.target_l, ID_L, row)
-	row.y += 32
+	row.y += 33
+	num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
+	row.y += 33
 	if is_modter {
-		num_row(&ui, "Max height (snapped to 10)", &app.max_z, ID_Z, row)
-	} else {
-		num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
-	}
-	row.y += 32
-	if is_modter {
-		draw_label("Step fixed: 10 plates (4x cube)", row.x, row.y, col_text_dim)
+		sz0 := hm.modter_valid_size(app.modter_size)
+		draw_label(fmt.tprintf("Step fixed: %d plates (%dx cube)", hm.modter_step(sz0), sz0), row.x, row.y, col_text_dim)
 		row.y += 36
 	} else {
 		num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
-		row.y += 32
+		row.y += 33
 	}
 	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row)
 
 	// --- toggles -------------------------------------------------------------
-	row.y += 40
+	row.y += 42
 	if is_modter {
 		sz := hm.modter_valid_size(app.modter_size)
 		draw_label(fmt.tprintf("%dx brick, step %d plates", sz, hm.modter_step(sz)), row.x, row.y, col_text_dim)
-		row.y += 20
+		row.y += 22
 		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 		size_btn_w := (size_row.w - 16) / 5
 		sizes := hm.ModTer_Sizes
@@ -258,22 +257,22 @@ frame :: proc(app: ^App) {
 				app.modter_size = v
 			}
 		}
-		row.y += 32
+		row.y += 34
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (ramps on clean steps)", &app.modter_slopes)
-		row.y += 24
+		row.y += 26
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 	} else {
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
-		row.y += 24
+		row.y += 26
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
-		row.y += 24
+		row.y += 26
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
 	}
-	row.y += 24
+	row.y += 26
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
 
 	// --- brick preset (radio row) --------------------------------------------
-	row.y += 28
+	row.y += 30
 	draw_label("Brick set", row.x, row.y - 18, col_text_dim)
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	preset_btn_w := (preset_row.w - 12) / 4
@@ -292,14 +291,20 @@ frame :: proc(app: ^App) {
 	}
 
 	// --- generate ------------------------------------------------------------
-	row.y += 36
+	row.y += 38
 	generate := Rect{x = row.x, y = row.y, w = row.w, h = 40}
 	if button(&ui, generate, "Generate .bls", col_accent, col_white) {
 		generate_bls(app)
 	}
 
-	// status
-	row.y += 52
+	// timer (own field) + status
+	row.y += 50
+	if app.gen_secs >= 0 {
+		draw_label(fmt.tprintf("Generate time: %.2f s", app.gen_secs), row.x, row.y, col_text_dim)
+	} else {
+		draw_label("Generate time: --", row.x, row.y, col_text_dim)
+	}
+	row.y += 24
 	draw_label(app.status, row.x, row.y, col_text_dim)
 
 	// --- preview area --------------------------------------------------------
@@ -412,6 +417,7 @@ generate_bls :: proc(app: ^App) {
 	start := time.now()
 	status, ok := hm.generate(params)
 	secs := time.duration_seconds(time.since(start))
-	app.status = strings.clone(fmt.tprintf("%s in %.2fs", status, secs))
+	app.gen_secs = secs
+	app.status = strings.clone(status)
 	log.infof("generate: ok=%v %s (%.2fs)", ok, status, secs)
 }
