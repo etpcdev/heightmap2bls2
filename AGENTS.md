@@ -378,6 +378,8 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   its own panel field; panel spacing loosened, window 1200x840.
 - 2026-10-10 (8): panel overlap fixes from screenshot: file-row pitch 46,
   scissor-clipped text rendering, filename-only success status.
+- 2026-10-10 (9): systematic panel rhythm (named ROW_* pitches, every label
+  gets 18px clearance); window 1200x900.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
