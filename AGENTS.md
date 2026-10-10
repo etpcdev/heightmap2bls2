@@ -364,6 +364,11 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   pieces hole in every downward configuration. Gapfill defaults on. Validated:
   synthetic 2-step cliff gives exact steep bricks at the right cells/angles;
   default preset still byte-identical.
+- 2026-10-10 (5): slope compatibility. Low edges only seal against flat tops
+  or same-direction continuations; flanks need solid cubes or identical
+  siblings. Two-pass decide/refine in pipeline; proven no-cascade. Corners
+  formally skipped (open shells hole in every downward config). Validated with
+  staircase / T-junction / steep-chain synthetics plus real-map recheck.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
