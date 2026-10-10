@@ -264,11 +264,20 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
-	// --- modTer slopes: exactly one lower cardinal neighbour, flanks backed.
-	// One step down -> Full ramp; exactly two steps down -> Steep ramp
-	// (8/16/32 only); anything else stays a cube. Flanks (perpendicular to
-	// the fall line) must be at least as high, else the ramp's open sides
-	// would show triangular holes.
+	// --- modTer slopes, pass 1: candidates as a pure function of heights.
+	// Exactly one lower cardinal neighbour: one step down -> Full ramp
+	// candidate, exactly two steps down -> Steep candidate (8/16/32 only).
+	// Flanks (perpendicular to the fall line) must be at least as high.
+	cand_ramp := make([]int, w * h)
+	defer delete(cand_ramp)
+	for i in 0 ..< len(cand_ramp) {
+		cand_ramp[i] = -1
+	}
+	cand_steep := make([]int, w * h)
+	defer delete(cand_steep)
+	for i in 0 ..< len(cand_steep) {
+		cand_steep[i] = -1
+	}
 	ramp_angle := make([]int, w * h)
 	defer delete(ramp_angle)
 	for i in 0 ..< len(ramp_angle) {
@@ -286,7 +295,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 			return hs[row*w+col] >= want
 		}
-		lower_at :: proc(hs: []int, w, h, col, row: int) -> (dh: int, present: bool) {
+		lower_at :: proc(hs: []int, w, h, col, row: int) -> (nh: int, present: bool) {
 			if col < 0 || col >= w || row < 0 || row >= h {
 				return 0, false
 			}
@@ -325,9 +334,94 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					continue
 				}
 				if ldepth == step {
-					ramp_angle[idx] = modter_slope_angle(ldx, ldy)
+					cand_ramp[idx] = modter_slope_angle(ldx, ldy)
 				} else if ldepth == 2 * step && has_steep {
-					steep_angle[idx] = modter_slope_angle(ldx, ldy)
+					cand_steep[idx] = modter_slope_angle(ldx, ldy)
+				}
+			}
+		}
+
+		// --- pass 2: landing + flank compatibility. A ramp's low edge is
+		// uniform across its width, so it seals only against a flat-topped
+		// landing or one continuing the same staircase (same fall
+		// direction). Flanks must be solid cubes or identical sibling
+		// ramps (same height, direction and kind, forming a slope carpet).
+		// Rejections only ever replace slopes with cubes, which satisfy
+		// every compatibility check, so one refinement pass is enough.
+		cand_dir :: proc(cand_r, cand_s: []int, idx: int) -> (dx, dy: int, kind: int) {
+			if cand_s[idx] >= 0 {
+				dx, dy = slope_lower_dir(cand_s[idx])
+				return dx, dy, 2
+			}
+			if cand_r[idx] >= 0 {
+				dx, dy = slope_lower_dir(cand_r[idx])
+				return dx, dy, 1
+			}
+			return 0, 0, 0
+		}
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				hv := heights[idx]
+				kind := 0
+				angle := -1
+				if cand_steep[idx] >= 0 {
+					kind, angle = 2, cand_steep[idx]
+				} else if cand_ramp[idx] >= 0 {
+					kind, angle = 1, cand_ramp[idx]
+				} else {
+					continue
+				}
+				ldx, ldy := slope_lower_dir(angle)
+				// Landing: flat cube, or a slope continuing away from us.
+				lx, ly := col + ldx, row + ldy
+				if lx < 0 || lx >= w || ly < 0 || ly >= h {
+					continue
+				}
+				// Landing: flat cube, or a slope continuing away from us.
+				// Only a same-direction continuation presents a uniform
+				// high edge to meet our low edge.
+				lidx := ly * w + lx
+				ldx2, ldy2, lkind := cand_dir(cand_ramp, cand_steep, lidx)
+				if lkind != 0 && (ldx2 != ldx || ldy2 != ldy) {
+					continue
+				}
+				// Flanks: solid cubes at our height or above, or identical
+				// sibling slopes (same height, direction and kind).
+				s1x, s1y, s2x, s2y: int
+				if ldx != 0 {
+					s1x, s1y = col, row - 1
+					s2x, s2y = col, row + 1
+				} else {
+					s1x, s1y = col - 1, row
+					s2x, s2y = col + 1, row
+				}
+				ok_flanks := true
+				sxs := [2][2]int{{s1x, s1y}, {s2x, s2y}}
+				for s in sxs {
+					fx, fy := s[0], s[1]
+					if fx < 0 || fx >= w || fy < 0 || fy >= h {
+						ok_flanks = false
+						break
+					}
+					fidx := fy * w + fx
+					if heights[fidx] < hv {
+						ok_flanks = false
+						break
+					}
+					fdx, fdy, fkind := cand_dir(cand_ramp, cand_steep, fidx)
+					if fkind != 0 && (fkind != kind || heights[fidx] != hv || fdx != ldx || fdy != ldy) {
+						ok_flanks = false
+						break
+					}
+				}
+				if !ok_flanks {
+					continue
+				}
+				if kind == 2 {
+					steep_angle[idx] = angle
+				} else {
+					ramp_angle[idx] = angle
 				}
 			}
 		}

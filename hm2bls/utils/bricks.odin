@@ -50,10 +50,8 @@ modter_ramp_def :: proc() -> BrickDef {
 // modter_slope_angle maps the direction of the cell's single LOWER cardinal
 // neighbour to a brick angle: the ramp sits in the UPPER cell and descends
 // toward the lower neighbour, i.e. its high edge faces away from it.
-// Convention is clockwise seen from above: high +x -> 0, +y -> 3, -x -> 2,
-// -y -> 1, so lower +x -> 2, lower -x -> 0, lower +y -> 1, lower -y -> 3.
-// (An earlier counter-clockwise table had N/S-facing ramps mirrored in game;
-// if slopes still face wrong, the remaining suspect is a flipped Y axis.)
+// Convention is clockwise seen from above, verified in game: lower +x -> 2,
+// lower -x -> 0, lower +y -> 1, lower -y -> 3.
 modter_slope_angle :: proc(dx, dy: int) -> int {
 	if dx == 1 {
 		return 2
@@ -65,6 +63,20 @@ modter_slope_angle :: proc(dx, dy: int) -> int {
 		return 1
 	}
 	return 3
+}
+
+// slope_lower_dir inverts modter_slope_angle: the cardinal direction of
+// the lower neighbour for a placed ramp/steep of the given angle.
+slope_lower_dir :: proc(angle: int) -> (dx, dy: int) {
+	switch angle {
+	case 0:
+		return -1, 0
+	case 1:
+		return 0, 1
+	case 2:
+		return 1, 0
+	}
+	return 0, -1
 }
 
 // merge_ratio is how many small bricks fit across one large brick per axis.
