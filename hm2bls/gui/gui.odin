@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:strings"
+import "core:time"
 import rl "vendor:raylib"
 import hm "../utils"
 
@@ -18,7 +19,7 @@ ID_CM_PATH  :: 2
 ID_CS_PATH  :: 3
 ID_OUT_PATH :: 4
 ID_W        :: 10
-ID_H        :: 11
+ID_L        :: 11
 ID_Z        :: 12
 ID_STEP     :: 13
 ID_BLID     :: 14
@@ -36,7 +37,7 @@ App :: struct {
 
 	// parameters
 	target_w:    int, // 0 = keep native size
-	target_h:    int, // 0 = keep native size
+	target_l:    int, // 0 = keep native size
 	max_z:       int, // 0 = do not rescale height range
 	step:        int, // vertical quantisation in plates (1 = plate, 3 = brick)
 	bl_id:       int,
@@ -212,13 +213,13 @@ frame :: proc(app: ^App) {
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
 
 	// --- parameters ----------------------------------------------------------
+	// Width/Length = brick counts on the horizontal plane (0 = native image
+	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
 	row.y += 28
 	is_modter := app.preset == hm.Brick_Preset.ModTer
-	draw_label("Width (0 = native)", row.x, row.y, col_text_dim)
-	row.y += 20
-	num_row(&ui, "Width", &app.target_w, ID_W, row)
+	num_row(&ui, "Width (blocks, 0 = native)", &app.target_w, ID_W, row)
 	row.y += 32
-	num_row(&ui, "Height", &app.target_h, ID_H, row)
+	num_row(&ui, "Length (blocks, 0 = native)", &app.target_l, ID_L, row)
 	row.y += 32
 	if is_modter {
 		num_row(&ui, "Max height (snapped to 10)", &app.max_z, ID_Z, row)
@@ -239,7 +240,7 @@ frame :: proc(app: ^App) {
 	row.y += 40
 	if is_modter {
 		sz := hm.modter_valid_size(app.modter_size)
-		draw_label(fmt.tprintf("Cell %dx%d px, cube step %d", sz, sz, hm.modter_step(sz)), row.x, row.y, col_text_dim)
+		draw_label(fmt.tprintf("%dx brick, step %d plates", sz, hm.modter_step(sz)), row.x, row.y, col_text_dim)
 		row.y += 20
 		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 		size_btn_w := (size_row.w - 16) / 5
@@ -396,7 +397,7 @@ generate_bls :: proc(app: ^App) {
 		cs_path     = app.cs_path,
 		out_path    = app.out_path,
 		target_w    = app.target_w,
-		target_h    = app.target_h,
+		target_l    = app.target_l,
 		max_z       = app.max_z,
 		step        = app.step,
 		bl_id       = app.bl_id,
@@ -408,7 +409,9 @@ generate_bls :: proc(app: ^App) {
 		modter_slopes = app.modter_slopes,
 		modter_size = app.modter_size,
 	}
+	start := time.now()
 	status, ok := hm.generate(params)
-	app.status = strings.clone(status)
-	log.infof("generate: ok=%v %s", ok, status)
+	secs := time.duration_seconds(time.since(start))
+	app.status = strings.clone(fmt.tprintf("%s in %.2fs", status, secs))
+	log.infof("generate: ok=%v %s (%.2fs)", ok, status, secs)
 }

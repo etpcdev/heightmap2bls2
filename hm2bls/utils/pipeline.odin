@@ -15,7 +15,7 @@ Generate_Params :: struct {
 	cs_path:       string,
 	out_path:      string,
 	target_w:      int, // 0 = native
-	target_h:      int, // 0 = native
+	target_l:      int, // 0 = native
 	max_z:         int, // 0 = no rescale
 	step:          int, // <=1 = no clamp
 	bl_id:         int,
@@ -34,7 +34,7 @@ estimate_bricks :: proc(width, height: int) -> int {
 
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// --- load heightmap ---
-	hm_img, hm_ok := load_image_rgba(p.hm_path, i32(p.target_w), i32(p.target_h))
+	hm_img, hm_ok := load_image_rgba(p.hm_path, i32(p.target_w), i32(p.target_l))
 	if !hm_ok {
 		return fmt.tprintf("cannot load heightmap: %s", p.hm_path), false
 	}
@@ -93,45 +93,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	is_modter := p.preset == .ModTer
 	step := p.step
 	do_ground := p.do_ground
-	cropped_note := ""
 	heights := heights_px
 	indices := indices_px
 	if is_modter {
-		// Resample to brick cells: one cell = size x size pixels (1 px =
-		// 1 stud, so world scale is constant across sizes). Cell height =
-		// rounded block average, colour = block centre pixel. Remainder
-		// pixels are cropped.
+		// One pixel = one brick cell. The cell size only sets brick
+		// dimensions (footprint, cube step) and world scale: W x H always
+		// means W x H bricks on the horizontal plane, for every preset.
 		s := modter_valid_size(p.modter_size)
-		cw, ch := w / s, h / s
-		if cw < 1 || ch < 1 {
-			return fmt.tprintf("map %dx%d smaller than one %dx%d cell", w, h, s, s), false
-		}
-		if cw * s != w || ch * s != h {
-			cropped_note = fmt.tprintf(" (cropped to %dx%d cells)", cw, ch)
-		}
-		cell_h := make([]int, cw * ch)
-		for r in 0 ..< ch {
-			for c in 0 ..< cw {
-				sum := 0
-				for dr in 0 ..< s {
-					for dc in 0 ..< s {
-						sum += heights_px[(r*s+dr)*w + (c*s+dc)]
-					}
-				}
-				cell_h[r*cw+c] = (sum + s * s / 2) / (s * s)
-			}
-		}
-		cell_c := make([]u8, cw * ch)
-		for r in 0 ..< ch {
-			for c in 0 ..< cw {
-				cell_c[r*cw+c] = indices_px[(r*s+s/2)*w + (c*s+s/2)]
-			}
-		}
-		heights, indices = cell_h, cell_c
-		delete(heights_px)
-		delete(indices_px)
-		w, h = cw, ch
-		// Heights follow the modTer cube; columns always stand on plate 0.
 		small_probe, _, _, _ := modter_set(s)
 		step = small_probe.shape_z
 		do_ground = true
@@ -503,5 +471,5 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		return fmt.tprintf("cannot write output: %s", p.out_path), false
 	}
 
-	return fmt.tprintf("%d bricks -> %s (%dx%d)%s", brick_count, p.out_path, w, h, cropped_note), true
+	return fmt.tprintf("%d bricks -> %s (%dx%d)", brick_count, p.out_path, w, h), true
 }
