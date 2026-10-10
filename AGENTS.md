@@ -376,6 +376,8 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   diagonally-exposed under-bands up to 60 plates deep in the user's 250x250
   map; point-contacts are not faces so nothing else sealed them). Timer is now
   its own panel field; panel spacing loosened, window 1200x840.
+- 2026-10-10 (8): panel overlap fixes from screenshot: file-row pitch 46,
+  scissor-clipped text rendering, filename-only success status.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
