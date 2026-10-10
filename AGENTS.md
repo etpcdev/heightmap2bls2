@@ -380,6 +380,10 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   scissor-clipped text rendering, filename-only success status.
 - 2026-10-10 (9): systematic panel rhythm (named ROW_* pitches, every label
   gets 18px clearance); window 1200x900.
+- 2026-10-10 (10): feat/modter merged to main (a83be17): modTer 4/8/16/32/64
+  presets with Full/Steep slopes, landing/flank + diagonal gapfill, timer
+  field, panel rhythm, native dialogs. Validated: full brick loads in game,
+  gaps resolved, panel overlaps fixed. Branch deleted; main clean.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
