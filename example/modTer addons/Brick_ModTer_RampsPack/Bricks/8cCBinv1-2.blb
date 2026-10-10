@@ -1,0 +1,232 @@
+8 8 10
+SPECIAL
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xddddddd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxdddddd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+-xxddddd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+-xxxxxxx
+--xxdddd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+-xxxxxxx
+--xxxxxx
+---xxddd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+-xxxxxxx
+-xxxxxxx
+--xxxxxx
+---xxxxx
+----xxdd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+xxxxxxxx
+-xxxxxxx
+--xxxxxx
+--xxxxxx
+---xxxxx
+----xxxx
+-----xxd
+
+uuuuuuuu
+xxxxxxxx
+xxxxxxxx
+-xxxxxxx
+--xxxxxx
+---xxxxx
+---xxxxx
+----xxxx
+-----xxx
+------xx
+//COLLISION
+0
+COVERAGE: //TBNESW 
+1 : 64
+1 : 64
+1 : 80
+1 : 80
+1 : 80
+1 : 80
+----------------top quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 -4 5
+-4 4 5
+4 4 5
+4 -4 5
+UV COORDS:
+2 0
+2 -2
+0 -2
+0 0
+NORMALS:
+0 0 1
+0 0 1
+0 0 1
+0 0 1
+----------------bottom quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 4 -5
+4 -4 -5
+4 4 -5
+-4 4 -5
+UV COORDS:
+0 0
+2 2
+0 2
+0 0
+NORMALS:
+0 0 -1
+0 0 -1
+0 0 -1
+0 0 -1
+----------------north quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 4 5
+-4 4 -5
+4 4 -5
+4 4 5
+UV COORDS:
+2 0
+2 1
+0 1
+0 0
+NORMALS:
+0 1 0
+0 1 0
+0 1 0
+0 1 0
+----------------east quads:
+1
+
+TEX:PRINT
+POSITION:
+4 -4 5
+4 4 5
+4 4 -5
+4 -4 -5
+UV COORDS:
+0 0
+2 0
+2 1
+0 1
+NORMALS:
+1 0 0
+1 0 0
+1 0 0
+1 0 0
+----------------south quads:
+1
+
+TEX:PRINT
+POSITION:
+4 -4 5
+4 -4 -5
+-4 -4 5
+-4 -4 5
+UV COORDS:
+2 0
+2 1
+0 0
+0 0
+NORMALS:
+0 -1 0
+0 -1 0
+0 -1 0
+0 -1 0
+----------------west quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 -4 5
+-4 4 -5
+-4 4 5
+-4 -4 5
+UV COORDS:
+2 0
+0 1
+0 0
+2 0
+NORMALS:
+-1 0 0
+-1 0 0
+-1 0 0
+-1 0 0
+----------------omni quads:
+1
+
+TEX:PRINT
+POSITION:
+4 -4 -5
+-4 4 -5
+-4 -4 5
+4 -4 -5
+UV COORDS:
+0 0
+2 -2
+0 -2
+0 0
+NORMALS:
+-0.408248 -0.408248 -0.816497
+-0.408248 -0.408248 -0.816497
+-0.408248 -0.408248 -0.816497
+-0.408248 -0.408248 -0.816497

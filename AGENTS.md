@@ -351,6 +351,35 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   format. GUI: preset radio row, owner checkbox, native dialog (zenity/kdialog),
   Ctrl+V paste, per-frame temp reset. Revalidated: 0 overlaps, pitches 0.5/2.0,
   Linecount exact on all presets.
+- 2026-10-10 (3): modTer fixes from in-game testing. Solid columns to plate 0
+  (ground forced, gapfill subsumed); ramp rule corrected to upper-cell-descends
+  with clockwise angle table; corners deferred (open-shell geometry needs
+  in-game iteration); 1M-brick estimate guard; modTer settings section in GUI;
+  default out/colorset point at the Blockland install.
+- 2026-10-10 (4): modTer brickcount + coherence pass. Surface-solid floating
+  towers + gapfill replace full columns (250x250 -> ~70k not ~250k bricks).
+  Selectable cell size 4/8/16/32/64 (cells resampled from pixels, world scale
+  constant); Steep ramps for exact 2-step drops (8/16/32); ramp rules tightened
+  to exact steps with flank backing. Corners SKIPPED with proof: open-shell
+  pieces hole in every downward configuration. Gapfill defaults on. Validated:
+  synthetic 2-step cliff gives exact steep bricks at the right cells/angles;
+  default preset still byte-identical.
+- 2026-10-10 (5): slope compatibility. Low edges only seal against flat tops
+  or same-direction continuations; flanks need solid cubes or identical
+  siblings. Two-pass decide/refine in pipeline; proven no-cascade. Corners
+  formally skipped (open shells hole in every downward config). Validated with
+  staircase / T-junction / steep-chain synthetics plus real-map recheck.
+- 2026-10-10 (6): Width/Length = brick counts on the plane for every preset
+  (1px = 1 brick; modTer resampling removed); GUI label renamed; generation
+  timer in status line. Voxel hole-finder: zero uncovered face-bands.
+- 2026-10-10 (7): diagonal gapfill for modTer (cardinal-only left 16976
+  diagonally-exposed under-bands up to 60 plates deep in the user's 250x250
+  map; point-contacts are not faces so nothing else sealed them). Timer is now
+  its own panel field; panel spacing loosened, window 1200x840.
+- 2026-10-10 (8): panel overlap fixes from screenshot: file-row pitch 46,
+  scissor-clipped text rendering, filename-only success status.
+- 2026-10-10 (9): systematic panel rhythm (named ROW_* pitches, every label
+  gets 18px clearance); window 1200x900.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 

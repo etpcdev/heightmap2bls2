@@ -230,6 +230,9 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 		start = cursor^
 	}
 	vis_all := strings.clone_to_cstring(text^[start:], context.temp_allocator)
+	// Clip text (and caret) to the box: long paths must not overdraw the
+	// browse button or neighbouring rows.
+	rl.BeginScissorMode(c.int(r.x + 1), c.int(r.y + 1), c.int(r.w - 2), c.int(r.h - 2))
 	rl.DrawText(vis_all, c.int(r.x + pad_x), c.int(r.y + (r.h - 16) / 2), 16, col_text)
 
 	// blinking caret
@@ -238,6 +241,7 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 		caret_x := r.x + pad_x + int(rl.MeasureText(caret_part, 16))
 		rl.DrawRectangle(c.int(caret_x), c.int(r.y + 4), 1, c.int(r.h - 8), col_field_focus)
 	}
+	rl.EndScissorMode()
 
 	return edited
 }

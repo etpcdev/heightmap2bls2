@@ -36,12 +36,13 @@ brick_line :: proc(
 	ui_name: string,
 	x, y: f32,
 	z: f32,
+	angle: int,
 	color_index: int,
 	bl_id: int,
 	write_owner: bool,
 ) {
-	// <uiName>" <x:.2f> <y:.2f> <z:.1f> 0 0 <color> <empty print> 0 0 1 1 1
-	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f 0 0 %d  0 0 1 1 1\r\n", ui_name, x, y, z, color_index)
+	// <uiName>" <x:.2f> <y:.2f> <z:.1f> <angle> 0 <color> <empty print> 0 0 1 1 1
+	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f %d 0 %d  0 0 1 1 1\r\n", ui_name, x, y, z, angle, color_index)
 	if write_owner {
 		fmt.sbprintf(b, "+-OWNER %d\r\n", bl_id)
 	}
@@ -51,12 +52,12 @@ palette_line :: proc(b: ^strings.Builder, c: ColorF) {
 	fmt.sbprintf(b, "%.6f %.6f %.6f %.6f\r\n", c.r, c.g, c.b, c.a)
 }
 
-// brick_z is the centre height (sec 5): z = 0.2*h_bottom + 0.1*shape_z.
+// brick_z is the centre height: z = 0.2*h_bottom + 0.1*shape_z.
 brick_z :: proc(h_bottom_plates: int, shape_z_plates: int) -> f32 {
 	return f32(h_bottom_plates) * 0.2 + f32(shape_z_plates) * 0.1
 }
 
-// cell_center is the centre of a span of cells along one axis (see sec 5).
+// cell_center is the centre of a span of cells along one axis.
 // One pixel = one cell = one small brick; the world pitch of a cell is half
 // the small brick's stud footprint (1x1 -> 0.5, 4x4 -> 2.0) so same-size
 // bricks tile edge-to-edge instead of overlapping.

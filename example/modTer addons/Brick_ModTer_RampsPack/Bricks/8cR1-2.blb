@@ -1,0 +1,198 @@
+8 8 10
+SPECIAL
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+
+-------x
+------xx
+-----xxx
+----xxxx
+----xxxx
+---xxxxx
+--xxxxxx
+-xxxxxxx
+xxxxxxxx
+dddddddd
+//COLLISION
+0
+COVERAGE: //TBNESW 
+1 : 64
+1 : 64
+1 : 80
+1 : 80
+1 : 80
+1 : 80
+----------------top quads:
+0
+----------------bottom quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 -4 -5
+4 -4 -5
+4 4 -5
+-4 4 -5
+UV COORDS:
+2 0
+2 2
+0 2
+0 0
+NORMALS:
+0 0 -1
+0 0 -1
+0 0 -1
+0 0 -1
+----------------north quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 4 -5
+-4 4 -5
+4 4 -5
+4 4 5
+UV COORDS:
+2 1
+2 1
+0 1
+0 0
+NORMALS:
+0 1 0
+0 1 0
+0 1 0
+0 1 0
+----------------east quads:
+1
+
+TEX:PRINT
+POSITION:
+4 -4 5
+4 4 5
+4 4 -5
+4 -4 -5
+UV COORDS:
+0 0
+2 0
+2 1
+0 1
+NORMALS:
+1 0 0
+1 0 0
+1 0 0
+1 0 0
+----------------south quads:
+1
+
+TEX:PRINT
+POSITION:
+4 -4 5
+4 -4 -5
+-4 -4 -5
+-4 -4 -5
+UV COORDS:
+2 0
+2 1
+0 1
+0 1
+NORMALS:
+0 -1 0
+0 -1 0
+0 -1 0
+0 -1 0
+----------------west quads:
+0
+----------------omni quads:
+1
+
+TEX:PRINT
+POSITION:
+-4 -4 -5
+-4 4 -5
+4 4 5
+4 -4 5
+UV COORDS:
+2 2
+0 2
+0 0
+2 0
+NORMALS:
+-0.447214 0.000000 0.894427
+-0.447214 0.000000 0.894427
+-0.447214 0.000000 0.894427
+-0.447214 0.000000 0.894427

@@ -1,9 +1,12 @@
 package gui
 
 import "core:c"
+import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import rl "vendor:raylib"
 import hm "../utils"
 
@@ -17,10 +20,20 @@ ID_CM_PATH  :: 2
 ID_CS_PATH  :: 3
 ID_OUT_PATH :: 4
 ID_W        :: 10
-ID_H        :: 11
+ID_L        :: 11
 ID_Z        :: 12
 ID_STEP     :: 13
 ID_BLID     :: 14
+
+// Layout rhythm: labels occupy 18px above their box.
+ROW_LABEL_BOX   :: 48 // label (18) + box (24) + gap (6)
+ROW_CHECK       :: 26 // checkbox (20) + gap (6)
+ROW_INFO        :: 24 // info text (16) + gap (8)
+ROW_INFO_LABEL  :: 38 // info text (16) + gap (4) + label (18)
+ROW_RADIO       :: 30 // 24px button row + gap (6)
+ROW_TO_LABEL    :: 44 // previous box (24) + label (18) + gap (2)
+ROW_BOX_NEXT    :: 32 // previous box (24) + gap (8), no label between
+ROW_BUTTON_INFO :: 48 // button (40) + gap (8)
 
 App :: struct {
 	// file paths (and their caret positions)
@@ -35,7 +48,7 @@ App :: struct {
 
 	// parameters
 	target_w:    int, // 0 = keep native size
-	target_h:    int, // 0 = keep native size
+	target_l:    int, // 0 = keep native size
 	max_z:       int, // 0 = do not rescale height range
 	step:        int, // vertical quantisation in plates (1 = plate, 3 = brick)
 	bl_id:       int,
@@ -43,7 +56,10 @@ App :: struct {
 	gapfill:     bool,
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
-	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall
+	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTer
+	modter_slopes: bool, // ModTer mode: ramp single-step transitions
+	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
+	gen_secs: f64, // last generation wall time, -1 = never ran
 
 	status: string,
 
@@ -63,10 +79,14 @@ new_app :: proc() -> App {
 	return App{
 		hm_path  = "res/heightmap.png",
 		cm_path  = "res/colormap.png",
-		cs_path  = "../example/heightmap2bls/res/default/colorSet.txt",
-		out_path = "out/map.bls",
+		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
+		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
 		step     = 1,
 		bl_id    = 999999,
+		gapfill  = true,
+		modter_slopes = true,
+		modter_size = 8,
+		gen_secs = -1,
 	}
 }
 
@@ -77,8 +97,8 @@ new_app :: proc() -> App {
 run :: proc() {
 	app := new_app()
 
-	rl.InitWindow(1200, 780, "heightmap2bls")
-	rl.SetWindowMinSize(960, 640)
+	rl.InitWindow(1200, 900, "heightmap2bls")
+	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
 
 	for !rl.WindowShouldClose() {
@@ -194,48 +214,82 @@ frame :: proc(app: ^App) {
 	draw_label("heightmap2bls", panel.x + 16, 16, col_white)
 	draw_label("heightmap + colour map -> blockland .bls", panel.x + 16, 34, col_text_dim)
 
-	// --- file rows -----------------------------------------------------------
+	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
-	row.y = 64
+	row.y = 72
 	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap")
-	row.y += 36
+	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap")
-	row.y += 36
+	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset")
-	row.y += 36
+	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
 
 	// --- parameters ----------------------------------------------------------
-	row.y += 28
-	draw_label("Width (0 = native)", row.x, row.y, col_text_dim)
-	row.y += 20
-	num_row(&ui, "Width", &app.target_w, ID_W, row)
-	row.y += 32
-	num_row(&ui, "Height", &app.target_h, ID_H, row)
-	row.y += 32
+	// Width/Length = brick counts on the horizontal plane (0 = native image
+	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
+	row.y += ROW_TO_LABEL
+	is_modter := app.preset == hm.Brick_Preset.ModTer
+	num_row(&ui, "Width (blocks, 0 = native)", &app.target_w, ID_W, row)
+	row.y += ROW_LABEL_BOX
+	num_row(&ui, "Length (blocks, 0 = native)", &app.target_l, ID_L, row)
+	row.y += ROW_LABEL_BOX
 	num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
-	row.y += 32
-	num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
-	row.y += 32
+	row.y += ROW_LABEL_BOX
+	if is_modter {
+		sz0 := hm.modter_valid_size(app.modter_size)
+		draw_label(fmt.tprintf("Step fixed: %d plates (%dx cube)", hm.modter_step(sz0), sz0), row.x, row.y, col_text_dim)
+		row.y += ROW_INFO_LABEL
+	} else {
+		num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
+		row.y += ROW_LABEL_BOX
+	}
+	row.y += ROW_LABEL_BOX
 	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row)
 
 	// --- toggles -------------------------------------------------------------
-	row.y += 40
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
-	row.y += 24
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
-	row.y += 24
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
-	row.y += 24
+	row.y += ROW_BOX_NEXT
+	if is_modter {
+		sz := hm.modter_valid_size(app.modter_size)
+		draw_label(fmt.tprintf("%dx brick, step %d plates", sz, hm.modter_step(sz)), row.x, row.y, col_text_dim)
+		row.y += ROW_INFO
+		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
+		size_btn_w := (size_row.w - 16) / 5
+		sizes := hm.ModTer_Sizes
+		for i in 0 ..< 5 {
+			v := sizes[i]
+			b := Rect{x = size_row.x + i * (size_btn_w + 4), y = size_row.y, w = size_btn_w, h = size_row.h}
+			bg := col_field_bg
+			fg := col_text_dim
+			if app.modter_size == v {
+				bg = col_accent
+				fg = col_white
+			}
+			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg) {
+				app.modter_size = v
+			}
+		}
+		row.y += ROW_RADIO
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (ramps on clean steps)", &app.modter_slopes)
+		row.y += ROW_CHECK
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+	} else {
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
+		row.y += ROW_CHECK
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		row.y += ROW_CHECK
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+	}
+	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
 
 	// --- brick preset (radio row) --------------------------------------------
-	row.y += 28
+	row.y += ROW_TO_LABEL
 	draw_label("Brick set", row.x, row.y - 18, col_text_dim)
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-	preset_btn_w := (preset_row.w - 8) / 3
-	preset_names := [3]string{"Default", "Mini 4x4", "Mini Tall"}
-	for i in 0 ..< 3 {
+	preset_btn_w := (preset_row.w - 12) / 4
+	preset_names := [4]string{"Default", "Mini", "MiniTall", "modTer"}
+	for i in 0 ..< 4 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
 		bg := col_field_bg
 		fg := col_text_dim
@@ -249,14 +303,20 @@ frame :: proc(app: ^App) {
 	}
 
 	// --- generate ------------------------------------------------------------
-	row.y += 36
+	row.y += ROW_BOX_NEXT
 	generate := Rect{x = row.x, y = row.y, w = row.w, h = 40}
 	if button(&ui, generate, "Generate .bls", col_accent, col_white) {
 		generate_bls(app)
 	}
 
-	// status
-	row.y += 52
+	// timer (own field) + status
+	row.y += ROW_BUTTON_INFO
+	if app.gen_secs >= 0 {
+		draw_label(fmt.tprintf("Generate time: %.2f s", app.gen_secs), row.x, row.y, col_text_dim)
+	} else {
+		draw_label("Generate time: --", row.x, row.y, col_text_dim)
+	}
+	row.y += ROW_INFO
 	draw_label(app.status, row.x, row.y, col_text_dim)
 
 	// --- preview area --------------------------------------------------------
@@ -354,7 +414,7 @@ generate_bls :: proc(app: ^App) {
 		cs_path     = app.cs_path,
 		out_path    = app.out_path,
 		target_w    = app.target_w,
-		target_h    = app.target_h,
+		target_l    = app.target_l,
 		max_z       = app.max_z,
 		step        = app.step,
 		bl_id       = app.bl_id,
@@ -363,8 +423,15 @@ generate_bls :: proc(app: ^App) {
 		do_optimize = app.optimize,
 		preset      = app.preset,
 		write_owner = app.write_owner,
+		modter_slopes = app.modter_slopes,
+		modter_size = app.modter_size,
 	}
+	start := time.now()
 	status, ok := hm.generate(params)
-	app.status = strings.clone(status)
-	log.infof("generate: ok=%v %s", ok, status)
+	secs := time.duration_seconds(time.since(start))
+	app.gen_secs = secs
+	// Status shows the file name only; full paths would overrun the panel.
+	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
+	app.status = strings.clone(short)
+	log.infof("generate: ok=%v %s (%.2fs)", ok, status, secs)
 }
