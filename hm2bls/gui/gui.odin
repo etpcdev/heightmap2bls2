@@ -43,7 +43,8 @@ App :: struct {
 	gapfill:     bool,
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
-	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall
+	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTer
+	modter_slopes: bool, // ModTer mode: ramp single-step transitions
 
 	status: string,
 
@@ -67,6 +68,7 @@ new_app :: proc() -> App {
 		out_path = "out/map.bls",
 		step     = 1,
 		bl_id    = 999999,
+		modter_slopes = true,
 	}
 }
 
@@ -207,16 +209,26 @@ frame :: proc(app: ^App) {
 
 	// --- parameters ----------------------------------------------------------
 	row.y += 28
+	is_modter := app.preset == hm.Brick_Preset.ModTer
 	draw_label("Width (0 = native)", row.x, row.y, col_text_dim)
 	row.y += 20
 	num_row(&ui, "Width", &app.target_w, ID_W, row)
 	row.y += 32
 	num_row(&ui, "Height", &app.target_h, ID_H, row)
 	row.y += 32
-	num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
+	if is_modter {
+		num_row(&ui, "Max height (snapped to 10)", &app.max_z, ID_Z, row)
+	} else {
+		num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
+	}
 	row.y += 32
-	num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
-	row.y += 32
+	if is_modter {
+		draw_label("Step fixed: 10 plates (4x cube)", row.x, row.y, col_text_dim)
+		row.y += 36
+	} else {
+		num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
+		row.y += 32
+	}
 	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row)
 
 	// --- toggles -------------------------------------------------------------
@@ -225,7 +237,11 @@ frame :: proc(app: ^App) {
 	row.y += 24
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 	row.y += 24
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+	if is_modter {
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (4x ramps on single steps)", &app.modter_slopes)
+	} else {
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+	}
 	row.y += 24
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
 
@@ -233,9 +249,9 @@ frame :: proc(app: ^App) {
 	row.y += 28
 	draw_label("Brick set", row.x, row.y - 18, col_text_dim)
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-	preset_btn_w := (preset_row.w - 8) / 3
-	preset_names := [3]string{"Default", "Mini 4x4", "Mini Tall"}
-	for i in 0 ..< 3 {
+	preset_btn_w := (preset_row.w - 12) / 4
+	preset_names := [4]string{"Default", "Mini", "MiniTall", "modTer"}
+	for i in 0 ..< 4 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
 		bg := col_field_bg
 		fg := col_text_dim
@@ -363,6 +379,7 @@ generate_bls :: proc(app: ^App) {
 		do_optimize = app.optimize,
 		preset      = app.preset,
 		write_owner = app.write_owner,
+		modter_slopes = app.modter_slopes,
 	}
 	status, ok := hm.generate(params)
 	app.status = strings.clone(status)

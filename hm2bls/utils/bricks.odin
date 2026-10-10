@@ -14,6 +14,7 @@ Brick_Preset :: enum {
 	Default, // 1x1x5 / 2x2x5, no add-on needed
 	Mini, // 4x4 / 8x8 5brick (Brick_4n8brickH addon)
 	Mini_Tall, // 4x4 / 8x8 30brick (Brick_4n8brickT addon, fewer bricks per stack)
+	ModTer, // 4x Cube / 4x Ramp (Brick_ModTer_4xPack addon, 10-plate steps + slopes)
 }
 
 // Hardcoded presets matching the reference JSON files:
@@ -30,8 +31,37 @@ preset_bricks :: proc(p: Brick_Preset) -> (small, large: BrickDef) {
 	case .Mini_Tall:
 		return BrickDef{ui_name = "4x4 30brick", shape_x = 4, shape_y = 4, shape_z = 90},
 			BrickDef{ui_name = "8x8 30brick", shape_x = 8, shape_y = 8, shape_z = 90, offset_x = 1, offset_y = 1}
+	case .ModTer:
+		// No large brick: merging is disabled (merge_ratio 1x1). Slopes are
+		// handled separately via modter_ramp_def.
+		cube := BrickDef{ui_name = " 4x Cube", shape_x = 4, shape_y = 4, shape_z = 10}
+		return cube, cube
 	}
 	return {}, {}
+}
+
+// modter_ramp_def is the 4x Ramp slope piece: same 4x4x10 box as the cube,
+// rising one full step (10 plates) across one cell. At angle 0 it rises
+// toward +x (verified from the omni quad in 4cR.blb).
+modter_ramp_def :: proc() -> BrickDef {
+	return BrickDef{ui_name = "4x Ramp", shape_x = 4, shape_y = 4, shape_z = 10}
+}
+
+// modter_slope_angle maps the direction of the exactly-one-step-higher
+// neighbour to a brick angle. Assumes angles rotate counter-clockwise seen
+// from above: +x -> 0, +y -> 1, -x -> 2, -y -> 3.
+// VERIFY IN GAME: if slopes face backwards, flip this table.
+modter_slope_angle :: proc(dx, dy: int) -> int {
+	if dx == 1 {
+		return 0
+	}
+	if dy == 1 {
+		return 1
+	}
+	if dx == -1 {
+		return 2
+	}
+	return 3
 }
 
 // merge_ratio is how many small bricks fit across one large brick per axis.
