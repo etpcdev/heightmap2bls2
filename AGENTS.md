@@ -369,6 +369,9 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   siblings. Two-pass decide/refine in pipeline; proven no-cascade. Corners
   formally skipped (open shells hole in every downward config). Validated with
   staircase / T-junction / steep-chain synthetics plus real-map recheck.
+- 2026-10-10 (6): Width/Length = brick counts on the plane for every preset
+  (1px = 1 brick; modTer resampling removed); GUI label renamed; generation
+  timer in status line. Voxel hole-finder: zero uncovered face-bands.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
