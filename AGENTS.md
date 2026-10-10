@@ -351,6 +351,11 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   format. GUI: preset radio row, owner checkbox, native dialog (zenity/kdialog),
   Ctrl+V paste, per-frame temp reset. Revalidated: 0 overlaps, pitches 0.5/2.0,
   Linecount exact on all presets.
+- 2026-10-10 (3): modTer fixes from in-game testing. Solid columns to plate 0
+  (ground forced, gapfill subsumed); ramp rule corrected to upper-cell-descends
+  with clockwise angle table; corners deferred (open-shell geometry needs
+  in-game iteration); 1M-brick estimate guard; modTer settings section in GUI;
+  default out/colorset point at the Blockland install.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
