@@ -372,6 +372,10 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 - 2026-10-10 (6): Width/Length = brick counts on the plane for every preset
   (1px = 1 brick; modTer resampling removed); GUI label renamed; generation
   timer in status line. Voxel hole-finder: zero uncovered face-bands.
+- 2026-10-10 (7): diagonal gapfill for modTer (cardinal-only left 16976
+  diagonally-exposed under-bands up to 60 plates deep in the user's 250x250
+  map; point-contacts are not faces so nothing else sealed them). Timer is now
+  its own panel field; panel spacing loosened, window 1200x840.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
