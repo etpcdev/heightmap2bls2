@@ -90,11 +90,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		resize_z(heights_px, p.max_z)
 	}
 
-	is_modter := p.preset == .ModTer
+	is_modter := preset_is_modter(p.preset)
+	is_full := p.preset == .ModTerFull
 	step := p.step
 	do_ground := p.do_ground
 	heights := heights_px
 	indices := indices_px
+	// Full-preset surface model: heights are SURFACE levels on a sub-step
+	// grid (quarters for 8/16/32/64, halves for 4x); every piece hangs
+	// below its surface, so after grounding the whole field is lifted one
+	// full step: the lowest surface then sits exactly one full cube on the
+	// ground and no piece bottom ever goes below plate 0.
+	unit := 1
+	full_size := 0
 	if is_modter {
 		// One pixel = one brick cell. The cell size only sets brick
 		// dimensions (footprint, cube step) and world scale: W x H always
@@ -102,23 +110,40 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		s := modter_valid_size(p.modter_size)
 		small_probe, _ := modter_set(s)
 		step = small_probe.shape_z
+		unit = modter_unit(s)
+		full_size = s
 		do_ground = true
 	}
 	defer delete(heights)
 	defer delete(indices)
-	if step > 1 {
+	if is_full {
+		if unit > 1 {
+			clamp_step(heights, unit)
+		}
+	} else if step > 1 {
 		clamp_step(heights, step)
 	}
 	if do_ground {
 		ground_heights(heights)
 	}
+	if is_full {
+		for v, i in heights {
+			heights[i] = v + step
+		}
+	}
 
 	small, large := preset_bricks(p.preset)
 	wedge: BrickDef
+	pieces: ModTer_Pieces
 	if is_modter {
 		cube, w := modter_set(modter_valid_size(p.modter_size))
 		small, large = cube, cube
 		wedge = w
+	}
+	if is_full {
+		pieces = modter_pieces(full_size)
+		full_cube := pieces.cube[MT_HFULL]
+		small, large = full_cube, full_cube
 	}
 
 	// World pitch of one cell (= one pixel, or one modTer cell): half the
@@ -273,7 +298,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	for i in 0 ..< len(wedge_angle) {
 		wedge_angle[i] = -1
 	}
-	if is_modter && p.modter_wedges {
+	if is_modter && !is_full && p.modter_wedges {
 		lower :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
 			if col < 0 || col >= w || row < 0 || row >= h {
 				return true
@@ -333,12 +358,193 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	// --- ModTerFull autotile, pass 1: candidates as a pure function of the
+	// surface grid. Heights are SURFACES on the unit grid; every piece hangs
+	// below its surface, so exact unit drops place toes exactly on downhill
+	// surfaces. Flat -> fractional/full cube; exactly one lower cardinal
+	// with a piece-sized drop -> ramp/steep; perpendicular lower pair +
+	// lower diagonal forming a convex corner with uniform toe height ->
+	// wedge (phase 1; concave and complex corners stay cubes for phase 2).
+	// Anything else -> flat cube (always hole-free: cube sides accept any
+	// abutting height). Corners A-D arrive in phase 2.
+	top_kind:  []u8
+	top_class: []int
+	top_angle: []int
+	if is_full {
+		top_kind = make([]u8, w*h)
+		top_class = make([]int, w*h)
+		top_angle = make([]int, w*h)
+	}
+	if top_kind != nil {
+		defer delete(top_kind)
+	}
+	if top_class != nil {
+		defer delete(top_class)
+	}
+	if top_angle != nil {
+		defer delete(top_angle)
+	}
+	if is_full {
+		sz := full_size
+		at :: proc(hs: []int, w, h, col, row: int) -> (v: int, ok: bool) {
+			if col < 0 || col >= w || row < 0 || row >= h {
+				return 0, false
+			}
+			return hs[row*w+col], true
+		}
+		flat_class_of :: proc(sz, step, unit, hv: int) -> int {
+			rem := hv % step
+			if rem == 0 {
+				return MT_HFULL
+			}
+			if class := modter_class_for_units(sz, rem / unit); class >= 0 {
+				return class
+			}
+			return MT_HFULL
+		}
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				hv := heights[idx]
+				flat := flat_class_of(sz, step, unit, hv)
+				ndirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+				// gather lower cardinals
+				lxs := [4]int{0, 0, 0, 0}
+				lys := [4]int{0, 0, 0, 0}
+				lcount := 0
+				for d in ndirs {
+					nv, ok := at(heights, w, h, col+d[0], row+d[1])
+					if !ok || nv >= hv {
+						continue
+					}
+					lxs[lcount], lys[lcount] = d[0], d[1]
+					lcount += 1
+				}
+				placed := false
+				if lcount == 1 {
+					nv, _ := at(heights, w, h, col+lxs[0], row+lys[0])
+					if class := modter_class_for_units(sz, (hv-nv)/unit); class >= 0 {
+						top_kind[idx] = MT_RAMP
+						top_class[idx] = class
+						top_angle[idx] = modter_ramp_angle(lxs[0], lys[0])
+						placed = true
+					}
+				} else if lcount == 2 {
+					// perpendicular pair -> outside diagonal between them
+					ax, ay := lxs[0], lys[0]
+					bx, by := lxs[1], lys[1]
+					if (ax != 0 && by != 0) || (ay != 0 && bx != 0) {
+						dx := ax + bx // one addend is 0: the diagonal x sign
+						dy := ay + by // one addend is 0: the diagonal y sign
+						dv, dok := at(heights, w, h, col+dx, row+dy)
+						// inner cardinals continue the plateau (or map air)
+						iv1, iok1 := at(heights, w, h, col-dx, row)
+						iv2, iok2 := at(heights, w, h, col, row-dy)
+						inner_ok := (!iok1 || iv1 >= hv) && (!iok2 || iv2 >= hv)
+						// strict uniform toe: both outside cardinals and the
+						// diagonal sit exactly at the toe plane. The two
+						// cardinals are in-bounds lower by construction, so
+						// a qualifying diagonal is real lower terrain too —
+						// map-corner cells (all outside out-of-bounds) can
+						// never qualify and stay cubes.
+						av, aok := at(heights, w, h, col+dx, row)
+						bv, bok := at(heights, w, h, col, row+dy)
+						if dok && aok && bok && inner_ok && av == dv && bv == dv {
+							if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
+								top_kind[idx] = MT_WEDGE
+								top_class[idx] = class
+								top_angle[idx] = modter_wedge_angle(dx, dy)
+								placed = true
+							}
+						}
+					}
+				}
+				if !placed {
+					top_kind[idx] = MT_CUBE
+					top_class[idx] = flat
+					top_angle[idx] = 0
+				}
+			}
+		}
+
+		// --- pass 2: ramp landing + flank compatibility. Toes land exactly
+		// by construction (exact unit drops), so landing only checks kinds:
+		// a flat cube top or a same-direction ramp continuation. Flanks need
+		// cube tops (any height) at or above the toe plane, or identical
+		// siblings. Rejections downgrade to flat cubes, which satisfy every
+		// check, so one pass is enough (no cascade).
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				if top_kind[idx] != MT_RAMP {
+					continue
+				}
+				hv := heights[idx]
+				angle := top_angle[idx]
+				rise := pieces.ramp[top_class[idx]].shape_z
+				toe := hv - rise
+				ldx, ldy := modter_ramp_dir(angle)
+				// landing: flat cube or same-direction continuation
+				lv, lok := at(heights, w, h, col+ldx, row+ldy)
+				_ = lv
+				landing_ok := false
+				if lok {
+					lidx := (row+ldy)*w + (col+ldx)
+					if top_kind[lidx] == MT_CUBE {
+						landing_ok = true
+					} else if top_kind[lidx] == MT_RAMP && top_angle[lidx] == angle {
+						landing_ok = true
+					}
+				}
+				// flanks: solid cubes at/above the toe plane, or identical
+				// siblings (same surface, kind, class and direction)
+				flank_ok := true
+				s1x, s1y, s2x, s2y: int
+				if ldx != 0 {
+					s1x, s1y = col, row - 1
+					s2x, s2y = col, row + 1
+				} else {
+					s1x, s1y = col - 1, row
+					s2x, s2y = col + 1, row
+				}
+				sxs := [2][2]int{{s1x, s1y}, {s2x, s2y}}
+				for s in sxs {
+					fv, fok := at(heights, w, h, s[0], s[1])
+					if !fok {
+						flank_ok = false
+						break
+					}
+					if fv < toe {
+						flank_ok = false
+						break
+					}
+					fidx := s[1]*w + s[0]
+					if top_kind[fidx] != MT_CUBE {
+						if !(top_kind[fidx] == MT_RAMP && top_class[fidx] == top_class[idx] &&
+							top_angle[fidx] == angle && fv == hv) {
+							flank_ok = false
+							break
+						}
+					}
+				}
+				if !landing_ok || !flank_ok {
+					top_kind[idx] = MT_CUBE
+					top_class[idx] = flat_class_of(sz, step, unit, hv)
+					top_angle[idx] = 0
+				}
+			}
+		}
+	}
+
 	// --- brick estimate guard (before the heavy emit) ---
 	total_est := 0
 	for s, i in stacks {
 		total_est += s
 		// Wedge backing cubes (one per unstacked wedge column) are not in stacks.
 		if wedge_angle[i] >= 0 && s < 2 {
+			total_est += 1
+		}
+		if is_full && top_kind[i] == MT_WEDGE && s < 2 {
 			total_est += 1
 		}
 	}
@@ -365,7 +571,42 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			ci := int(indices[idx])
 			bx := cell_center(col, pitch_x, 1)
 			by := cell_center(row, pitch_y, 1)
-			if wedge_angle[idx] >= 0 {
+			if is_full {
+				// Surface model: heights[] holds the SURFACE level and the
+				// top piece hangs below it (bottom = S - shape). Filler
+				// bands stack below the piece toward the lowest-neighbour
+				// surface, exactly like the layered towers.
+				surf := top
+				kind := top_kind[idx]
+				class := top_class[idx]
+				def := pieces.cube[class]
+				angle := 0
+				if kind == MT_RAMP {
+					def = pieces.ramp[class]
+					angle = top_angle[idx]
+				} else if kind == MT_WEDGE {
+					def = pieces.wedge[class]
+					angle = top_angle[idx]
+				}
+				pbottom := surf - def.shape_z
+				// Open-bottom wedges need solid below: filler (count>=2)
+				// or one backing cube. Toe surfaces are grounded (min
+				// surface is one full step), so the backing bottom never
+				// goes below plate 0. Ramps and cubes are closed-bottomed
+				// and need nothing.
+				if kind == MT_WEDGE && count < 2 {
+					bbottom := pbottom - step
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, step), 0, ci, p.bl_id, p.write_owner)
+					brick_count += 1
+				}
+				for s in 0 ..< count - 1 {
+					bottom := pbottom - (count - 1 - s) * step
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, step), 0, ci, p.bl_id, p.write_owner)
+					brick_count += 1
+				}
+				brick_line(&bb, def.ui_name, bx, by, brick_z(pbottom, def.shape_z), angle, ci, p.bl_id, p.write_owner)
+				brick_count += 1
+			} else if wedge_angle[idx] >= 0 {
 				// Wedge replaces the top band. Its open half-bottom (and the
 				// hollow under its slope face) must sit on a solid cube top:
 				// count >= 2 guarantees filler cubes below, otherwise emit

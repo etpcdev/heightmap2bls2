@@ -254,7 +254,8 @@ frame :: proc(app: ^App) {
 	// Width/Length = brick counts on the horizontal plane (0 = native image
 	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
 	row.y += ROW_TO_LABEL
-	is_modter := app.preset == hm.Brick_Preset.ModTer
+	is_modter := hm.preset_is_modter(app.preset)
+	is_full := app.preset == hm.Brick_Preset.ModTerFull
 	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true)
 	row.y += ROW_LABEL_BOX
 	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true)
@@ -263,7 +264,11 @@ frame :: proc(app: ^App) {
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		sz0 := hm.modter_valid_size(app.modter_size)
-		draw_label(fmt.tprintf("Step fixed: %d plates (%dx cube)", hm.modter_step(sz0), sz0), row.x, row.y, col_text_dim)
+		if is_full {
+			draw_label(fmt.tprintf("Step %d plates, 1/4 unit %d (%dx)", hm.modter_step(sz0), hm.modter_unit(sz0), sz0), row.x, row.y, col_text_dim)
+		} else {
+			draw_label(fmt.tprintf("Step fixed: %d plates (%dx cube)", hm.modter_step(sz0), sz0), row.x, row.y, col_text_dim)
+		}
 		row.y += ROW_INFO_LABEL
 	} else {
 		step_manual := 0 // Step has no Auto state; slider min is 1
@@ -296,8 +301,13 @@ frame :: proc(app: ^App) {
 			}
 		}
 		row.y += ROW_RADIO
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
-		row.y += ROW_CHECK
+		if is_full {
+			draw_label("Full autotile: cubes + ramps + wedges", row.x, row.y, col_text_dim)
+			row.y += ROW_CHECK
+		} else {
+			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
+			row.y += ROW_CHECK
+		}
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 	} else {
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
@@ -309,13 +319,13 @@ frame :: proc(app: ^App) {
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
 
-	// --- brick preset (radio row) --------------------------------------------
+	// --- brick preset (two radio rows: classic sets + modTer modes) --------
 	row.y += ROW_TO_LABEL
-	draw_label("Brick set", row.x, row.y - 18, col_text_dim)
+	draw_label("Brick set (Layered: stepped, Full: smooth)", row.x, row.y - 18, col_text_dim)
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-	preset_btn_w := (preset_row.w - 12) / 4
-	preset_names := [4]string{"Default", "Mini", "MiniTall", "modTer"}
-	for i in 0 ..< 4 {
+	preset_btn_w := (preset_row.w - 8) / 3
+	preset_names := [3]string{"Default", "Mini", "MiniTall"}
+	for i in 0 ..< 3 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
 		bg := col_field_bg
 		fg := col_text_dim
@@ -327,6 +337,23 @@ frame :: proc(app: ^App) {
 			app.preset = hm.Brick_Preset(i)
 		}
 	}
+	row.y += ROW_RADIO
+	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
+	modter_btn_w := (modter_row.w - 4) / 2
+	modter_names := [2]string{"Layered", "Full"}
+	for i in 0 ..< 2 {
+		b := Rect{x = modter_row.x + i * (modter_btn_w + 4), y = modter_row.y, w = modter_btn_w, h = modter_row.h}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.preset == hm.Brick_Preset(i + 3) {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(&ui, b, modter_names[i], bg, fg) {
+			app.preset = hm.Brick_Preset(i + 3)
+		}
+	}
+	row.y += ROW_RADIO
 
 	// --- generate ------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
