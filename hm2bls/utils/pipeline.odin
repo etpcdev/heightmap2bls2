@@ -335,8 +335,12 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 
 	// --- brick estimate guard (before the heavy emit) ---
 	total_est := 0
-	for s in stacks {
+	for s, i in stacks {
 		total_est += s
+		// Wedge backing cubes (one per unstacked wedge column) are not in stacks.
+		if wedge_angle[i] >= 0 && s < 2 {
+			total_est += 1
+		}
 	}
 	if total_est > MAX_BRICKS {
 		return fmt.tprintf(
@@ -362,7 +366,17 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			bx := cell_center(col, pitch_x, 1)
 			by := cell_center(row, pitch_y, 1)
 			if wedge_angle[idx] >= 0 {
-				// Wedge replaces the top band; filler cubes below it.
+				// Wedge replaces the top band. Its open half-bottom (and the
+				// hollow under its slope face) must sit on a solid cube top:
+				// count >= 2 guarantees filler cubes below, otherwise emit
+				// one backing cube in the band directly under the wedge
+				// (its bottom is top-step >= 0, so for a bottom-layer wedge
+				// it sits exactly on the ground — never below it).
+				if count < 2 {
+					bbottom := top - small.shape_z
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
+					brick_count += 1
+				}
 				for s in 0 ..< count - 1 {
 					bottom := top - (count - 1 - s) * small.shape_z
 					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
