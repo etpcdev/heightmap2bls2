@@ -1,5 +1,7 @@
 package utils
 
+import "core:fmt"
+
 BrickDef :: struct {
 	ui_name:      string,
 	shape_x:      int, // studs
@@ -178,21 +180,35 @@ MT_HFULL  :: 3 // full step
 MT_HSTEEP :: 4 // double step (8/16/32 only; 4x and 64x have no steep piece)
 
 // Top-piece kinds for the Full autotiler.
-MT_CUBE  :: 0 // closed flat top (all heights)
-MT_RAMP  :: 1 // closed slope, straight drop (all heights incl. steep)
-MT_WEDGE :: 2 // open half-bottom corner cap: always needs solid below
+MT_CUBE   :: 0 // closed flat top (all heights)
+MT_RAMP   :: 1 // closed slope, straight drop (all heights incl. steep)
+MT_WEDGE  :: 2 // open half-bottom corner cap: always needs solid below
+MT_CORNER :: 3 // corner piece (variant in top_variant)
 
 // ModTer_Pieces is the full non-inverted piece range for one cell size
 // (roads excluded: separate road-tiling system, not heightfield smoothing).
 // Missing combinations stay zero-valued (empty ui_name): 4x has half+full
 // only, 64x has no steep. uiNames are byte-exact from the packs' Server.cs
 // files: full cubes carry padding (" 4x Cube" leading, "Nx Cube "
-// trailing); every fractional/ramp/wedge/steep name has no padding.
+// trailing); every fractional/ramp/wedge/steep/corner name has no padding.
+// Corner solids decoded from .blb quads + filed normals (8x full ref):
+// CA = NE tetra tip, open half-bottom (backing needed); CB = box-minus-SW
+// concave fill, closed; CC = full pyramid apex NE, closed; CD = corner bowl
+// draining to SW-bottom, closed. CA is benched: every safe CA configuration
+// is served with fuller contact and no backing by CC (convex) or CB
+// (diagonal pit); reinstate on demand.
 ModTer_Pieces :: struct {
-	cube:  [5]BrickDef,
-	ramp:  [5]BrickDef,
-	wedge: [5]BrickDef,
+	cube:    [5]BrickDef,
+	ramp:    [5]BrickDef,
+	wedge:   [5]BrickDef,
+	corners: [4][5]BrickDef, // variant A,B,C,D x height class
 }
+
+// ModTer corner variants.
+MT_CA :: 0
+MT_CB :: 1
+MT_CC :: 2
+MT_CD :: 3
 
 modter_has_steep :: proc(size: int) -> bool {
 	return size == 8 || size == 16 || size == 32
@@ -221,6 +237,68 @@ modter_class_for_units :: proc(size: int, n: int) -> int {
 		return MT_HSTEEP
 	}
 	return -1
+}
+
+// modter_corner_name builds the byte-exact uiName for a corner piece:
+// "<size>x Corner<V>[ 1/4h| 1/2h| 3/4h|| Steep]" with no padding (verified
+// against every pack Server.cs). Corner letters: 0=A, 1=B, 2=C, 3=D.
+modter_corner_name :: proc(size, variant, class: int, allocator := context.temp_allocator) -> string {
+	letters := [4]string{"A", "B", "C", "D"}
+	suffixes := [5]string{" 1/4h", " 1/2h", " 3/4h", "", " Steep"}
+	return fmt.tprintf("%dx Corner%s%s", size, letters[variant], suffixes[class])
+}
+
+// modter_corner_rise returns the plate height of a corner class: quarter
+// fractions of the step, except 4x halves (Q2 = half step 5, Full = 10).
+modter_corner_rise :: proc(size, class: int) -> int {
+	u := modter_unit(size)
+	s := modter_step(size)
+	switch class {
+	case MT_HQ1:
+		return u
+	case MT_HQ2:
+		if size == 4 {
+			return 5
+		}
+		return 2 * u
+	case MT_HQ3:
+		return 3 * u
+	case MT_HFULL:
+		return s
+	}
+	return 2 * s
+}
+
+// modter_corner_avail reports whether a corner variant+class ships in the
+// packs: 4x full only, 64x everything but steep, 8/16/32 everything.
+modter_corner_avail :: proc(size, class: int) -> bool {
+	if size == 4 {
+		return class == MT_HQ2 || class == MT_HFULL
+	}
+	if class == MT_HSTEEP {
+		return modter_has_steep(size)
+	}
+	return true
+}
+
+// modter_pieces_corners fills the corner table for a size. Corner angles
+// share the wedge diagonal mapping (all variants orient by their outside
+// diagonal at angle 0 — hypothesis; per-variant calibration decides).
+modter_pieces_corners :: proc(size: int, p: ^ModTer_Pieces) {
+	s := modter_valid_size(size)
+	for v in 0 ..< 4 {
+		for c in 0 ..< 5 {
+			if !modter_corner_avail(s, c) {
+				continue
+			}
+			p.corners[v][c] = BrickDef{
+				ui_name = modter_corner_name(s, v, c),
+				shape_x = s,
+				shape_y = s,
+				shape_z = modter_corner_rise(s, c),
+			}
+		}
+	}
 }
 
 modter_pieces :: proc(size: int) -> ModTer_Pieces {

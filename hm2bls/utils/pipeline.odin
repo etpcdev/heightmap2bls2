@@ -142,6 +142,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	if is_full {
 		pieces = modter_pieces(full_size)
+		modter_pieces_corners(full_size, &pieces)
 		full_cube := pieces.cube[MT_HFULL]
 		small, large = full_cube, full_cube
 	}
@@ -362,18 +363,21 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// surface grid. Heights are SURFACES on the unit grid; every piece hangs
 	// below its surface, so exact unit drops place toes exactly on downhill
 	// surfaces. Flat -> fractional/full cube; exactly one lower cardinal
-	// with a piece-sized drop -> ramp/steep; perpendicular lower pair +
-	// lower diagonal forming a convex corner with uniform toe height ->
-	// wedge (phase 1; concave and complex corners stay cubes for phase 2).
+	// with a piece-sized drop -> ramp/steep; no lower cardinals + one
+	// exactly-low diagonal -> CB pit bevel; perpendicular lower pair +
+	// lower diagonal forming a convex corner with uniform toe height -> CC
+	// (closed pyramid), wedge where CC doesn't ship (4x sub-step).
 	// Anything else -> flat cube (always hole-free: cube sides accept any
-	// abutting height). Corners A-D arrive in phase 2.
+	// abutting height). CA stays out (dominated, see bricks.odin).
 	top_kind:  []u8
 	top_class: []int
 	top_angle: []int
+	top_variant: []u8 // corner variant (MT_CA..MT_CD), only when kind == MT_CORNER
 	if is_full {
 		top_kind = make([]u8, w*h)
 		top_class = make([]int, w*h)
 		top_angle = make([]int, w*h)
+		top_variant = make([]u8, w*h)
 	}
 	if top_kind != nil {
 		defer delete(top_kind)
@@ -383,6 +387,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	if top_angle != nil {
 		defer delete(top_angle)
+	}
+	if top_variant != nil {
+		defer delete(top_variant)
 	}
 	if is_full {
 		sz := full_size
@@ -429,6 +436,30 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 						top_angle[idx] = modter_ramp_angle(lxs[0], lys[0])
 						placed = true
 					}
+				} else if lcount == 0 {
+					// Diagonal pit: all cardinals high/level (established by
+					// lcount == 0, OOB counting as high), one diagonal
+					// exactly low. CB (closed concave fill, no backing)
+					// bevels the pit corner. First qualifying diagonal wins
+					// (deterministic loop order).
+					diags0 := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
+					for d in diags0 {
+						dv, dok := at(heights, w, h, col+d[0], row+d[1])
+						if !dok {
+							continue
+						}
+						if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
+							if pieces.corners[MT_CB][class].ui_name == "" {
+								continue
+							}
+							top_kind[idx] = MT_CORNER
+							top_variant[idx] = MT_CB
+							top_class[idx] = class
+							top_angle[idx] = modter_wedge_angle(d[0], d[1])
+							placed = true
+							break
+						}
+					}
 				} else if lcount == 2 {
 					// perpendicular pair -> outside diagonal between them
 					ax, ay := lxs[0], lys[0]
@@ -451,10 +482,22 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 						bv, bok := at(heights, w, h, col, row+dy)
 						if dok && aok && bok && inner_ok && av == dv && bv == dv {
 							if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
-								top_kind[idx] = MT_WEDGE
-								top_class[idx] = class
-								top_angle[idx] = modter_wedge_angle(dx, dy)
-								placed = true
+								// CC owns the convex trigger (closed pyramid,
+								// no backing, full-width toe edges); the
+								// wedge stays for depths CC doesn't ship
+								// (4x sub-step). CA is benched (dominated).
+								if pieces.corners[MT_CC][class].ui_name != "" {
+									top_kind[idx] = MT_CORNER
+									top_variant[idx] = MT_CC
+									top_class[idx] = class
+									top_angle[idx] = modter_wedge_angle(dx, dy)
+									placed = true
+								} else {
+									top_kind[idx] = MT_WEDGE
+									top_class[idx] = class
+									top_angle[idx] = modter_wedge_angle(dx, dy)
+									placed = true
+								}
 							}
 						}
 					}
@@ -463,6 +506,79 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					top_kind[idx] = MT_CUBE
 					top_class[idx] = flat
 					top_angle[idx] = 0
+				}
+			}
+		}
+
+		// --- CD scoop pass (never-candidates only): flat-bound cells whose
+		// two far cardinals are level cube/CB tops and at least one
+		// in-bounds near cell (cardinal or diagonal) is lower get the
+		// concave bowl draining toward the heaviest relief. CD faces are
+		// all full closed quads, so any abutting height T-junctions safely
+		// and the level top edges meet flat neighbours exactly; the drain
+		// corner only needs relief, never exactness. Runs before the ramp
+		// refine, which treats CD tops exactly like flat cubes (toe meets
+		// top/face edges edge-to-edge at the same plane), so the single
+		// pass is cascade-free: CD cells are terminal and downgrades only
+		// produce cubes.
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				if top_kind[idx] != MT_CUBE {
+					continue
+				}
+				hv := heights[idx]
+				diags := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
+				best_dx, best_dy, best_class, best_score := 0, 0, -1, -1
+				for d in diags {
+					dx, dy := d[0], d[1]
+					// far (level) pair: in-bounds, level, flat-topped
+					// (cubes, or CB fills whose full faces meet our top
+					// edges exactly like cube walls)
+					n1, o1 := at(heights, w, h, col-dx, row)
+					n2, o2 := at(heights, w, h, col, row-dy)
+					if !o1 || !o2 || n1 != hv || n2 != hv {
+						continue
+					}
+					n1k := top_kind[row*w+col-dx]
+					n1v := top_variant[row*w+col-dx]
+					n2k := top_kind[(row-dy)*w+col]
+					n2v := top_variant[(row-dy)*w+col]
+					n1ok := n1k == MT_CUBE || (n1k == MT_CORNER && n1v == MT_CB)
+					n2ok := n2k == MT_CUBE || (n2k == MT_CORNER && n2v == MT_CB)
+					if !n1ok || !n2ok {
+						continue
+					}
+					// relief score: how many near-trio cells are lower
+					score := 0
+					du_best := -1
+					trio := [3][2]int{{dx, 0}, {0, dy}, {dx, dy}}
+					for t in trio {
+						tv, tok := at(heights, w, h, col+t[0], row+t[1])
+						if tok && tv < hv {
+							score += 1
+							if du := (hv - tv) / unit; du > du_best {
+								du_best = du
+							}
+						}
+					}
+					if du_best < 0 {
+						continue
+					}
+					if class := modter_class_for_units(sz, du_best); class >= 0 {
+						if pieces.corners[MT_CD][class].ui_name == "" {
+							continue
+						}
+						if score > best_score {
+							best_dx, best_dy, best_class, best_score = dx, dy, class, score
+						}
+					}
+				}
+				if best_score >= 0 {
+					top_kind[idx] = MT_CORNER
+					top_variant[idx] = MT_CD
+					top_class[idx] = best_class
+					top_angle[idx] = modter_wedge_angle(best_dx, best_dy)
 				}
 			}
 		}
@@ -484,7 +600,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				rise := pieces.ramp[top_class[idx]].shape_z
 				toe := hv - rise
 				ldx, ldy := modter_ramp_dir(angle)
-				// landing: flat cube or same-direction continuation
+				// landing: flat cube top, CB/CB bowl rim (toe meets their top
+				// or face edges edge-to-edge at the same plane; both kinds
+				// are fully faced so any abutment T-junctions safely), or a
+				// same-direction ramp continuation
 				lv, lok := at(heights, w, h, col+ldx, row+ldy)
 				_ = lv
 				landing_ok := false
@@ -492,12 +611,17 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					lidx := (row+ldy)*w + (col+ldx)
 					if top_kind[lidx] == MT_CUBE {
 						landing_ok = true
+					} else if top_kind[lidx] == MT_CORNER && (top_variant[lidx] == MT_CD || top_variant[lidx] == MT_CB) {
+						landing_ok = true
 					} else if top_kind[lidx] == MT_RAMP && top_angle[lidx] == angle {
 						landing_ok = true
 					}
 				}
-				// flanks: solid cubes at/above the toe plane, or identical
-				// siblings (same surface, kind, class and direction)
+				// flanks: solid cube/CB/CD tops at/above the toe plane (full
+				// closed faces T-junction safely), or identical siblings
+				// (same surface, kind, class and direction). CB/CD cells are
+				// terminal (assigned pre-refine, never changed) and
+				// downgrades only produce cubes, so one pass is enough.
 				flank_ok := true
 				s1x, s1y, s2x, s2y: int
 				if ldx != 0 {
@@ -519,7 +643,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 						break
 					}
 					fidx := s[1]*w + s[0]
-					if top_kind[fidx] != MT_CUBE {
+					if top_kind[fidx] != MT_CUBE &&
+						!(top_kind[fidx] == MT_CORNER &&
+							(top_variant[fidx] == MT_CD || top_variant[fidx] == MT_CB)) {
 						if !(top_kind[fidx] == MT_RAMP && top_class[fidx] == top_class[idx] &&
 							top_angle[fidx] == angle && fv == hv) {
 							flank_ok = false
@@ -586,6 +712,11 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					angle = top_angle[idx]
 				} else if kind == MT_WEDGE {
 					def = pieces.wedge[class]
+					angle = top_angle[idx]
+				} else if kind == MT_CORNER {
+					// Closed corners (CB/CC/CD) need no backing; CA never
+					// places (benched, see bricks.odin).
+					def = pieces.corners[top_variant[idx]][class]
 					angle = top_angle[idx]
 				}
 				pbottom := surf - def.shape_z
