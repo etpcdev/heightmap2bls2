@@ -14,7 +14,12 @@ Brick_Preset :: enum {
 	Default, // 1x1x5 / 2x2x5, no add-on needed
 	Mini, // 4x4 / 8x8 5brick (Brick_4n8brickH addon)
 	Mini_Tall, // 4x4 / 8x8 30brick (Brick_4n8brickT addon, fewer bricks per stack)
-	ModTer, // 4x Cube / 4x Wedge (Brick_ModTer_4xPack addon, 10-plate steps + corner wedges)
+	ModTerLayered, // stepped modTer terrain: full cubes + corner wedges
+	ModTerFull, // smooth modTer terrain: full fractional + steep piece range
+}
+
+preset_is_modter :: proc(p: Brick_Preset) -> bool {
+	return p == .ModTerLayered || p == .ModTerFull
 }
 
 // Hardcoded presets matching the reference JSON files:
@@ -31,9 +36,11 @@ preset_bricks :: proc(p: Brick_Preset) -> (small, large: BrickDef) {
 	case .Mini_Tall:
 		return BrickDef{ui_name = "4x4 30brick", shape_x = 4, shape_y = 4, shape_z = 90},
 			BrickDef{ui_name = "8x8 30brick", shape_x = 8, shape_y = 8, shape_z = 90, offset_x = 1, offset_y = 1}
-	case .ModTer:
+	case .ModTerLayered, .ModTerFull:
 		// No large brick: merging is disabled (merge_ratio 1x1). Corner
 		// wedges are handled separately via modter_set's wedge def.
+		// (Placeholder 4x4x10 cube; the pipeline overwrites small/large
+		// per modter_size for both modTer presets.)
 		cube := BrickDef{ui_name = " 4x Cube", shape_x = 4, shape_y = 4, shape_z = 10}
 		return cube, cube
 	}
@@ -114,3 +121,231 @@ modter_set :: proc(size: int) -> (cube, wedge: BrickDef) {
 	}
 	return modter_set(8)
 }
+
+// modter_ramp_angle maps the fall direction of a straight slope to a brick
+// angle: the ramp sits in the UPPER cell and descends toward its single
+// lower cardinal neighbour. Clockwise seen from above, verified in game
+// during the ramp era (and re-verified for the Full preset's calibration).
+modter_ramp_angle :: proc(dx, dy: int) -> int {
+	if dx == 1 {
+		return 2
+	}
+	if dx == -1 {
+		return 0
+	}
+	if dy == 1 {
+		return 1
+	}
+	return 3
+}
+
+// modter_ramp_dir inverts modter_ramp_angle: the fall (downhill) direction
+// of a placed ramp of the given angle.
+modter_ramp_dir :: proc(angle: int) -> (dx, dy: int) {
+	switch angle {
+	case 0:
+		return -1, 0
+	case 1:
+		return 0, 1
+	case 2:
+		return 1, 0
+	}
+	return 0, -1
+}
+
+// modter_unit is the ModTerFull height quantum in plates: quarter steps for
+// 8/16/32/64, half steps for 4x (the packs only ship 1/2h pieces at 4x).
+modter_unit :: proc(size: int) -> int {
+	switch size {
+	case 4:
+		return 5
+	case 16:
+		return 10
+	case 32:
+		return 20
+	case 64:
+		return 40
+	}
+	return 5
+}
+
+// ModTerFull height classes: quarter-step fractions of the cube step, plus
+// the double-height steep piece. Index selects the uiName/shape_z row.
+MT_HQ1    :: 0 // 1 quarter (1 half at 4x)
+MT_HQ2    :: 1 // 2 quarters (full step at 4x)
+MT_HQ3    :: 2 // 3 quarters
+MT_HFULL  :: 3 // full step
+MT_HSTEEP :: 4 // double step (8/16/32 only; 4x and 64x have no steep piece)
+
+// Top-piece kinds for the Full autotiler.
+MT_CUBE  :: 0 // closed flat top (all heights)
+MT_RAMP  :: 1 // closed slope, straight drop (all heights incl. steep)
+MT_WEDGE :: 2 // open half-bottom corner cap: always needs solid below
+
+// ModTer_Pieces is the full non-inverted piece range for one cell size
+// (roads excluded: separate road-tiling system, not heightfield smoothing).
+// Missing combinations stay zero-valued (empty ui_name): 4x has half+full
+// only, 64x has no steep. uiNames are byte-exact from the packs' Server.cs
+// files: full cubes carry padding (" 4x Cube" leading, "Nx Cube "
+// trailing); every fractional/ramp/wedge/steep name has no padding.
+ModTer_Pieces :: struct {
+	cube:  [5]BrickDef,
+	ramp:  [5]BrickDef,
+	wedge: [5]BrickDef,
+}
+
+modter_has_steep :: proc(size: int) -> bool {
+	return size == 8 || size == 16 || size == 32
+}
+
+// modter_class_for_units maps a drop (or height remainder) measured in the
+// size's quantization units to a height class, or -1 when no piece spans
+// it: quarter sizes take 1..4 quarters and 8 (steep, 8/16/32 only); 4x
+// halves take 1 (half) and 2 (full). Drops of 5..7 quarters, 8+ without a
+// steep piece, and 3+ halves at 4x have no piece: callers fall back to
+// cubes (pack limitation, documented per call site).
+modter_class_for_units :: proc(size: int, n: int) -> int {
+	if size == 4 {
+		if n == 1 {
+			return MT_HQ2
+		}
+		if n == 2 {
+			return MT_HFULL
+		}
+		return -1
+	}
+	if n >= 1 && n <= 4 {
+		return n - 1
+	}
+	if n == 8 && modter_has_steep(size) {
+		return MT_HSTEEP
+	}
+	return -1
+}
+
+modter_pieces :: proc(size: int) -> ModTer_Pieces {
+	switch size {
+	case 4:
+		return ModTer_Pieces{
+			cube = {
+				{},
+				BrickDef{ui_name = "4x Cube 1/2h", shape_x = 4, shape_y = 4, shape_z = 5},
+				{},
+				BrickDef{ui_name = " 4x Cube", shape_x = 4, shape_y = 4, shape_z = 10},
+				{},
+			},
+			ramp = {
+				{},
+				BrickDef{ui_name = "4x Ramp 1/2h", shape_x = 4, shape_y = 4, shape_z = 5},
+				{},
+				BrickDef{ui_name = "4x Ramp", shape_x = 4, shape_y = 4, shape_z = 10},
+				{},
+			},
+			wedge = {
+				{},
+				BrickDef{ui_name = "4x Wedge 1/2h", shape_x = 4, shape_y = 4, shape_z = 5},
+				{},
+				BrickDef{ui_name = "4x Wedge", shape_x = 4, shape_y = 4, shape_z = 10},
+				{},
+			},
+		}
+	case 16:
+		return ModTer_Pieces{
+			cube = {
+				BrickDef{ui_name = "16x Cube 1/4h", shape_x = 16, shape_y = 16, shape_z = 10},
+				BrickDef{ui_name = "16x Cube 1/2h", shape_x = 16, shape_y = 16, shape_z = 20},
+				BrickDef{ui_name = "16x Cube 3/4h", shape_x = 16, shape_y = 16, shape_z = 30},
+				BrickDef{ui_name = "16x Cube ", shape_x = 16, shape_y = 16, shape_z = 40},
+				BrickDef{ui_name = "16x Cube Steep", shape_x = 16, shape_y = 16, shape_z = 80},
+			},
+			ramp = {
+				BrickDef{ui_name = "16x Ramp 1/4h", shape_x = 16, shape_y = 16, shape_z = 10},
+				BrickDef{ui_name = "16x Ramp 1/2h", shape_x = 16, shape_y = 16, shape_z = 20},
+				BrickDef{ui_name = "16x Ramp 3/4h", shape_x = 16, shape_y = 16, shape_z = 30},
+				BrickDef{ui_name = "16x Ramp", shape_x = 16, shape_y = 16, shape_z = 40},
+				BrickDef{ui_name = "16x Ramp Steep", shape_x = 16, shape_y = 16, shape_z = 80},
+			},
+			wedge = {
+				BrickDef{ui_name = "16x Wedge 1/4h", shape_x = 16, shape_y = 16, shape_z = 10},
+				BrickDef{ui_name = "16x Wedge 1/2h", shape_x = 16, shape_y = 16, shape_z = 20},
+				BrickDef{ui_name = "16x Wedge 3/4h", shape_x = 16, shape_y = 16, shape_z = 30},
+				BrickDef{ui_name = "16x Wedge", shape_x = 16, shape_y = 16, shape_z = 40},
+				BrickDef{ui_name = "16x Wedge Steep", shape_x = 16, shape_y = 16, shape_z = 80},
+			},
+		}
+	case 32:
+		return ModTer_Pieces{
+			cube = {
+				BrickDef{ui_name = "32x Cube 1/4h", shape_x = 32, shape_y = 32, shape_z = 20},
+				BrickDef{ui_name = "32x Cube 1/2h", shape_x = 32, shape_y = 32, shape_z = 40},
+				BrickDef{ui_name = "32x Cube 3/4h", shape_x = 32, shape_y = 32, shape_z = 60},
+				BrickDef{ui_name = "32x Cube ", shape_x = 32, shape_y = 32, shape_z = 80},
+				BrickDef{ui_name = "32x Cube Steep", shape_x = 32, shape_y = 32, shape_z = 160},
+			},
+			ramp = {
+				BrickDef{ui_name = "32x Ramp 1/4h", shape_x = 32, shape_y = 32, shape_z = 20},
+				BrickDef{ui_name = "32x Ramp 1/2h", shape_x = 32, shape_y = 32, shape_z = 40},
+				BrickDef{ui_name = "32x Ramp 3/4h", shape_x = 32, shape_y = 32, shape_z = 60},
+				BrickDef{ui_name = "32x Ramp", shape_x = 32, shape_y = 32, shape_z = 80},
+				BrickDef{ui_name = "32x Ramp Steep", shape_x = 32, shape_y = 32, shape_z = 160},
+			},
+			wedge = {
+				BrickDef{ui_name = "32x Wedge 1/4h", shape_x = 32, shape_y = 32, shape_z = 20},
+				BrickDef{ui_name = "32x Wedge 1/2h", shape_x = 32, shape_y = 32, shape_z = 40},
+				BrickDef{ui_name = "32x Wedge 3/4h", shape_x = 32, shape_y = 32, shape_z = 60},
+				BrickDef{ui_name = "32x Wedge", shape_x = 32, shape_y = 32, shape_z = 80},
+				BrickDef{ui_name = "32x Wedge Steep", shape_x = 32, shape_y = 32, shape_z = 160},
+			},
+		}
+	case 64:
+		return ModTer_Pieces{
+			cube = {
+				BrickDef{ui_name = "64x Cube 1/4h", shape_x = 64, shape_y = 64, shape_z = 40},
+				BrickDef{ui_name = "64x Cube 1/2h", shape_x = 64, shape_y = 64, shape_z = 80},
+				BrickDef{ui_name = "64x Cube 3/4h", shape_x = 64, shape_y = 64, shape_z = 120},
+				BrickDef{ui_name = "64x Cube ", shape_x = 64, shape_y = 64, shape_z = 160},
+				{},
+			},
+			ramp = {
+				BrickDef{ui_name = "64x Ramp 1/4h", shape_x = 64, shape_y = 64, shape_z = 40},
+				BrickDef{ui_name = "64x Ramp 1/2h", shape_x = 64, shape_y = 64, shape_z = 80},
+				BrickDef{ui_name = "64x Ramp 3/4h", shape_x = 64, shape_y = 64, shape_z = 120},
+				BrickDef{ui_name = "64x Ramp", shape_x = 64, shape_y = 64, shape_z = 160},
+				{},
+			},
+			wedge = {
+				BrickDef{ui_name = "64x Wedge 1/4h", shape_x = 64, shape_y = 64, shape_z = 40},
+				BrickDef{ui_name = "64x Wedge 1/2h", shape_x = 64, shape_y = 64, shape_z = 80},
+				BrickDef{ui_name = "64x Wedge 3/4h", shape_x = 64, shape_y = 64, shape_z = 120},
+				BrickDef{ui_name = "64x Wedge", shape_x = 64, shape_y = 64, shape_z = 160},
+				{},
+			},
+		}
+	}
+	// size 8 (and fallback)
+	return ModTer_Pieces{
+		cube = {
+			BrickDef{ui_name = "8x Cube 1/4h", shape_x = 8, shape_y = 8, shape_z = 5},
+			BrickDef{ui_name = "8x Cube 1/2h", shape_x = 8, shape_y = 8, shape_z = 10},
+			BrickDef{ui_name = "8x Cube 3/4h", shape_x = 8, shape_y = 8, shape_z = 15},
+			BrickDef{ui_name = "8x Cube ", shape_x = 8, shape_y = 8, shape_z = 20},
+			BrickDef{ui_name = "8x Cube Steep", shape_x = 8, shape_y = 8, shape_z = 40},
+		},
+		ramp = {
+			BrickDef{ui_name = "8x Ramp 1/4h", shape_x = 8, shape_y = 8, shape_z = 5},
+			BrickDef{ui_name = "8x Ramp 1/2h", shape_x = 8, shape_y = 8, shape_z = 10},
+			BrickDef{ui_name = "8x Ramp 3/4h", shape_x = 8, shape_y = 8, shape_z = 15},
+			BrickDef{ui_name = "8x Ramp", shape_x = 8, shape_y = 8, shape_z = 20},
+			BrickDef{ui_name = "8x Ramp Steep", shape_x = 8, shape_y = 8, shape_z = 40},
+		},
+		wedge = {
+			BrickDef{ui_name = "8x Wedge 1/4h", shape_x = 8, shape_y = 8, shape_z = 5},
+			BrickDef{ui_name = "8x Wedge 1/2h", shape_x = 8, shape_y = 8, shape_z = 10},
+			BrickDef{ui_name = "8x Wedge 3/4h", shape_x = 8, shape_y = 8, shape_z = 15},
+			BrickDef{ui_name = "8x Wedge", shape_x = 8, shape_y = 8, shape_z = 20},
+			BrickDef{ui_name = "8x Wedge Steep", shape_x = 8, shape_y = 8, shape_z = 40},
+		},
+	}
+}
+
+
