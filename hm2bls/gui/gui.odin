@@ -99,8 +99,8 @@ App :: struct {
 
 new_app :: proc() -> App {
 	return App{
-		hm_path  = "res/heightmap.png",
-		cm_path  = "res/colormap.png",
+		hm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/heightmap.png",
+		cm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/colormap.png",
 		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
 		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
 		target_w   = DEFAULT_W,
