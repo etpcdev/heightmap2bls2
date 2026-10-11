@@ -407,15 +407,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   heights/colours). Validated headless (L-plateau / notch / calib
   synthetics, real-map 72 wedges, 0 overlaps, deterministic, GUI smoke
   clean) + user confirmed wedges in game. Branch deleted; main clean.
-- 2026-10-11 (14): wedge backing cubes (branch fix/wedge-backing, UNMERGED):
+- 2026-10-11 (14): wedge backing cubes (merged to main, 16d7bcd):
   in-game testing showed see-through under bottom-layer wedges (open
   half-bottom + hollow under the slope face). Every wedge without filler
   below (stack count 1) now gets one backing cube in the band directly
-  under it; geometry verified from real saves (band below a count-1 wedge
-  is always >= plate 0, so backing never goes under the ground).
-  Estimate guard counts the extra cubes exactly. Validated: 1-step corner
-  backed on the ground, 2-step/deep corners use filler only, real map 72
-  wedges + 72 backing, 0 overlaps, deterministic, GUI smoke clean.
+  under it (verified backing never goes under the ground). Estimate guard
+  counts the extra cubes exactly. Validated headless + user confirmed
+  sealed in game. Branch deleted; main clean.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
