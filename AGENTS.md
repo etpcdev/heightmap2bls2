@@ -495,6 +495,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   (b) both X side-wall quads were wound backwards (cross-product check),
   culled from outside — reordered. Verified via screenshot harness (temp,
   since removed): terrain pixels present, camera framing correct.
+- 2026-10-12 (22): preview pan + vertical scale (branch feat/voxel-preview,
+  UNMERGED): right-drag vertical panning was inverted vs grab-the-world —
+  flipped the sign of the d.y terms (horizontal untouched, was fine).
+  Vertical world scale is now height * step / 3 via `voxel_y` (mesh tops,
+  sides and camera framing all use it) instead of the true 0.2 plate pitch,
+  which rendered wide maps nearly flat. Validated: check clean, GUI smoke
+  silent.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 

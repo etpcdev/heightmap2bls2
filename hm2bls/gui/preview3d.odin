@@ -11,7 +11,14 @@ import hm "../utils"
 // vertex-coloured from the mapped colours. Rebuilt only on refresh (see
 // refresh_voxel), drawn every frame. Slopes show as steps by design.
 
-PLATE_UNITS :: 0.2 // 1 plate = 0.2 world units (§5)
+// voxel_y maps a preview-grid height (plates) to world units. This is a
+// deliberately exaggerated preview scale (height * step / 3), NOT the true
+// in-game plate pitch (0.2 units): true scale renders wide maps nearly
+// flat and hides the relief the sliders control.
+voxel_y :: proc(plates, step: int) -> f32 {
+	s := max(step, 1)
+	return f32(plates) * f32(s) / 3.0
+}
 
 // voxel_pitch mirrors the pipeline: one cell = one small brick, world pitch
 // = half the small brick's stud footprint.
@@ -109,7 +116,7 @@ voxel_upload :: proc(app: ^App) {
 	for row in 0 ..< h {
 		for col in 0 ..< w {
 			hv := app.pv.heights[row*w+col]
-			y := f32(hv) * PLATE_UNITS
+			y := voxel_y(hv, app.step)
 			x0 := ox + f32(col) * pitch
 			x1 := x0 + pitch
 			z0 := oz + f32(row) * pitch
@@ -121,25 +128,25 @@ voxel_upload :: proc(app: ^App) {
 				0, 1, 0, r, g, b)
 			// sides where a neighbour is lower (OOB counts as 0: skirt)
 			if nh := at(app.pv.heights, w, h, col+1, row); hv > nh {
-				ny := f32(nh) * PLATE_UNITS
+				ny := voxel_y(nh, app.step)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z1, x1, ny, z0, x1, y, z0, x1, y, z1,
 					1, 0, 0, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col-1, row); hv > nh {
-				ny := f32(nh) * PLATE_UNITS
+				ny := voxel_y(nh, app.step)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z0, x0, ny, z1, x0, y, z1, x0, y, z0,
 					-1, 0, 0, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col, row+1); hv > nh {
-				ny := f32(nh) * PLATE_UNITS
+				ny := voxel_y(nh, app.step)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z1, x1, ny, z1, x1, y, z1, x0, y, z1,
 					0, 0, 1, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col, row-1); hv > nh {
-				ny := f32(nh) * PLATE_UNITS
+				ny := voxel_y(nh, app.step)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z0, x0, ny, z0, x0, y, z0, x1, y, z0,
 					0, 0, -1, r, g, b)
@@ -163,7 +170,7 @@ voxel_upload :: proc(app: ^App) {
 	if !app.pv_cam_set {
 		maxh := f32(0)
 		for v in app.pv.heights {
-			maxh = max(maxh, f32(v) * PLATE_UNITS)
+			maxh = max(maxh, voxel_y(v, app.step))
 		}
 		app.pv_target = rl.Vector3{0, maxh * 0.5, 0}
 		span := max(f32(w), f32(h)) * pitch
@@ -204,13 +211,15 @@ voxel_draw :: proc(app: ^App, r: Rect) {
 			app.pv_pitch = math.clamp(app.pv_pitch + d.y * 0.005, 0.08, 1.45)
 		}
 		if rl.IsMouseButtonDown(rl.MouseButton.RIGHT) {
-			// pan on the ground plane, scaled by distance
+			// pan on the ground plane, scaled by distance (horizontal
+			// verified; vertical sign flipped: drag-down pulls the view
+			// down, matching grab-the-world behaviour)
 			s := app.pv_dist / 800
 			cy, sy := math.cos(app.pv_yaw), math.sin(app.pv_yaw)
 			app.pv_target.x -= (d.x * cy) * s
 			app.pv_target.z -= (d.x * -sy) * s
-			app.pv_target.x -= (d.y * -sy) * s
-			app.pv_target.z -= (d.y * -cy) * s
+			app.pv_target.x += (d.y * -sy) * s
+			app.pv_target.z += (d.y * -cy) * s
 		}
 		if wh := rl.GetMouseWheelMove(); wh != 0 {
 			app.pv_dist = math.clamp(app.pv_dist * (1 - wh * 0.1), 4, 20000)
