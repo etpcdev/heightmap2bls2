@@ -194,9 +194,11 @@ MT_CORNER :: 3 // corner piece (variant in top_variant)
 // Corner solids decoded from .blb quads + filed normals (8x full ref):
 // CA = NE tetra tip, open half-bottom (backing needed); CB = box-minus-SW
 // concave fill, closed; CC = full pyramid apex NE, closed; CD = corner bowl
-// draining to SW-bottom, closed. CA is benched: every safe CA configuration
-// is served with fuller contact and no backing by CC (convex) or CB
-// (diagonal pit); reinstate on demand.
+// draining to SW-bottom, closed. In-game testing assigns the pocket trigger
+// (level pair + relief, non-uniform toe) to CA, not CD: CA's slope faces
+// the relief and its open faces sit against the pocket. CD is benched (no
+// distinct safe trigger remains: pockets=CA, pits=CB, convex=CC, all
+// user-verified); reinstate on demand.
 ModTer_Pieces :: struct {
 	cube:    [5]BrickDef,
 	ramp:    [5]BrickDef,

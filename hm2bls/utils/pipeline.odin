@@ -510,17 +510,17 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 		}
 
-		// --- CD scoop pass (never-candidates only): flat-bound cells whose
+		// --- CA pocket pass (never-candidates only): flat-bound cells whose
 		// two far cardinals are level cube/CB tops and at least one
 		// in-bounds near cell (cardinal or diagonal) is lower get the
-		// concave bowl draining toward the heaviest relief. CD faces are
-		// all full closed quads, so any abutting height T-junctions safely
-		// and the level top edges meet flat neighbours exactly; the drain
-		// corner only needs relief, never exactness. Runs before the ramp
-		// refine, which treats CD tops exactly like flat cubes (toe meets
-		// top/face edges edge-to-edge at the same plane), so the single
-		// pass is cascade-free: CD cells are terminal and downgrades only
-		// produce cubes.
+		// tetra tip facing the heaviest relief. In-game testing puts CA
+		// (not CD) on pockets: its slope faces the relief. CA's open faces
+		// sit against the pocket; its open half-bottom needs solid below
+		// (filler or a backing cube, like wedges). Runs before the ramp
+		// refine; CA tops are NOT mates (open faces, like wedges), so
+		// refine rejects mating with them and the single pass stays
+		// cascade-free: CA cells are terminal and downgrades only produce
+		// cubes.
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
@@ -566,7 +566,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 						continue
 					}
 					if class := modter_class_for_units(sz, du_best); class >= 0 {
-						if pieces.corners[MT_CD][class].ui_name == "" {
+						if pieces.corners[MT_CA][class].ui_name == "" {
 							continue
 						}
 						if score > best_score {
@@ -576,7 +576,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				}
 				if best_score >= 0 {
 					top_kind[idx] = MT_CORNER
-					top_variant[idx] = MT_CD
+					top_variant[idx] = MT_CA
 					top_class[idx] = best_class
 					top_angle[idx] = modter_wedge_angle(best_dx, best_dy)
 				}
@@ -600,10 +600,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				rise := pieces.ramp[top_class[idx]].shape_z
 				toe := hv - rise
 				ldx, ldy := modter_ramp_dir(angle)
-				// landing: flat cube top, CB/CB bowl rim (toe meets their top
-				// or face edges edge-to-edge at the same plane; both kinds
-				// are fully faced so any abutment T-junctions safely), or a
-				// same-direction ramp continuation
+				// landing: flat cube top, CB rim (toe meets its top or face
+				// edges edge-to-edge at the same plane; CB faces are full
+				// so any abutment T-junctions safely), or a same-direction
+				// ramp continuation
 				lv, lok := at(heights, w, h, col+ldx, row+ldy)
 				_ = lv
 				landing_ok := false
@@ -611,15 +611,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					lidx := (row+ldy)*w + (col+ldx)
 					if top_kind[lidx] == MT_CUBE {
 						landing_ok = true
-					} else if top_kind[lidx] == MT_CORNER && (top_variant[lidx] == MT_CD || top_variant[lidx] == MT_CB) {
+					} else if top_kind[lidx] == MT_CORNER && top_variant[lidx] == MT_CB {
 						landing_ok = true
 					} else if top_kind[lidx] == MT_RAMP && top_angle[lidx] == angle {
 						landing_ok = true
 					}
 				}
-				// flanks: solid cube/CB/CD tops at/above the toe plane (full
+				// flanks: solid cube/CB tops at/above the toe plane (full
 				// closed faces T-junction safely), or identical siblings
-				// (same surface, kind, class and direction). CB/CD cells are
+				// (same surface, kind, class and direction). CB cells are
 				// terminal (assigned pre-refine, never changed) and
 				// downgrades only produce cubes, so one pass is enough.
 				flank_ok := true
@@ -645,7 +645,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					fidx := s[1]*w + s[0]
 					if top_kind[fidx] != MT_CUBE &&
 						!(top_kind[fidx] == MT_CORNER &&
-							(top_variant[fidx] == MT_CD || top_variant[fidx] == MT_CB)) {
+							(top_variant[fidx] == MT_CB)) {
 						if !(top_kind[fidx] == MT_RAMP && top_class[fidx] == top_class[idx] &&
 							top_angle[fidx] == angle && fv == hv) {
 							flank_ok = false
@@ -670,7 +670,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		if wedge_angle[i] >= 0 && s < 2 {
 			total_est += 1
 		}
-		if is_full && top_kind[i] == MT_WEDGE && s < 2 {
+		// Open-bottom top pieces (wedges, CA tips) on unstacked columns
+		// need one backing cube each; not counted in stacks.
+		if is_full && (top_kind[i] == MT_WEDGE ||
+			(top_kind[i] == MT_CORNER && top_variant[i] == MT_CA)) && s < 2 {
 			total_est += 1
 		}
 	}
@@ -714,18 +717,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					def = pieces.wedge[class]
 					angle = top_angle[idx]
 				} else if kind == MT_CORNER {
-					// Closed corners (CB/CC/CD) need no backing; CA never
-					// places (benched, see bricks.odin).
+					// Closed corners (CB/CC/CD) need no backing; CA needs
+					// it (open half-bottom) and gets it below.
 					def = pieces.corners[top_variant[idx]][class]
 					angle = top_angle[idx]
 				}
 				pbottom := surf - def.shape_z
-				// Open-bottom wedges need solid below: filler (count>=2)
-				// or one backing cube. Toe surfaces are grounded (min
-				// surface is one full step), so the backing bottom never
-				// goes below plate 0. Ramps and cubes are closed-bottomed
-				// and need nothing.
-				if kind == MT_WEDGE && count < 2 {
+				// Open-bottom pieces (wedges, CA tips) need solid below:
+				// filler (count>=2) or one backing cube. Toe surfaces are
+				// grounded (min surface is one full step), so the backing
+				// bottom never goes below plate 0. Ramps, cubes and closed
+				// corners are sealed and need nothing.
+				if (kind == MT_WEDGE ||
+					(kind == MT_CORNER && top_variant[idx] == MT_CA)) && count < 2 {
 					bbottom := pbottom - step
 					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, step), 0, ci, p.bl_id, p.write_owner)
 					brick_count += 1
