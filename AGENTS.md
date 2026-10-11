@@ -429,8 +429,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   regression bit-identical in behavior (4096 cubes + 72 wedges) + GUI
   smoke + user confirmed ramps in game. Branch deleted; main clean.
   Next: phase 2 (Corners A-D) spec.
-- 2026-10-11 (16): modTerFull phase 2 corners (branch feat/modter-corners,
-  UNMERGED): decoded all four solids from .blb quads+normals (CA tetra tip
+- 2026-10-11 (16): modTerFull phase 2 corners (merged to main, 2a1d4f1): decoded all four solids from .blb quads+normals (CA tetra tip
   open-bottom; CB concave fill closed; CC full pyramid closed; CD bowl
   closed); CC owns convex-uniform-toe (wedge kept for 4x sub-step), CB owns
   diagonal pits, CD scoops via relief-scored drain (pre-refine, mates like
@@ -440,7 +439,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   corners for exact-8 drops. Validated headless (CC/CB/CD ×4 angles,
   steep CC, 4x, real map: 229 CB + 237 CC + 3 CD + 252 ramps all Q1,
   0 overlaps, deterministic) + GUI smoke.
-- 2026-10-11 (17): corner test round 1 (branch feat/modter-corners): CB/CC
+- 2026-10-11 (17): corner test round 1 (merged to main, 2a1d4f1): CB/CC
   angle tables confirmed in game; CD was the wrong brick for pockets —
   user put CornerA there (open half-bottom, needs backing like wedges).
   CA takes the pocket trigger (same angles, backed); CD benched with the
@@ -448,7 +447,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   left). Validated headless (CA x4 angles + backing, real map: 3 CA
   backed, 0 overlaps, deterministic) + GUI smoke. Needs: user screenshots
   of hm2bls/out/ca_calib_8x.bls in game.
-- 2026-10-11 (18): crash fix (branch feat/modter-corners): 250x250 Full
+- 2026-10-11 (18): crash fix (merged to main, 2a1d4f1): 250x250 Full
   gens crashed (SIGILL bounds trap). ASan: heap-use-after-free — the
   conditional `defer delete(top_*)` lines sat inside if-blocks, and Odin
   defers run at enclosing-BLOCK end, freeing the arrays instantly. Small
@@ -457,8 +456,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   defers (all function-scoped, clean). Revalidated everything post-fix:
   corner asserts, 250x250 (67737 bricks, all families incl. CA Steep,
   0 overlaps, deterministic), ASan build clean, GUI smoke clean.
-- 2026-10-12 (19): vertical wall slits (branch feat/modter-corners,
-  UNMERGED): user screenshot showed green slits between tall Full columns.
+- 2026-10-12 (19): vertical wall slits (merged to main, 2a1d4f1): user screenshot showed green slits between tall Full columns.
   Root cause: gapfill counted full-step bands from the surface, but
   fractional tops are shorter, so columns bottomed out above low neighbours
   whenever drop remainder exceeded top-piece height. Fix: Full gapfill moved
