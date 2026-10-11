@@ -24,7 +24,7 @@ Generate_Params :: struct {
 	do_optimize:   bool,
 	preset:        Brick_Preset,
 	write_owner:   bool, // emit +-OWNER lines; off = public bricks like real saves
-	modter_slopes: bool, // ModTer mode: ramp/steep cells on clean step transitions
+	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size:   int, // ModTer cell size in studs: 4/8/16/32/64 (px per cell)
 }
 
@@ -100,7 +100,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		// dimensions (footprint, cube step) and world scale: W x H always
 		// means W x H bricks on the horizontal plane, for every preset.
 		s := modter_valid_size(p.modter_size)
-		small_probe, _, _, _ := modter_set(s)
+		small_probe, _ := modter_set(s)
 		step = small_probe.shape_z
 		do_ground = true
 	}
@@ -114,13 +114,11 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	small, large := preset_bricks(p.preset)
-	ramp: BrickDef
-	steep: BrickDef
-	has_steep := false
+	wedge: BrickDef
 	if is_modter {
-		cube, r, st, hs := modter_set(modter_valid_size(p.modter_size))
+		cube, w := modter_set(modter_valid_size(p.modter_size))
 		small, large = cube, cube
-		ramp, steep, has_steep = r, st, hs
+		wedge = w
 	}
 
 	// World pitch of one cell (= one pixel, or one modTer cell): half the
@@ -258,164 +256,78 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
-	// --- modTer slopes, pass 1: candidates as a pure function of heights.
-	// Exactly one lower cardinal neighbour: one step down -> Full ramp
-	// candidate, exactly two steps down -> Steep candidate (8/16/32 only).
-	// Flanks (perpendicular to the fall line) must be at least as high.
-	cand_ramp := make([]int, w * h)
-	defer delete(cand_ramp)
-	for i in 0 ..< len(cand_ramp) {
-		cand_ramp[i] = -1
+	// --- modTer wedge caps: one pass, pure function of heights. A cell
+	// whose two perpendicular cardinal neighbours plus the diagonal between
+	// them are all lower, while the other two cardinals continue the plateau
+	// (or touch map air), is a convex outer corner: its top band becomes a
+	// wedge sloping down toward that outside diagonal. Straight edges,
+	// concave notches and pillars stay plain cubes. At least one outside
+	// face must be real in-bounds lower terrain (so flat ground at the map
+	// corners never wedges); map-corner cells are therefore always cubes.
+	// At most one diagonal can qualify per cell (any two share a cardinal
+	// they demand opposite states of), so no priority rule is needed. The wedge fills its cell box
+	// exactly like the cube it replaces: no mating, no cascade, and the
+	// brick count is unchanged. Out-of-bounds counts as lower (air).
+	wedge_angle := make([]int, w * h)
+	defer delete(wedge_angle)
+	for i in 0 ..< len(wedge_angle) {
+		wedge_angle[i] = -1
 	}
-	cand_steep := make([]int, w * h)
-	defer delete(cand_steep)
-	for i in 0 ..< len(cand_steep) {
-		cand_steep[i] = -1
-	}
-	ramp_angle := make([]int, w * h)
-	defer delete(ramp_angle)
-	for i in 0 ..< len(ramp_angle) {
-		ramp_angle[i] = -1
-	}
-	steep_angle := make([]int, w * h)
-	defer delete(steep_angle)
-	for i in 0 ..< len(steep_angle) {
-		steep_angle[i] = -1
-	}
-	if is_modter && p.modter_slopes {
-		at_least :: proc(hs: []int, w, h, col, row, want: int) -> bool {
+	if is_modter && p.modter_wedges {
+		lower :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
 			if col < 0 || col >= w || row < 0 || row >= h {
-				return false
+				return true
 			}
-			return hs[row*w+col] >= want
+			return hs[row*w+col] < hv
 		}
-		lower_at :: proc(hs: []int, w, h, col, row: int) -> (nh: int, present: bool) {
+		high :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
 			if col < 0 || col >= w || row < 0 || row >= h {
-				return 0, false
+				return true
 			}
-			return hs[row*w+col], true
+			return hs[row*w+col] >= hv
 		}
 		for row in 0 ..< h {
 			for col in 0 ..< w {
 				idx := row * w + col
 				hv := heights[idx]
-				ldx, ldy, lcount, ldepth := 0, 0, 0, 0
-				ndirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
-				for d in ndirs {
-					nh, ok := lower_at(heights, w, h, col + d[0], row + d[1])
-					if !ok || nh > hv - step {
+				// Diagonals (dx, dy); the two adjacent cardinals are the
+				// outside faces, the other two continue the plateau.
+				// At least one outside face must be real, in-bounds, lower
+				// terrain: otherwise flat ground (or a lone plateau) meeting
+				// map void at the map corners would bevel into nothing.
+				diags := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
+				for d in diags {
+					dx, dy := d[0], d[1]
+					real_drop := false
+					if col+dx >= 0 && col+dx < w && heights[row*w+col+dx] < hv {
+						real_drop = true
+					}
+					if row+dy >= 0 && row+dy < h && heights[(row+dy)*w+col] < hv {
+						real_drop = true
+					}
+					if col+dx >= 0 && col+dx < w && row+dy >= 0 && row+dy < h &&
+						heights[(row+dy)*w+col+dx] < hv {
+						real_drop = true
+					}
+					if !real_drop {
 						continue
 					}
-					lcount += 1
-					ldx, ldy = d[0], d[1]
-					ldepth = hv - nh
-				}
-				if lcount != 1 {
-					continue
-				}
-				s1x, s1y, s2x, s2y: int
-				if ldx != 0 {
-					s1x, s1y = col, row - 1
-					s2x, s2y = col, row + 1
-				} else {
-					s1x, s1y = col - 1, row
-					s2x, s2y = col + 1, row
-				}
-				if !at_least(heights, w, h, s1x, s1y, hv) {
-					continue
-				}
-				if !at_least(heights, w, h, s2x, s2y, hv) {
-					continue
-				}
-				if ldepth == step {
-					cand_ramp[idx] = modter_slope_angle(ldx, ldy)
-				} else if ldepth == 2 * step && has_steep {
-					cand_steep[idx] = modter_slope_angle(ldx, ldy)
-				}
-			}
-		}
-
-		// --- pass 2: landing + flank compatibility. A ramp's low edge is
-		// uniform across its width, so it seals only against a flat-topped
-		// landing or one continuing the same staircase (same fall
-		// direction). Flanks must be solid cubes or identical sibling
-		// ramps (same height, direction and kind, forming a slope carpet).
-		// Rejections only ever replace slopes with cubes, which satisfy
-		// every compatibility check, so one refinement pass is enough.
-		cand_dir :: proc(cand_r, cand_s: []int, idx: int) -> (dx, dy: int, kind: int) {
-			if cand_s[idx] >= 0 {
-				dx, dy = slope_lower_dir(cand_s[idx])
-				return dx, dy, 2
-			}
-			if cand_r[idx] >= 0 {
-				dx, dy = slope_lower_dir(cand_r[idx])
-				return dx, dy, 1
-			}
-			return 0, 0, 0
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				hv := heights[idx]
-				kind := 0
-				angle := -1
-				if cand_steep[idx] >= 0 {
-					kind, angle = 2, cand_steep[idx]
-				} else if cand_ramp[idx] >= 0 {
-					kind, angle = 1, cand_ramp[idx]
-				} else {
-					continue
-				}
-				ldx, ldy := slope_lower_dir(angle)
-				// Landing: flat cube, or a slope continuing away from us.
-				lx, ly := col + ldx, row + ldy
-				if lx < 0 || lx >= w || ly < 0 || ly >= h {
-					continue
-				}
-				// Landing: flat cube, or a slope continuing away from us.
-				// Only a same-direction continuation presents a uniform
-				// high edge to meet our low edge.
-				lidx := ly * w + lx
-				ldx2, ldy2, lkind := cand_dir(cand_ramp, cand_steep, lidx)
-				if lkind != 0 && (ldx2 != ldx || ldy2 != ldy) {
-					continue
-				}
-				// Flanks: solid cubes at our height or above, or identical
-				// sibling slopes (same height, direction and kind).
-				s1x, s1y, s2x, s2y: int
-				if ldx != 0 {
-					s1x, s1y = col, row - 1
-					s2x, s2y = col, row + 1
-				} else {
-					s1x, s1y = col - 1, row
-					s2x, s2y = col + 1, row
-				}
-				ok_flanks := true
-				sxs := [2][2]int{{s1x, s1y}, {s2x, s2y}}
-				for s in sxs {
-					fx, fy := s[0], s[1]
-					if fx < 0 || fx >= w || fy < 0 || fy >= h {
-						ok_flanks = false
-						break
+					if !lower(heights, w, h, col+dx, row, hv) {
+						continue
 					}
-					fidx := fy * w + fx
-					if heights[fidx] < hv {
-						ok_flanks = false
-						break
+					if !lower(heights, w, h, col, row+dy, hv) {
+						continue
 					}
-					fdx, fdy, fkind := cand_dir(cand_ramp, cand_steep, fidx)
-					if fkind != 0 && (fkind != kind || heights[fidx] != hv || fdx != ldx || fdy != ldy) {
-						ok_flanks = false
-						break
+					if !lower(heights, w, h, col+dx, row+dy, hv) {
+						continue
 					}
-				}
-				if !ok_flanks {
-					continue
-				}
-				if kind == 2 {
-					steep_angle[idx] = angle
-				} else {
-					ramp_angle[idx] = angle
+					if !high(heights, w, h, col-dx, row, hv) {
+						continue
+					}
+					if !high(heights, w, h, col, row-dy, hv) {
+						continue
+					}
+					wedge_angle[idx] = modter_wedge_angle(dx, dy)
 				}
 			}
 		}
@@ -449,26 +361,14 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			ci := int(indices[idx])
 			bx := cell_center(col, pitch_x, 1)
 			by := cell_center(row, pitch_y, 1)
-			if steep_angle[idx] >= 0 {
-				// Steep ramp spans two bands at top-step; cubes below it.
-				for s in 0 ..< count {
-					bottom := top - (count - 1 - s) * small.shape_z
-					if bottom > top - 2 * step {
-						continue
-					}
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
-					brick_count += 1
-				}
-				brick_line(&bb, steep.ui_name, bx, by, brick_z(top-step, steep.shape_z), steep_angle[idx], ci, p.bl_id, p.write_owner)
-				brick_count += 1
-			} else if ramp_angle[idx] >= 0 && !use_large[idx] {
-				// Ramp replaces the top band; filler cubes below it.
+			if wedge_angle[idx] >= 0 {
+				// Wedge replaces the top band; filler cubes below it.
 				for s in 0 ..< count - 1 {
 					bottom := top - (count - 1 - s) * small.shape_z
 					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
 					brick_count += 1
 				}
-				brick_line(&bb, ramp.ui_name, bx, by, brick_z(top, ramp.shape_z), ramp_angle[idx], ci, p.bl_id, p.write_owner)
+				brick_line(&bb, wedge.ui_name, bx, by, brick_z(top, wedge.shape_z), wedge_angle[idx], ci, p.bl_id, p.write_owner)
 				brick_count += 1
 			} else {
 				// Plain tower (merged large brick for optimized blocks).

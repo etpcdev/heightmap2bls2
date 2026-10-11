@@ -79,7 +79,7 @@ App :: struct {
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTer
-	modter_slopes: bool, // ModTer mode: ramp single-step transitions
+	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
 	gen_secs: f64, // last generation wall time, -1 = never ran
 
@@ -109,7 +109,7 @@ new_app :: proc() -> App {
 		step     = 1,
 		bl_id    = 999999,
 		gapfill  = true,
-		modter_slopes = true,
+		modter_wedges = true,
 		modter_size = 8,
 		gen_secs = -1,
 	}
@@ -296,7 +296,7 @@ frame :: proc(app: ^App) {
 			}
 		}
 		row.y += ROW_RADIO
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slopes (ramps on clean steps)", &app.modter_slopes)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
 		row.y += ROW_CHECK
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 	} else {
@@ -449,7 +449,7 @@ generate_bls :: proc(app: ^App) {
 		do_optimize = app.optimize,
 		preset      = app.preset,
 		write_owner = app.write_owner,
-		modter_slopes = app.modter_slopes,
+		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
 	}
 	start := time.now()
