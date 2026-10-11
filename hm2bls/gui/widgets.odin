@@ -293,3 +293,155 @@ int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int) -> bool {
 
 	return changed
 }
+
+// ---------------------------------------------------------------------------
+// Sliders
+// ---------------------------------------------------------------------------
+
+// Slider thumb width in px.
+SLIDER_THUMB_W :: 10
+
+// Slider drag state: one drag at a time. Keyed by widget id, separate from
+// keyboard focus so a slider and its int_box can share an id without the box
+// click starting a drag.
+_slider_drag_id: int
+
+// slider_int: horizontal slider bound to value, clamped to [min, max].
+// Returns true if the value changed this frame. Dragging works across frames:
+// a click inside the track starts the drag, mouse release ends it.
+// The int_box next to it stays authoritative: typed values (even out of range)
+// are kept, the thumb just clamps for display.
+slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabled: bool) -> bool {
+	if !ui.mouse_down {
+		_slider_drag_id = 0
+	}
+
+	lo, hi := min, max
+	if hi < lo {
+		lo, hi = hi, lo
+	}
+	span := hi - lo
+	if span <= 0 {
+		span = 1
+	}
+
+	// thumb position from the clamped value
+	cv := value^
+	if cv < lo {
+		cv = lo
+	}
+	if cv > hi {
+		cv = hi
+	}
+	pct := f32(cv - lo) / f32(span)
+
+	changed := false
+	if !disabled {
+		if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+			_slider_drag_id = id
+		}
+		if ui.mouse_down && _slider_drag_id == id {
+			thumb_w := SLIDER_THUMB_W
+			track_span := r.w - thumb_w
+			t := f32(0)
+			if track_span > 0 {
+				t = (ui.mouse_pos.x - f32(r.x) - f32(thumb_w) / 2) / f32(track_span)
+			}
+			if t < 0 {
+				t = 0
+			}
+			if t > 1 {
+				t = 1
+			}
+			nv := lo + int(math.round(t * f32(span)))
+			if nv != value^ {
+				value^ = nv
+				changed = true
+			}
+			pct = t
+		}
+	}
+
+	// draw
+	track_bg := col_field_bg
+	fill := col_accent
+	thumb_col := col_white
+	border := col_border
+	if disabled {
+		fill = col_border
+		thumb_col = col_text_dim
+	}
+	draw_rect(r, track_bg)
+	thumb_w := SLIDER_THUMB_W
+	fill_w := int(pct * f32(r.w - thumb_w)) + thumb_w / 2
+	if fill_w > r.w {
+		fill_w = r.w
+	}
+	if fill_w > 0 {
+		rl.DrawRectangle(c.int(r.x), c.int(r.y), c.int(fill_w), c.int(r.h), fill)
+	}
+	tx := r.x + int(pct * f32(r.w - thumb_w))
+	rl.DrawRectangle(c.int(tx), c.int(r.y), c.int(thumb_w), c.int(r.h), thumb_col)
+	draw_rect_outline(r, border)
+
+	return changed
+}
+
+// slider_num_row: label above, then [optional Auto checkbox | slider | int_box].
+// allow_auto derives auto from value == 0: checking Auto stores the manual
+// value in last_manual and zeroes it, unchecking restores. Typing in the box
+// overrides freely (typing 0 checks Auto, typing digits while Auto clears it).
+slider_num_row :: proc(
+	ui: ^UI,
+	label: string,
+	value: ^int,
+	last_manual: ^int,
+	id: int,
+	row: Rect,
+	min, max: int,
+	allow_auto: bool,
+) -> bool {
+	draw_label(label, row.x, row.y - 18, col_text_dim)
+	x := row.x
+	changed := false
+
+	if allow_auto {
+		auto := value^ == 0
+		checkbox(ui, Rect{x = x, y = row.y + 4, w = 64, h = 16}, "Auto", &auto)
+		if auto != (value^ == 0) {
+			if auto {
+				if value^ != 0 {
+					last_manual^ = value^
+				}
+				value^ = 0
+			} else {
+				if last_manual^ <= 0 {
+					last_manual^ = min
+				}
+				value^ = last_manual^
+			}
+			changed = true
+		}
+		x += 64 + 8
+	}
+
+	box_w := 64
+	track := Rect{x = x, y = row.y, w = row.x + row.w - 8 - box_w - x, h = row.h}
+	box := Rect{x = track.x + track.w + 8, y = row.y, w = box_w, h = row.h}
+
+	auto_on := allow_auto && value^ == 0
+	if slider_int(ui, id, track, value, min, max, auto_on) {
+		changed = true
+		if allow_auto && value^ != 0 {
+			last_manual^ = value^
+		}
+	}
+	if int_box(ui, id, box, value) {
+		changed = true
+		if allow_auto && value^ != 0 {
+			last_manual^ = value^
+		}
+	}
+
+	return changed
+}

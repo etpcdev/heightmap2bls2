@@ -35,6 +35,28 @@ ROW_TO_LABEL    :: 44 // previous box (24) + label (18) + gap (2)
 ROW_BOX_NEXT    :: 32 // previous box (24) + gap (8), no label between
 ROW_BUTTON_INFO :: 48 // button (40) + gap (8)
 
+// Slider ranges for the map size/scaling rows. The int_box stays
+// authoritative: typed values (even out of range) are kept, the thumb just
+// clamps for display. Auto (value == 0) restores the last manual value,
+// defaulting to the *_DEFAULT below when there is none yet.
+SLIDER_W_MIN :: 16
+SLIDER_W_MAX :: 1000
+SLIDER_L_MIN :: 16
+SLIDER_L_MAX :: 1000
+SLIDER_Z_MIN :: 10
+SLIDER_Z_MAX :: 1000
+SLIDER_STEP_MIN :: 1
+SLIDER_STEP_MAX :: 30
+
+DEFAULT_W :: 250
+DEFAULT_L :: 250
+DEFAULT_Z :: 300
+
+// Remembered manual values for the Auto toggle (auto = value == 0).
+last_manual_w := DEFAULT_W
+last_manual_l := DEFAULT_L
+last_manual_z := DEFAULT_Z
+
 App :: struct {
 	// file paths (and their caret positions)
 	hm_path:    string,
@@ -81,6 +103,9 @@ new_app :: proc() -> App {
 		cm_path  = "res/colormap.png",
 		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
 		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
+		target_w   = DEFAULT_W,
+		target_l   = DEFAULT_L,
+		max_z      = DEFAULT_Z,
 		step     = 1,
 		bl_id    = 999999,
 		gapfill  = true,
@@ -230,18 +255,19 @@ frame :: proc(app: ^App) {
 	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
 	row.y += ROW_TO_LABEL
 	is_modter := app.preset == hm.Brick_Preset.ModTer
-	num_row(&ui, "Width (blocks, 0 = native)", &app.target_w, ID_W, row)
+	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true)
 	row.y += ROW_LABEL_BOX
-	num_row(&ui, "Length (blocks, 0 = native)", &app.target_l, ID_L, row)
+	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true)
 	row.y += ROW_LABEL_BOX
-	num_row(&ui, "Max height (plates)", &app.max_z, ID_Z, row)
+	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true)
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		sz0 := hm.modter_valid_size(app.modter_size)
 		draw_label(fmt.tprintf("Step fixed: %d plates (%dx cube)", hm.modter_step(sz0), sz0), row.x, row.y, col_text_dim)
 		row.y += ROW_INFO_LABEL
 	} else {
-		num_row(&ui, "Step (plates)", &app.step, ID_STEP, row)
+		step_manual := 0 // Step has no Auto state; slider min is 1
+		slider_num_row(&ui, "Step (plates)", &app.step, &step_manual, ID_STEP, row, SLIDER_STEP_MIN, SLIDER_STEP_MAX, false)
 		row.y += ROW_LABEL_BOX
 	}
 	row.y += ROW_LABEL_BOX
