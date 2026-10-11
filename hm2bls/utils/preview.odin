@@ -1,0 +1,253 @@
+package utils
+
+import "core:fmt"
+import "core:math"
+import "core:strings"
+
+// Live 3D voxel preview + save-size estimate. This is deliberately NOT the
+// full pipeline: it reproduces the height/colour math (resize_z, clamp,
+// ground, colours) on a capped grid so shape and colours match generation,
+// but skips gapfill towers, optimize merging and the ModTer autotile. Slopes
+// therefore render as steps; the brick/file-size estimate is approximate
+// (marked "~" at call sites) while the post-Generate size is exact.
+PREVIEW_MAX_CELLS :: 128 * 128
+
+Preview :: struct {
+	w:            int,
+	h:            int,
+	heights:      []int, // plates, grounded (+ Full lift), preview grid
+	colors:       []ColorF, // resolved colours per cell
+	est_bricks:   int, // scaled classic-stacks estimate at FULL res
+	line_bytes:   int, // measured sample brick-line length for these settings
+	header_bytes: int,
+	full_w:       int,
+	full_h:       int,
+}
+
+preview_free :: proc(p: ^Preview) {
+	if p.heights != nil {
+		delete(p.heights)
+	}
+	if p.colors != nil {
+		delete(p.colors)
+	}
+	p^ = {}
+}
+
+// format_bytes renders a byte count as "912 B", "3.4 KiB" or "4.72 MiB"
+// (1024-based). Caller owns the returned string.
+format_bytes :: proc(n: int, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	if n < 1024 {
+		fmt.sbprintf(&b, "%d B", n)
+	} else if n < 1024 * 1024 {
+		fmt.sbprintf(&b, "%.1f KiB", f32(n) / 1024)
+	} else {
+		fmt.sbprintf(&b, "%.2f MiB", f32(n) / (1024 * 1024))
+	}
+	return strings.to_string(b)
+}
+
+// sample_line_bytes measures one real brick line (+ OWNER when enabled) so
+// the live estimate uses exact per-setting line lengths instead of a magic
+// constant. uiName length dominates the variance between presets.
+sample_line_bytes :: proc(ui_name: string, bl_id: int, write_owner: bool) -> int {
+	b := strings.builder_make(context.temp_allocator)
+	defer strings.builder_destroy(&b)
+	brick_line(&b, ui_name, 12.5, 8.0, 28.3, 0, 0, bl_id, write_owner)
+	return len(b.buf)
+}
+
+// header_bytes_for predicts the non-brick part of a save: header line,
+// description, the 64 palette lines (each "%.6f %.6f %.6f %.6f\r\n" = 43
+// bytes) and the Linecount line.
+header_bytes_for :: proc(brick_count: int) -> int {
+	digits := 1
+	for n := brick_count; n >= 10; n /= 10 {
+		digits += 1
+	}
+	return len(BLS_HEADER) + 2 + 3 + len(BLS_DESCRIPTION) + 2 + 64 * 43 + len("Linecount ") + digits + 2
+}
+
+// preview_compute builds the capped preview grid plus a full-resolution
+// brick/file estimate. full_w/full_h are the real generation dims (target
+// or native); the estimate scales preview-grid stacks up to them.
+preview_compute :: proc(
+	hm_path, cm_path, cs_path: string,
+	target_w, target_l, max_z, step: int,
+	preset: Brick_Preset,
+	modter_size: int,
+	bl_id: int,
+	do_ground, do_gapfill, do_optimize, write_owner: bool,
+	full_w, full_h: int,
+	allocator := context.allocator,
+) -> (
+	pv: Preview,
+	ok: bool,
+) {
+	is_modter := preset_is_modter(preset)
+	is_full := preset == .ModTerFull
+	small, _ := preset_bricks(preset)
+	brick_h := small.shape_z
+	full_size := 0
+	unit := 1
+	if is_modter {
+		full_size = modter_valid_size(modter_size)
+		cube, _ := modter_set(full_size)
+		small = cube
+		brick_h = cube.shape_z
+		unit = modter_unit(full_size)
+	}
+	if is_full {
+		pieces := modter_pieces(full_size)
+		small = pieces.cube[MT_HFULL]
+		brick_h = small.shape_z
+	}
+
+	// Preview dims: follow the generation aspect, capped by cell budget.
+	fw, fh := full_w, full_h
+	if target_w > 0 {
+		fw = target_w
+	}
+	if target_l > 0 {
+		fh = target_l
+	}
+	if fw <= 0 || fh <= 0 {
+		fw, fh = 128, 128
+	}
+	pw, ph := fw, fh
+	if pw * ph > PREVIEW_MAX_CELLS {
+		s := math.sqrt(f64(PREVIEW_MAX_CELLS) / f64(pw * ph))
+		pw = max(1, int(f64(pw) * s))
+		ph = max(1, int(f64(ph) * s))
+	}
+
+	hm_img, hm_ok := load_image_rgba(hm_path, i32(pw), i32(ph))
+	if !hm_ok {
+		return {}, false
+	}
+	defer delete(hm_img.rgba)
+	pw, ph = hm_img.width, hm_img.height
+	if pw <= 0 || ph <= 0 {
+		return {}, false
+	}
+	heights, _ := heights_from_image_rgba(hm_img, context.temp_allocator)
+	if max_z > 0 {
+		resize_z(heights, max_z)
+	}
+	if is_full {
+		if unit > 1 {
+			clamp_step(heights, unit)
+		}
+	} else if step > 1 {
+		clamp_step(heights, step)
+	}
+	if do_ground || is_modter {
+		ground_heights(heights)
+	}
+	if is_full {
+		for v, i in heights {
+			heights[i] = v + brick_h
+		}
+	}
+
+	cs, cs_ok := load_colorset(cs_path, context.temp_allocator)
+	if !cs_ok {
+		return {}, false
+	}
+	cm_img, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
+	if !cm_ok {
+		return {}, false
+	}
+	defer delete(cm_img.rgba)
+	indices, map_ok := map_colors(cm_img, cs, context.temp_allocator)
+	if !map_ok || len(indices) != pw * ph {
+		return {}, false
+	}
+
+	// Classic gapfill stack count on the preview grid (same rule as the
+	// pipeline; Full's shape-aware variant is skipped — estimate only).
+	total := 0
+	if do_gapfill {
+		diag := is_modter
+		for row in 0 ..< ph {
+			for col in 0 ..< pw {
+				hv := heights[row*pw+col]
+				best := 1
+				if row > 0 {
+					if g := hv - heights[(row-1)*pw+col]; g > brick_h {
+						best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+					}
+				}
+				if row < ph - 1 {
+					if g := hv - heights[(row+1)*pw+col]; g > brick_h {
+						best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+					}
+				}
+				if col > 0 {
+					if g := hv - heights[row*pw+col-1]; g > brick_h {
+						best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+					}
+				}
+				if col < pw - 1 {
+					if g := hv - heights[row*pw+col+1]; g > brick_h {
+						best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+					}
+				}
+				if diag {
+					if row > 0 && col > 0 {
+						if g := hv - heights[(row-1)*pw+col-1]; g > brick_h {
+							best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+						}
+					}
+					if row > 0 && col < pw - 1 {
+						if g := hv - heights[(row-1)*pw+col+1]; g > brick_h {
+							best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+						}
+					}
+					if row < ph - 1 && col > 0 {
+						if g := hv - heights[(row+1)*pw+col-1]; g > brick_h {
+							best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+						}
+					}
+					if row < ph - 1 && col < pw - 1 {
+						if g := hv - heights[(row+1)*pw+col+1]; g > brick_h {
+							best = max(best, int(math.ceil(f32(g) / f32(brick_h))))
+						}
+					}
+				}
+				total += best
+			}
+		}
+	} else {
+		total = pw * ph
+	}
+
+	out_h := make([]int, pw*ph, allocator)
+	copy(out_h, heights)
+	out_c := make([]ColorF, pw*ph, allocator)
+	for i in 0 ..< pw*ph {
+		ci := int(indices[i])
+		if ci < cs.count {
+			out_c[i] = cs.colors[ci]
+		} else {
+			out_c[i] = ColorF{r = 1, g = 0, b = 1, a = 0}
+		}
+	}
+
+	// Scale the preview-grid stacks to full resolution. (Optimize merging
+	// and wedge/backing extras are not modelled: approximate by design.)
+	full_cells := fw * fh
+	est := total
+	if pw * ph > 0 && full_cells > 0 {
+		est = total * full_cells / (pw * ph)
+	}
+	lb := sample_line_bytes(small.ui_name, bl_id, write_owner)
+	hb := header_bytes_for(est)
+	return Preview{
+		w = pw, h = ph,
+		heights = out_h, colors = out_c,
+		est_bricks = est, line_bytes = lb, header_bytes = hb,
+		full_w = fw, full_h = fh,
+	}, true
+}
