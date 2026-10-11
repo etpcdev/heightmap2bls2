@@ -401,9 +401,10 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   UNMERGED pending in-game angle check): layered cubes everywhere, `Nx
   Wedge` caps on convex outer corners only (pure single-pass rule + real
   in-bounds drop required; map corners always cubes); ramp/steep/corner
-  code deleted. Angle table hypothesized from 4cW.blb, NOT yet verified.
-  Drive-by fix: native-size loads no longer resampled (stbir blurred 1:1,
-  corrupted heights/colours). Validated headless (L-plateau / notch / calib
+  code deleted. Angle table verified in game 2026-10-11: face looks down
+  -x-y at angle 0, clockwise convention; first cut had angles 1/3 swapped
+  (NE/SW wedges faced backwards), fixed. Drive-by fix: native-size loads
+  no longer resampled (stbir blurred 1:1, corrupted heights/colours). Validated headless (L-plateau / notch / calib
   synthetics, real-map 72 wedges, 0 overlaps, deterministic, GUI smoke
   clean). Needs: user loads hm2bls/out/wedge_calib_8x.bls in game and
   confirms the 4 wedge slopes face the outside diagonals.

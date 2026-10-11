@@ -43,19 +43,17 @@ preset_bricks :: proc(p: Brick_Preset) -> (small, large: BrickDef) {
 // modter_wedge_angle maps the direction of the OUTSIDE diagonal of a convex
 // layer corner to a wedge angle: the wedge sits in the UPPER corner cell and
 // its slope face descends toward that diagonal (away from the plateau).
-// UNVERIFIED hypothesis from the 4cW.blb quads (slope face toward the -x-y
-// diagonal at angle 0), rotated under the same clockwise-from-above angle
-// convention the ramps verified in game: (-1,-1) -> 0, (1,-1) -> 1,
-// (1,1) -> 2, (-1,1) -> 3. Confirm with the 4-wedge calibration save before
-// trusting it.
+// Verified in game 2026-10-11: at angle 0 the face looks down the -x-y
+// diagonal (from the 4cW.blb quads), and angles rotate the face clockwise
+// seen from above, same convention as the old ramps.
 modter_wedge_angle :: proc(dx, dy: int) -> int {
 	if dx == 1 && dy == 1 {
 		return 2
 	}
-	if dx == 1 && dy == -1 {
+	if dx == -1 && dy == 1 {
 		return 1
 	}
-	if dx == -1 && dy == 1 {
+	if dx == 1 && dy == -1 {
 		return 3
 	}
 	return 0
