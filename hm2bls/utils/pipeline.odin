@@ -168,7 +168,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// sizes a diagonal drop leaves under-tower bands visible at grazing
 	// angles (diagonal point-contacts are not faces, so nothing else seals
 	// them). 1x1-scale presets keep cardinal-only behaviour.
-	if p.do_gapfill {
+	// (ModTerFull has its own shape-aware gapfill after top selection,
+	// since fractional tops are shorter than a full band.)
+	if p.do_gapfill && !is_full {
 		diag := is_modter
 		fill_from :: proc(hv, nh, brick_h: int) -> int {
 			gap := hv - nh
@@ -664,6 +666,53 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					top_class[idx] = flat_class_of(sz, step, unit, hv)
 					top_angle[idx] = 0
 				}
+			}
+		}
+	}
+
+	// --- ModTerFull shape-aware gapfill (after top selection, which it
+	// depends on). Fractional tops are shorter than a full band, so
+	// counting full bands from the surface bottoms out above low neighbours
+	// (vertical wall slits). Counting from each column's actual piece
+	// bottom instead seals exactly -- and reduces to the classic formula
+	// for full-height tops. 8-neighbourhood, like layered modTer.
+	if is_full && p.do_gapfill {
+		top_pbottom := make([]int, w*h)
+		defer delete(top_pbottom)
+		for i in 0 ..< w*h {
+			shape := pieces.cube[top_class[i]].shape_z
+			if top_kind[i] == MT_RAMP {
+				shape = pieces.ramp[top_class[i]].shape_z
+			} else if top_kind[i] == MT_WEDGE {
+				shape = pieces.wedge[top_class[i]].shape_z
+			} else if top_kind[i] == MT_CORNER {
+				shape = pieces.corners[top_variant[i]][top_class[i]].shape_z
+			}
+			top_pbottom[i] = heights[i] - shape
+		}
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				pbot := top_pbottom[idx]
+				best := 1
+				for dr in -1 ..< 2 {
+					for dc in -1 ..< 2 {
+						if dr == 0 && dc == 0 {
+							continue
+						}
+						nc, nr := col + dc, row + dr
+						if nc < 0 || nc >= w || nr < 0 || nr >= h {
+							continue
+						}
+						nh := heights[nr*w+nc]
+						if nh < pbot {
+							if n := (pbot - nh + step - 1) / step + 1; n > best {
+								best = n
+							}
+						}
+					}
+				}
+				stacks[idx] = best
 			}
 		}
 	}

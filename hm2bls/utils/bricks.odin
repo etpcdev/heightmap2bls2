@@ -272,10 +272,16 @@ modter_corner_rise :: proc(size, class: int) -> int {
 }
 
 // modter_corner_avail reports whether a corner variant+class ships in the
-// packs: 4x full only, 64x everything but steep, 8/16/32 everything.
-modter_corner_avail :: proc(size, class: int) -> bool {
+// packs, verified against every pack Server.cs: 4x ships full-height
+// corners A-D (4xPack) plus 1/2h A/B only (RampsPack has no CC/CD 1/2h);
+// 64x ships everything but steep; 8/16/32 ship everything.
+modter_corner_avail :: proc(size, variant, class: int) -> bool {
 	if size == 4 {
-		return class == MT_HQ2 || class == MT_HFULL
+		if class == MT_HFULL {
+			return true
+		}
+		// RampsPack 1/2h stops at CornerB; there is no 4x CornerC/D 1/2h.
+		return class == MT_HQ2 && (variant == MT_CA || variant == MT_CB)
 	}
 	if class == MT_HSTEEP {
 		return modter_has_steep(size)
@@ -290,7 +296,7 @@ modter_pieces_corners :: proc(size: int, p: ^ModTer_Pieces) {
 	s := modter_valid_size(size)
 	for v in 0 ..< 4 {
 		for c in 0 ..< 5 {
-			if !modter_corner_avail(s, c) {
+			if !modter_corner_avail(s, v, c) {
 				continue
 			}
 			p.corners[v][c] = BrickDef{
