@@ -44,17 +44,24 @@ load_image_rgba :: proc(
 	i_height := int(new_height)
 	size_bytes := i_width * i_height * int(forced_channels)
 	rgba := make([]u8, size_bytes, allocator)
-	stbi.resize_uint8(
-		([^]u8)(img),
-		width,
-		height,
-		width * forced_channels,
-		([^]u8)(raw_data(rgba)),
-		new_width,
-		new_height,
-		new_width * forced_channels,
-		forced_channels,
-	)
+	if new_width == width && new_height == height {
+		// Native size: copy exactly. Always running the resampler blurs
+		// the image (stbir filters even at 1:1), which corrupts heights
+		// and colour indices on unresized loads.
+		copy(rgba, img[:size_bytes])
+	} else {
+		stbi.resize_uint8(
+			([^]u8)(img),
+			width,
+			height,
+			width * forced_channels,
+			([^]u8)(raw_data(rgba)),
+			new_width,
+			new_height,
+			new_width * forced_channels,
+			forced_channels,
+		)
+	}
 
 	stbi.image_free(img)
 
