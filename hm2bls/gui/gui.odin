@@ -78,7 +78,7 @@ App :: struct {
 	gapfill:     bool,
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
-	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTer
+	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
 	gen_secs: f64, // last generation wall time, -1 = never ran

@@ -429,6 +429,47 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   regression bit-identical in behavior (4096 cubes + 72 wedges) + GUI
   smoke + user confirmed ramps in game. Branch deleted; main clean.
   Next: phase 2 (Corners A-D) spec.
+- 2026-10-11 (16): modTerFull phase 2 corners (branch feat/modter-corners,
+  UNMERGED): decoded all four solids from .blb quads+normals (CA tetra tip
+  open-bottom; CB concave fill closed; CC full pyramid closed; CD bowl
+  closed); CC owns convex-uniform-toe (wedge kept for 4x sub-step), CB owns
+  diagonal pits, CD scoops via relief-scored drain (pre-refine, mates like
+  cubes — proven no-cascade single pass), CA benched as dominated with
+  proof logged; corners table [4]x[5] (4x full-only, 64x no steep), shared
+  wedge-diagonal angle mapping (calibration decides per variant); steep
+  corners for exact-8 drops. Validated headless (CC/CB/CD ×4 angles,
+  steep CC, 4x, real map: 229 CB + 237 CC + 3 CD + 252 ramps all Q1,
+  0 overlaps, deterministic) + GUI smoke.
+- 2026-10-11 (17): corner test round 1 (branch feat/modter-corners): CB/CC
+  angle tables confirmed in game; CD was the wrong brick for pockets —
+  user put CornerA there (open half-bottom, needs backing like wedges).
+  CA takes the pocket trigger (same angles, backed); CD benched with the
+  mirror proof (pockets=CA, pits=CB, convex=CC; no distinct safe trigger
+  left). Validated headless (CA x4 angles + backing, real map: 3 CA
+  backed, 0 overlaps, deterministic) + GUI smoke. Needs: user screenshots
+  of hm2bls/out/ca_calib_8x.bls in game.
+- 2026-10-11 (18): crash fix (branch feat/modter-corners): 250x250 Full
+  gens crashed (SIGILL bounds trap). ASan: heap-use-after-free — the
+  conditional `defer delete(top_*)` lines sat inside if-blocks, and Odin
+  defers run at enclosing-BLOCK end, freeing the arrays instantly. Small
+  maps survived by luck (freed memory not yet recycled). Fix: single
+  function-scope `defer {}` block with nil guards; audited all other
+  defers (all function-scoped, clean). Revalidated everything post-fix:
+  corner asserts, 250x250 (67737 bricks, all families incl. CA Steep,
+  0 overlaps, deterministic), ASan build clean, GUI smoke clean.
+- 2026-10-12 (19): vertical wall slits (branch feat/modter-corners,
+  UNMERGED): user screenshot showed green slits between tall Full columns.
+  Root cause: gapfill counted full-step bands from the surface, but
+  fractional tops are shorter, so columns bottomed out above low neighbours
+  whenever drop remainder exceeded top-piece height. Fix: Full gapfill moved
+  after top selection, counts from each column's actual piece bottom
+  (reduces to classic formula for full-height tops; layered/default paths
+  untouched). Also fixed `modter_corner_avail` ignoring the variant: it
+  allowed 4x CC/CD 1/2h, which ship nowhere (RampsPack 1/2h stops at
+  CornerB) — unplantable bricks. Verified with new seal checker (wall seal
+  over 8-neighbourhood, overlaps, backing, ramp toes, uiName-vs-Server.cs):
+  S1 regression test fails pre-fix (4 slits) passes post-fix; 250x250 Full
+  8x: 74614 bricks, 0 defects, deterministic; 4x/16x clean; GUI smoke clean.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
