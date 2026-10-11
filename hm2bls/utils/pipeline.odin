@@ -379,17 +379,23 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		top_angle = make([]int, w*h)
 		top_variant = make([]u8, w*h)
 	}
-	if top_kind != nil {
-		defer delete(top_kind)
-	}
-	if top_class != nil {
-		defer delete(top_class)
-	}
-	if top_angle != nil {
-		defer delete(top_angle)
-	}
-	if top_variant != nil {
-		defer delete(top_variant)
+	// NOTE: this defer block must stay at function scope. An earlier
+	// revision had one conditional defer per array; Odin defers run at
+	// the end of the ENCLOSING BLOCK, so those freed the arrays instantly
+	// (heap-use-after-free, only visible on large maps). ASan caught it.
+	defer {
+		if top_kind != nil {
+			delete(top_kind)
+		}
+		if top_class != nil {
+			delete(top_class)
+		}
+		if top_angle != nil {
+			delete(top_angle)
+		}
+		if top_variant != nil {
+			delete(top_variant)
+		}
 	}
 	if is_full {
 		sz := full_size

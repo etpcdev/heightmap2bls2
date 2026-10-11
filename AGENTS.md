@@ -448,6 +448,15 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   left). Validated headless (CA x4 angles + backing, real map: 3 CA
   backed, 0 overlaps, deterministic) + GUI smoke. Needs: user screenshots
   of hm2bls/out/ca_calib_8x.bls in game.
+- 2026-10-11 (18): crash fix (branch feat/modter-corners): 250x250 Full
+  gens crashed (SIGILL bounds trap). ASan: heap-use-after-free — the
+  conditional `defer delete(top_*)` lines sat inside if-blocks, and Odin
+  defers run at enclosing-BLOCK end, freeing the arrays instantly. Small
+  maps survived by luck (freed memory not yet recycled). Fix: single
+  function-scope `defer {}` block with nil guards; audited all other
+  defers (all function-scoped, clean). Revalidated everything post-fix:
+  corner asserts, 250x250 (67737 bricks, all families incl. CA Steep,
+  0 overlaps, deterministic), ASan build clean, GUI smoke clean.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
