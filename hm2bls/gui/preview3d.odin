@@ -123,13 +123,13 @@ voxel_upload :: proc(app: ^App) {
 			if nh := at(app.pv.heights, w, h, col+1, row); hv > nh {
 				ny := f32(nh) * PLATE_UNITS
 				voxel_push_quad(verts, norms, tex, cols, &vi,
-					x1, ny, z0, x1, ny, z1, x1, y, z1, x1, y, z0,
+					x1, ny, z1, x1, ny, z0, x1, y, z0, x1, y, z1,
 					1, 0, 0, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col-1, row); hv > nh {
 				ny := f32(nh) * PLATE_UNITS
 				voxel_push_quad(verts, norms, tex, cols, &vi,
-					x0, ny, z1, x0, ny, z0, x0, y, z0, x0, y, z1,
+					x0, ny, z0, x0, ny, z1, x0, y, z1, x0, y, z0,
 					-1, 0, 0, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col, row+1); hv > nh {
@@ -154,6 +154,9 @@ voxel_upload :: proc(app: ^App) {
 		normals       = norms,
 		colors        = cols,
 	}
+	// Hand-filled meshes are NOT auto-uploaded (unlike GenMesh* results):
+	// upload explicitly so DrawModel has a VAO to bind.
+	rl.UploadMesh(&mesh, false)
 	app.pv_model = rl.LoadModelFromMesh(mesh)
 	app.pv_has_model = true
 	// Frame the map on first upload.

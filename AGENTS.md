@@ -486,6 +486,15 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   normal GUI smoke clean. Fixed own crash first: delete() on string-literal
   defaults (free of static memory) — fields now start empty with "--"
   fallbacks.
+- 2026-10-12 (21): empty 3D viewport (branch feat/voxel-preview, UNMERGED):
+  user saw no voxels; screenshot probe showed the pane + labels but zero
+  terrain pixels despite a 254k-vert model. Two bugs in `gui/preview3d`:
+  (a) hand-filled Mesh was never UploadMesh'd (GenMesh* uploads
+  internally, manual meshes do not; vaoId stayed 0 so DrawModel bound
+  nothing) — now explicit `rl.UploadMesh` before LoadModelFromMesh;
+  (b) both X side-wall quads were wound backwards (cross-product check),
+  culled from outside — reordered. Verified via screenshot harness (temp,
+  since removed): terrain pixels present, camera framing correct.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
