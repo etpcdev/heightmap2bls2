@@ -397,17 +397,16 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 - 2026-10-11 (12): res folder moved out of the repo to
   `slopdev/res/`; default heightmap/colormap paths now absolute. Merged
   to main via fix/res-path; old `hm2bls/res/` binaries untracked.
-- 2026-10-11 (13): modTer wedges replace ramps (branch feat/modter-wedges,
-  UNMERGED pending in-game angle check): layered cubes everywhere, `Nx
-  Wedge` caps on convex outer corners only (pure single-pass rule + real
-  in-bounds drop required; map corners always cubes); ramp/steep/corner
-  code deleted. Angle table verified in game 2026-10-11: face looks down
-  -x-y at angle 0, clockwise convention; first cut had angles 1/3 swapped
-  (NE/SW wedges faced backwards), fixed. Drive-by fix: native-size loads
-  no longer resampled (stbir blurred 1:1, corrupted heights/colours). Validated headless (L-plateau / notch / calib
+- 2026-10-11 (13): modTer wedges replace ramps (merged to main, 6428f77):
+  layered cubes everywhere, `Nx Wedge` caps on convex outer corners only
+  (pure single-pass rule + real in-bounds drop required; map corners always
+  cubes); ramp/steep/corner code deleted. Angle table verified in game:
+  face looks down -x-y at angle 0, clockwise convention (first cut had
+  angles 1/3 swapped, fixed per screenshot check). Drive-by fix:
+  native-size loads no longer resampled (stbir blurred 1:1, corrupted
+  heights/colours). Validated headless (L-plateau / notch / calib
   synthetics, real-map 72 wedges, 0 overlaps, deterministic, GUI smoke
-  clean). Needs: user loads hm2bls/out/wedge_calib_8x.bls in game and
-  confirms the 4 wedge slopes face the outside diagonals.
+  clean) + user confirmed wedges in game. Branch deleted; main clean.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
