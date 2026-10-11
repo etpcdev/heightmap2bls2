@@ -394,6 +394,9 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   Linecount/12-fields/CRLF/determinism/zero-overlap checks, GUI runs
   1200x900 with no errors, user tested sliders in-app. Branch deleted;
   main clean.
+- 2026-10-11 (12): res folder moved out of the repo to
+  `slopdev/res/`; default heightmap/colormap paths now absolute. Merged
+  to main via fix/res-path; old `hm2bls/res/` binaries untracked.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
