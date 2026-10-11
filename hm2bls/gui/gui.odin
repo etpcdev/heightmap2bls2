@@ -108,6 +108,7 @@ App :: struct {
 	pv_yaw:       f32,
 	pv_pitch:     f32,
 	pv_dist:      f32,
+	pv_span:      f32, // max horizontal world extent (drives custom far plane)
 	pv_cam_set:   bool,
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	est_text:     string, // live "~N bricks · ~X MiB" estimate

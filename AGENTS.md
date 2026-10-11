@@ -502,6 +502,14 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   sides and camera framing all use it) instead of the true 0.2 plate pitch,
   which rendered wide maps nearly flat. Validated: check clean, GUI smoke
   silent.
+- 2026-10-12 (23): 3D far-plane clipping (branch feat/voxel-preview,
+  UNMERGED): large-cell maps (64x preview spans ~4096 units) were cut off
+  in the distance — stock perspective far is 1000 units with no setter.
+  `voxel_draw` now installs a custom projection (`rl.MatrixPerspective`
+  via rlgl Get/SetMatrixProjection, restored before EndScissorMode) with
+  far = dist*4 + span*2 (span stored as `pv_span` at upload) and adaptive
+  near. Verified via temp screenshot harness at 64x Full: span 4096, dist
+  4505, terrain bbox fills the pane, no cutoff.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 

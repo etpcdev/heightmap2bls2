@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:math"
 import rl "vendor:raylib"
+import rlgl "vendor:raylib/rlgl"
 import hm "../utils"
 
 // Live voxel preview: one merged non-indexed triangle mesh (column tops +
@@ -166,6 +167,7 @@ voxel_upload :: proc(app: ^App) {
 	rl.UploadMesh(&mesh, false)
 	app.pv_model = rl.LoadModelFromMesh(mesh)
 	app.pv_has_model = true
+	app.pv_span = max(f32(w), f32(h)) * pitch
 	// Frame the map on first upload.
 	if !app.pv_cam_set {
 		maxh := f32(0)
@@ -243,10 +245,20 @@ voxel_draw :: proc(app: ^App, r: Rect) {
 	rl.BeginScissorMode(c.int(inner.x), c.int(inner.y), c.int(inner.w), c.int(inner.h))
 	rl.ClearBackground(col_field_bg)
 	rl.BeginMode3D(cam)
+	// The stock perspective far plane (1000 units) clips large-cell maps
+	// (a 64x preview spans ~4000 units), so install our own projection
+	// whose far plane tracks the zoom distance; restored below so later
+	// 2D drawing is unaffected.
+	old_proj := rlgl.GetMatrixProjection()
+	aspect := f32(inner.w) / f32(max(inner.h, 1))
+	far := app.pv_dist * 4 + app.pv_span * 2 + 100
+	near := max(app.pv_dist / 1000, 0.1)
+	rlgl.SetMatrixProjection(rl.MatrixPerspective(45 * math.RAD_PER_DEG, aspect, near, far))
 	if app.pv_has_model {
 		rl.DrawModel(app.pv_model, rl.Vector3{0, 0, 0}, 1, col_white)
 	}
 	rl.EndMode3D()
+	rlgl.SetMatrixProjection(old_proj)
 	rl.EndScissorMode()
 	if !app.pv_has_model {
 		hint := app.pv_hint if app.pv_hint != "" else "loading preview…"
