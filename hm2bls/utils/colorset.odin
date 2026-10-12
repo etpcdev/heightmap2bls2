@@ -83,3 +83,107 @@ load_colorset :: proc(path: string, allocator := context.allocator) -> (cs: Colo
 
 	return Colorset{colors = colors[:], count = len(colors)}, true
 }
+
+// Colorset_Grouped keeps the DIV column structure of a colorset file for
+// the palette overlay (each DIV group is one column, left to right). The
+// leading block before any DIV line is named "Base". colors is the flat
+// file-order list (same order as Colorset); groups index into it.
+Colorset_Grouped :: struct {
+	names:  []string, // group labels, file order
+	starts: []int, // first flat slot per group
+	counts: []int, // slots per group
+	colors: []ColorF, // flat, file order
+}
+
+colorset_grouped_destroy :: proc(g: ^Colorset_Grouped, allocator := context.allocator) {
+	for n in g.names {
+		delete(n, allocator)
+	}
+	delete(g.names, allocator)
+	delete(g.starts, allocator)
+	delete(g.counts, allocator)
+	delete(g.colors, allocator)
+	g^ = {}
+}
+
+// load_colorset_groups parses a colorset like load_colorset but retains
+// the DIV grouping. Same acceptance rules (per-line /255, <= 64 total,
+// non-empty) or it fails the same way.
+load_colorset_groups :: proc(path: string, allocator := context.allocator) -> (g: Colorset_Grouped, ok: bool) {
+	data, read_err := os.read_entire_file(path, allocator)
+	if read_err != nil {
+		return {}, false
+	}
+	defer delete(data, allocator)
+
+	text := string(data)
+	names := make([dynamic]string, allocator)
+	starts := make([dynamic]int, allocator)
+	counts := make([dynamic]int, allocator)
+	colors := make([dynamic]ColorF, allocator)
+	cleanup := true
+	defer if cleanup {
+		for n in names {
+			delete(n, allocator)
+		}
+		delete(names)
+		delete(starts)
+		delete(counts)
+		delete(colors)
+	}
+	begin_group :: proc(names: ^[dynamic]string, starts, counts: ^[dynamic]int, label: string, ncolors: int, allocator := context.allocator) {
+		append(names, strings.clone(label, allocator))
+		append(starts, ncolors)
+		append(counts, 0)
+	}
+	append(&names, strings.clone("Base", allocator))
+	append(&starts, 0)
+	append(&counts, 0)
+
+	for line in strings.split_lines_iterator(&text) {
+		t := strings.trim_space(line)
+		if len(t) == 0 {
+			continue
+		}
+		fields := strings.fields(t, context.temp_allocator)
+		if len(fields) == 0 {
+			continue
+		}
+		if strings.has_prefix(fields[0], "DIV") {
+			label := "Group"
+			if strings.has_prefix(fields[0], "DIV:") && len(fields[0]) > 4 {
+				label = fields[0][4:]
+			} else if len(fields[0]) > 3 {
+				label = fields[0][3:]
+			}
+			begin_group(&names, &starts, &counts, label, len(colors), allocator)
+			continue
+		}
+		if len(fields) < 4 {
+			continue
+		}
+		r, r_ok := strconv.parse_f32(fields[0])
+		g, g_ok := strconv.parse_f32(fields[1])
+		b, b_ok := strconv.parse_f32(fields[2])
+		a, a_ok := strconv.parse_f32(fields[3])
+		if !r_ok || !g_ok || !b_ok || !a_ok {
+			continue
+		}
+		if r > 1 || g > 1 || b > 1 || a > 1 {
+			r /= 255
+			g /= 255
+			b /= 255
+			a /= 255
+		}
+		append(&colors, ColorF{r = r, g = g, b = b, a = a})
+		counts[len(counts)-1] += 1
+		if len(colors) > 64 {
+			return {}, false
+		}
+	}
+	if len(colors) == 0 {
+		return {}, false
+	}
+	cleanup = false
+	return Colorset_Grouped{names = names[:], starts = starts[:], counts = counts[:], colors = colors[:]}, true
+}

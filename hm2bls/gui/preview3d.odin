@@ -110,22 +110,28 @@ Voxel_Job :: struct {
 	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
 	norms:       [^]f32,
 	tex:         [^]f32,
-	cols:        [^]u8,
+	cols:        [^]u8, // mapped colours
+	verts_raw:   [^]f32, // raw twin: own geometry buffers (models free
+	norms_raw:   [^]f32, // their own CPU arrays on unload, never shared)
+	tex_raw:     [^]f32,
+	cols_raw:    [^]u8, // raw colormap colours (same vertex order/count)
 	nverts:      int,
 	pitch:       f32,
 }
 
 // voxel_build_buffers counts quads and fills MemAlloc'd vertex arrays from a
-// preview grid. Pure CPU work (MemAlloc is malloc-based, no GL calls), so the
-// worker thread runs it and the main thread uploads the result. When shade
-// is on, side faces are darkened per orientation (fixed light direction),
-// so white maps still read with depth; tops stay full bright.
+// preview grid, coloured from col_src (mapped or raw preview colours).
+// Pure CPU work (MemAlloc is malloc-based, no GL calls), so the worker
+// thread runs it and the main thread uploads the result. When shade is on,
+// side faces are darkened per orientation (fixed light direction), so
+// white maps still read with depth; tops stay full bright.
 voxel_build_buffers :: proc(
 	pv: ^hm.Preview,
 	preset: hm.Brick_Preset,
 	step: int,
 	modter_size: int,
 	shade: bool,
+	col_src: []hm.ColorF,
 ) -> (
 	verts: [^]f32,
 	norms: [^]f32,
@@ -187,7 +193,7 @@ voxel_build_buffers :: proc(
 			x1 := x0 + pitch
 			z0 := oz + f32(row) * pitch
 			z1 := z0 + pitch
-			r, g, b := col_of(pv.colors[row*w+col])
+			r, g, b := col_of(col_src[row*w+col])
 			// Fixed light from front-left-top: tops full bright, sides
 			// darkened per orientation (lambert-ish). No-op when shade off.
 			sh :: proc(r, g, b: u8, f: f32, on: bool) -> (u8, u8, u8) {
@@ -235,13 +241,18 @@ voxel_build_buffers :: proc(
 }
 
 // voxel_commit uploads worker-built buffers to the GPU and swaps the live
-// model. Main thread only: UploadMesh/LoadModelFromMesh need the GL context.
+// models (mapped + raw twin, each with its own buffers). Main thread only:
+// UploadMesh/LoadModelFromMesh need the GL context.
 voxel_commit :: proc(
 	app: ^App,
 	verts: [^]f32,
 	norms: [^]f32,
 	tex: [^]f32,
 	cols: [^]u8,
+	verts_raw: [^]f32,
+	norms_raw: [^]f32,
+	tex_raw: [^]f32,
+	cols_raw: [^]u8,
 	nverts: int,
 	pitch: f32,
 ) {
@@ -249,22 +260,32 @@ voxel_commit :: proc(
 		rl.UnloadModel(app.pv_model)
 		app.pv_has_model = false
 	}
+	if app.pv_has_raw {
+		rl.UnloadModel(app.pv_model_raw)
+		app.pv_has_raw = false
+	}
 	if nverts <= 0 {
 		return
 	}
-	mesh := rl.Mesh{
-		vertexCount   = c.int(nverts),
-		triangleCount = c.int(nverts / 3),
-		vertices      = verts,
-		texcoords     = tex,
-		normals       = norms,
-		colors        = cols,
+	upload_one :: proc(verts, norms, tex: [^]f32, cols: [^]u8, nverts: int) -> (rl.Model, bool) {
+		if verts == nil || cols == nil {
+			return {}, false
+		}
+		mesh := rl.Mesh{
+			vertexCount   = c.int(nverts),
+			triangleCount = c.int(nverts / 3),
+			vertices      = verts,
+			texcoords     = tex,
+			normals       = norms,
+			colors        = cols,
+		}
+		// Hand-filled meshes are NOT auto-uploaded (unlike GenMesh*
+		// results): upload explicitly so DrawModel has a VAO to bind.
+		rl.UploadMesh(&mesh, false)
+		return rl.LoadModelFromMesh(mesh), true
 	}
-	// Hand-filled meshes are NOT auto-uploaded (unlike GenMesh* results):
-	// upload explicitly so DrawModel has a VAO to bind.
-	rl.UploadMesh(&mesh, false)
-	app.pv_model = rl.LoadModelFromMesh(mesh)
-	app.pv_has_model = true
+	app.pv_model, app.pv_has_model = upload_one(verts, norms, tex, cols, nverts)
+	app.pv_model_raw, app.pv_has_raw = upload_one(verts_raw, norms_raw, tex_raw, cols_raw, nverts)
 	app.pv_span = max(f32(app.pv.w), f32(app.pv.h)) * pitch
 	// Frame the map on first upload.
 	if !app.pv_cam_set {
@@ -320,13 +341,20 @@ voxel_worker :: proc(data: rawptr) {
 	job.pv = pv
 	job.ok = ok
 	if ok {
-		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade)
+		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade, job.pv.colors)
 		job.verts = verts
 		job.norms = norms
 		job.tex = tex
 		job.cols = cols
 		job.nverts = nverts
 		job.pitch = pitch
+		// Raw-colour twin of the mesh (own buffers: models free their CPU
+		// arrays on unload, so the twins never share) for a no-relaunch
+		// Raw toggle.
+		if job.pv.raw != nil {
+			job.verts_raw, job.norms_raw, job.tex_raw, job.cols_raw, _, _ =
+				voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade, job.pv.raw)
+		}
 	}
 }
 
@@ -395,7 +423,11 @@ voxel_finish :: proc(app: ^App) {
 	if job.ok {
 		hm.preview_free(&app.pv)
 		app.pv = job.pv
-		voxel_commit(app, job.verts, job.norms, job.tex, job.cols, job.nverts, job.pitch)
+		voxel_commit(app, job.verts, job.norms, job.tex, job.cols,
+			job.verts_raw, job.norms_raw, job.tex_raw, job.cols_raw,
+			job.nverts, job.pitch)
+		app.pal_used = job.pv.used_slots
+		app.pal_dom = job.pv.dom
 		est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
 		delete(app.est_text)
 		app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
@@ -421,6 +453,72 @@ voxel_finish :: proc(app: ^App) {
 		delete(job.cm_rgba)
 	}
 	free(job)
+}
+
+// pal_draw renders the colorset palette overlay: one column per DIV
+// group (file order, left to right), title with used/total slots, white
+// borders on the top-3 mapped slots (dominant colours). Skipped when the
+// pane is too small to hold it.
+pal_draw :: proc(app: ^App, inner: Rect) {
+	g := &app.cs_pal
+	if len(g.colors) == 0 || len(g.names) == 0 {
+		return
+	}
+	cell := 14
+	gap := 4
+	rows := 0
+	ncols := 0
+	for c in g.counts {
+		rows = max(rows, c)
+		if c > 0 {
+			ncols += 1
+		}
+	}
+	if rows <= 0 || ncols <= 0 {
+		return
+	}
+	title := fmt.tprintf("Palette %d/%d", app.pal_used, len(g.colors))
+	c_title := strings.clone_to_cstring(title, context.temp_allocator)
+	tw := int(rl.MeasureText(c_title, 16)) + 16
+	w := max(8 + ncols * (cell + gap) - gap + 8, tw)
+	h := 8 + 18 + rows * (cell + gap) - gap + 8
+	if w > inner.w - 16 || h > inner.h - 16 {
+		return
+	}
+	x0 := inner.x + 8
+	y0 := inner.y + inner.h - 8 - h
+	draw_rect(Rect{x = x0, y = y0, w = w, h = h}, rl.Color{20, 21, 25, 230})
+	draw_rect_outline(Rect{x = x0, y = y0, w = w, h = h}, col_border)
+	draw_label(title, x0 + 8, y0 + 6, col_text_dim)
+	cy := y0 + 8 + 18
+	col := 0
+	for gi in 0 ..< len(g.names) {
+		if g.counts[gi] <= 0 {
+			continue
+		}
+		cx := x0 + 8 + col * (cell + gap)
+		col += 1
+		for i in 0 ..< g.counts[gi] {
+			slot := g.starts[gi] + i
+			if slot < 0 || slot >= len(g.colors) {
+				continue
+			}
+			col := g.colors[slot]
+			cc := rl.Color{
+				u8(math.clamp(col.r, 0, 1) * 255),
+				u8(math.clamp(col.g, 0, 1) * 255),
+				u8(math.clamp(col.b, 0, 1) * 255),
+				u8(math.clamp(col.a, 0, 1) * 255),
+			}
+			yy := cy + i * (cell + gap)
+			rl.DrawRectangle(c.int(cx), c.int(yy), c.int(cell), c.int(cell), cc)
+			for d in app.pal_dom {
+				if d == slot {
+					rl.DrawRectangleLines(c.int(cx), c.int(yy), c.int(cell), c.int(cell), col_white)
+				}
+			}
+		}
+	}
 }
 
 // Brick-count thresholds for the live estimate (never block generation;
@@ -482,6 +580,8 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	draw_label("3D voxel preview (steps, not slopes)", r.x + 8, r.y + 4, col_text_dim)
 	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade)
+	checkbox(ui, Rect{x = r.x + r.w - 92 - 70, y = r.y + 2, w = 70, h = 16}, "Raw", &app.pv_show_raw)
+	checkbox(ui, Rect{x = r.x + r.w - 92 - 140, y = r.y + 2, w = 70, h = 16}, "Pal", &app.pv_show_pal)
 	// Estimate reads orange past 350k, red past 1M (+ warning suffix);
 	// the exact save size beside it always stays normal text.
 	est := app.est_text if app.est_text != "" else "Est: --"
@@ -574,12 +674,19 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	far := app.pv_dist * 4 + app.pv_span * 2 + 100
 	near := max(app.pv_dist / 1000, 0.1)
 	rlgl.SetMatrixProjection(rl.MatrixPerspective(45 * math.RAD_PER_DEG, aspect, near, far))
-	if app.pv_has_model {
+	if app.pv_show_raw && app.pv_has_raw {
+		rl.DrawModel(app.pv_model_raw, rl.Vector3{0, 0, 0}, 1, col_white)
+	} else if app.pv_has_model {
 		rl.DrawModel(app.pv_model, rl.Vector3{0, 0, 0}, 1, col_white)
 	}
 	rl.EndMode3D()
 	rlgl.SetMatrixProjection(old_proj)
 	rlgl.Viewport(0, 0, c.int(sw), c.int(sh))
+	// Palette overlay inside the viewport scissor (bottom-left): DIV
+	// groups as columns, file order left to right.
+	if app.pv_show_pal {
+		pal_draw(app, inner)
+	}
 	rl.EndScissorMode()
 	if !app.pv_has_model {
 		hint := app.pv_hint if app.pv_hint != "" else "loading preview…"

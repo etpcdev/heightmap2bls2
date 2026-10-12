@@ -21,6 +21,9 @@ Preview :: struct {
 	est_top:      int, // ...of which surface bricks (one per cell)
 	est_fill:     int, // ...of which gapfill filler below the surface
 	est_back:     int, // ...of which wedge/corner backing cubes (0 or Layered)
+	raw:          []ColorF, // raw colormap colours per cell (pre-mapping)
+	used_slots:   int, // distinct colorset slots hit by the mapping
+	dom:          [3]int, // top-3 slot indices by cell count (-1 when empty)
 	hist:         [16]int, // height histogram bins over [hmin, hmax]
 	hmin:         int, // min preview-grid height (plates)
 	hmax:         int, // max preview-grid height (plates)
@@ -39,6 +42,9 @@ preview_free :: proc(p: ^Preview) {
 	}
 	if p.colors != nil {
 		delete(p.colors)
+	}
+	if p.raw != nil {
+		delete(p.raw)
 	}
 	p^ = {}
 }
@@ -319,12 +325,53 @@ preview_compute :: proc(
 	out_h := make([]int, pw*ph, allocator)
 	copy(out_h, heights)
 	out_c := make([]ColorF, pw*ph, allocator)
+	out_raw := make([]ColorF, pw*ph, allocator)
 	for i in 0 ..< pw*ph {
 		ci := int(indices[i])
 		if ci < cs.count {
 			out_c[i] = cs.colors[ci]
 		} else {
 			out_c[i] = ColorF{r = 1, g = 0, b = 1, a = 0}
+		}
+		o := i * 4
+		out_raw[i] = ColorF{
+			r = f32(cm_img.rgba[o]) / 255,
+			g = f32(cm_img.rgba[o+1]) / 255,
+			b = f32(cm_img.rgba[o+2]) / 255,
+			a = f32(cm_img.rgba[o+3]) / 255,
+		}
+	}
+	// Slot coverage: distinct mapped indices + top-3 by cell count.
+	// (Dominant borders in the palette overlay read from these.)
+	slot_n := [64]int{}
+	for i in 0 ..< len(indices) {
+		ci := int(indices[i])
+		if ci >= 0 && ci < 64 {
+			slot_n[ci] += 1
+		}
+	}
+	used := 0
+	dom := [3]int{-1, -1, -1}
+	for s in 0 ..< 64 {
+		if slot_n[s] == 0 {
+			continue
+		}
+		used += 1
+		for k in 0 ..< 3 {
+			if dom[k] < 0 || slot_n[s] > slot_n[dom[k]] {
+				if k <= 1 {
+					dom[2] = dom[1]
+				}
+				if k == 0 {
+					dom[1] = dom[0]
+					dom[0] = s
+				} else if k == 1 {
+					dom[1] = s
+				} else {
+					dom[2] = s
+				}
+				break
+			}
 		}
 	}
 
@@ -359,8 +406,9 @@ preview_compute :: proc(
 	hb := header_bytes_for(est)
 	return Preview{
 		w = pw, h = ph,
-		heights = out_h, colors = out_c,
+		heights = out_h, colors = out_c, raw = out_raw,
 		est_bricks = est, est_top = top, est_fill = fill, est_back = back,
+		used_slots = used, dom = dom,
 		hist = hist, hmin = hmin, hmax = hmax,
 		hmean = f32(hsum) / f32(len(heights)),
 		steep_pct = 100 * f32(steep) / f32(pw * ph),
