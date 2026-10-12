@@ -21,6 +21,14 @@ PAINT_STR_MAX    :: 100
 ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
 
+// Paint_Mode selects the brush behaviour: Raise/Lower sculpt, Smudge
+// smooths the terrain toward local averages.
+Paint_Mode :: enum {
+	Raise,
+	Lower,
+	Smudge,
+}
+
 // paint_clear drops all edit state. Called when a new heightmap loads and
 // from app_free (stacks only; hm_img belongs to the texture path).
 paint_clear :: proc(app: ^App) {
@@ -142,7 +150,7 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 	if d < PAINT_STR_MIN || d > PAINT_STR_MAX {
 		return
 	}
-	if !app.paint_raise {
+	if app.paint_mode == .Lower {
 		d = -d
 	}
 	r2 := r * r
@@ -167,9 +175,76 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 	}
 }
 
-// paint_segment stamps along the drag vector so fast moves draw solid
-// lines instead of dotted dabs.
-paint_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
+// smudge_dab smooths the terrain: every pixel in the brush disc moves
+// toward its neighbourhood average, mixed by strength (1..100) and the
+// cosine falloff. Reads come from a snapshot of the region so the pass is
+// order-independent (no directional streaking). The kernel radius scales
+// with the brush, capped to keep huge brushes interactive.
+smudge_dab :: proc(app: ^App, cx, cy: int) {
+	img := &app.hm_img
+	if img.rgba == nil {
+		return
+	}
+	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	t := f32(clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)) / 100.0
+	k := clamp(r / 6, 1, 5)
+	slo_x := max(0, cx - r - k)
+	shi_x := min(img.width - 1, cx + r + k)
+	slo_y := max(0, cy - r - k)
+	shi_y := min(img.height - 1, cy + r + k)
+	sw := shi_x - slo_x + 1
+	snap := make([]u8, (shi_y - slo_y + 1) * sw, context.temp_allocator)
+	for y in slo_y ..= shi_y {
+		for x in slo_x ..= shi_x {
+			snap[(y - slo_y) * sw + (x - slo_x)] = img.rgba[(y * img.width + x) * 4]
+		}
+	}
+	val := proc(snap: []u8, sw, slo_x, slo_y, x, y: int) -> int {
+		return int(snap[(y - slo_y) * sw + (x - slo_x)])
+	}
+	r2 := r * r
+	den := f32(r + 1)
+	lo_x := max(0, cx - r)
+	hi_x := min(img.width - 1, cx + r)
+	lo_y := max(0, cy - r)
+	hi_y := min(img.height - 1, cy + r)
+	for y in lo_y ..= hi_y {
+		for x in lo_x ..= hi_x {
+			dx := x - cx
+			dy := y - cy
+			if dx * dx + dy * dy > r2 {
+				continue
+			}
+			sum, n := 0, 0
+			for ky in max(slo_y, y - k) ..= min(shi_y, y + k) {
+				for kx in max(slo_x, x - k) ..= min(shi_x, x + k) {
+					sum += val(snap, sw, slo_x, slo_y, kx, ky)
+					n += 1
+				}
+			}
+			old := val(snap, sw, slo_x, slo_y, x, y)
+			avg := sum / n
+			w := 0.5 + 0.5 * math.cos(math.PI*f32(math.sqrt(f64(dx*dx+dy*dy))) / den)
+			v := old + int(math.round(f32(avg - old) * t * w))
+			o := (y * img.width + x) * 4
+			img.rgba[o] = u8(v)
+			img.rgba[o + 1] = u8(v)
+			img.rgba[o + 2] = u8(v)
+		}
+	}
+}
+
+// paint_stamp applies one dab of the active tool; paint_stamp_segment
+// interpolates along a drag vector for solid lines at speed.
+paint_stamp :: proc(app: ^App, px, py: int) {
+	if app.paint_mode == .Smudge {
+		smudge_dab(app, px, py)
+	} else {
+		paint_dab(app, px, py)
+	}
+}
+
+paint_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dx := x1 - x0
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
@@ -177,7 +252,7 @@ paint_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	n := max(1, int(dist / f64(step)))
 	for i in 0 ..= n {
 		t := f64(i) / f64(n)
-		paint_dab(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
+		paint_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
 }
 
@@ -276,15 +351,15 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.paint_last_x = px
 		app.paint_last_y = py
 		app.paint_last_ok = true
-		paint_dab(app, px, py)
+		paint_stamp(app, px, py)
 		sp := paint_brush_span(app)
 		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
 	} else if ui.mouse_down && app.painting && valid {
 		lx, ly := app.paint_last_x, app.paint_last_y
 		if app.paint_last_ok {
-			paint_segment(app, lx, ly, px, py)
+			paint_stamp_segment(app, lx, ly, px, py)
 		} else {
-			paint_dab(app, px, py)
+			paint_stamp(app, px, py)
 		}
 		app.paint_last_x = px
 		app.paint_last_y = py
@@ -402,17 +477,29 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX)
 	y += 30
 
-	mode_label := "Lower" if !app.paint_raise else "Raise"
-	if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, mode_label, col_field_bg, col_text) {
-		app.paint_raise = !app.paint_raise
+	mode_names := [3]string{"Raise", "Lower", "Smudge"}
+	mode_w := (r.w - 16 - 8) / 3
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 8 + i * (mode_w + 4), y = y, w = mode_w, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.paint_mode == Paint_Mode(i) {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, mode_names[i], bg, fg) {
+			app.paint_mode = Paint_Mode(i)
+		}
 	}
-	if button(ui, Rect{x = r.x + 122, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+	y += 30
+
+	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !paint_undo_op(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 206, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
 		if !paint_redo_op(app) {
 			app.status = "nothing to redo"
 			app.status_ok = false
@@ -427,7 +514,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		draw_label("*edited", r.x + 126, y + 4, col_warn)
 	}
 	y += 30
-	draw_label("drag to paint - one touch per stroke", r.x + 8, y, col_text_dim)
+	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
 	y += 20
 
 	canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}

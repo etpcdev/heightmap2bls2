@@ -129,7 +129,7 @@ App :: struct {
 
 	// paint editor (heightmap strokes; see paint.odin)
 	paint_open:     bool, // editor column docked (window widened to fit it)
-	paint_raise:    bool, // brush direction (false = lower)
+	paint_mode:     Paint_Mode, // Raise / Lower / Smudge
 	paint_size:     int, // brush radius in px
 	paint_strength: int, // plates per dab at the centre
 	painting:       bool, // stroke in progress
@@ -196,7 +196,7 @@ new_app :: proc() -> App {
 		modter_wedges = true,
 		modter_size = 8,
 		gen_secs = -1,
-		paint_raise = true,
+		paint_mode = .Raise,
 		paint_size = 12,
 		paint_strength = 10,
 		pv_yaw = -0.8,
@@ -208,7 +208,7 @@ new_app :: proc() -> App {
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
 	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
-	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1x1.png")
+	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "splat_1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
 	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")
 	return app
