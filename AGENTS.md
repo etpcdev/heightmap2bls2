@@ -790,6 +790,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   check clean, build ok, headless edge/overlap/clamp/undo proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
 
+- 2026-10-12 (46): nature brushes (branch feat/nature-brushes,
+  merged to main, NATUREMERGE): Disc/Blob/Ridge/Clust footprints for
+  Raise/Lower/Noise (Smudge/Flat stay round), per-stroke dice in
+  paint_begin_stroke, shared brush_weight helper. Validated: check
+  clean, build ok, headless bounded/distinct/deterministic proofs, GUI
+  smoke clean, user approved in-app. Branch deleted; main clean.
+
 - 2026-10-12 (44): preset images + UI font (branch feat/preset-images,
   merged to main, 862363f): presets/Reset preserve hm/cm paths,
   grids and edits (proven headlessly); per-slot Reset buttons
