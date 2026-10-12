@@ -625,6 +625,10 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 - `main` must always build (`odin check hm2bls` clean) and generate valid saves.
 - New features and fixes are developed on short-lived branches
   (`feat/<name>`, `fix/<name>`) cut from `main`.
+- Dev binaries are untracked build artifacts: build with
+  `odin build hm2bls -out:<name>` beside AGENTS.md or into `hm2bls/`
+  (both ignored); the app locates `hm2bls/resources/` from its own path,
+  never from the working directory. Never commit a binary.
 - A branch merges to `main` only after it is tested and working:
   1. `odin check hm2bls` clean + full `odin build hm2bls` succeeds;
   2. headless generation succeeds for every affected preset and the output
