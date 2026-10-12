@@ -63,34 +63,18 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   deterministic scatter, one-Ctrl+Z revert, creates the colour grid
   when none exists, status echoes the theme. User approved in-app.
 
-## P2 — later
+## P2 — later (batched: one branch per group, in order)
 
-- [ ] **Batch export profiles** (M): named setting profiles to flip
-  between and queue ("64x Full island", "8x test"). Acceptance: two
-  profiles generate correct distinct saves in one session.
+### Batch 1 — terrain stats (one grid pass, one panel block)
 - [ ] **Height histogram + min/max/mean** (S): tiny sparkline in the
   panel. Acceptance: flat-pancake and spike maps are obvious pre-generate.
 - [ ] **Slope/grade map** (M): % of cells over steepness threshold,
   predicts ramps vs. cliffs + filler volume. Acceptance: numbers track
   actual gapfill bricks within ~10%.
+
+### Batch 2 — colour insight (one colorset load, shared palette thinking)
 - [ ] **Colour coverage** (S): used/total colorset slots + dominant
   colours. Acceptance: "everything mapped to 3 greys" is visible early.
-- [ ] **Generation time breakdown** (S): load/map/emit/write timings in
-  the status area. Acceptance: stages timed on every Generate.
-- [ ] **Keyboard shortcuts** (S): Ctrl+G generate, Ctrl+O heightmap
-  picker at minimum. Acceptance: both work, listed in-app.
-- [ ] **Preflight validate-then-generate** (S): one status line (missing
-  files, 0-size, >1M bricks) before the expensive run. Acceptance: bad
-  setups fail fast with a reason, not mid-pipeline.
-- [ ] **Cancel preview rebuild** (S): generation counter lets stale
-  worker jobs abort early during slider flurries. Acceptance: rapid
-  drags never stack more than one live worker.
-- [ ] **Recent files / last dirs** (S): per-row dialog start dirs
-  remembered (and/or a small recents list). Acceptance: second pick
-  starts where the last one ended.
-- [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
-  up); shrink the kernel/separable pass or dirty-region budget.
-  Acceptance: large-brush smudge stays interactive on a 1024 canvas.
 - [ ] **Colorset preview** (S): render the colorset palette on screen
   (swatch strip), so exotic biome paints can be judged against what the
   save will actually map to. Acceptance: all loaded colorset slots
@@ -100,8 +84,33 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   colours (what it will look like in-game). Acceptance: one toggle
   flips the preview between both colourings without a rebuild.
 
+### Batch 3 — generate UX (all small, all around Generate/status)
+- [ ] **Generation time breakdown** (S): load/map/emit/write timings in
+  the status area. Acceptance: stages timed on every Generate.
+- [ ] **Keyboard shortcuts** (S): Ctrl+G generate, Ctrl+O heightmap
+  picker at minimum. Acceptance: both work, listed in-app.
+- [ ] **Preflight validate-then-generate** (S): one status line (missing
+  files, 0-size, >1M bricks) before the expensive run. Acceptance: bad
+  setups fail fast with a reason, not mid-pipeline.
+
+### Solo items (own branches: worker surgery / perf)
+- [ ] **Cancel preview rebuild** (S): generation counter lets stale
+  worker jobs abort early during slider flurries. Acceptance: rapid
+  drags never stack more than one live worker.
+- [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
+  up); shrink the kernel/separable pass or dirty-region budget.
+  Acceptance: large-brush smudge stays interactive on a 1024 canvas.
+- [x] **Recent files / last dirs** (S): per-row dialog start dirs
+  remembered (and/or a small recents list). Acceptance: second pick
+  starts where the last one ended. Closed 2026-10-12 without code:
+  browse_file already seeds every dialog from the row's current path,
+  so start-dirs hold by construction; the optional recents list was
+  never missed — re-propose only if it is.
+
 ## Explicitly dropped (do not re-propose)
 
+- **Batch export profiles**: superseded by JSON presets (named,
+  dropdown, session restore) — a queue runner would duplicate them.
 - **Autosuggest/increment map names**: hotloading in-game requires
   overwriting an existing save — game limitation, user's call.
 - **Roads mode**: parked, separate system.
