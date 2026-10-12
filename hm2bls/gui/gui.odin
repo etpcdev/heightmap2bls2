@@ -118,6 +118,14 @@ App :: struct {
 	pv_busy:      bool, // worker running; GUI stays interactive
 	pv_model:     rl.Model,
 	pv_has_model: bool,
+	pv_model_raw: rl.Model, // raw-colour twin (no worker relaunch on toggle)
+	pv_has_raw:   bool,
+	pv_show_raw:  bool, // Raw toggle: pre-mapping colours in the 3D view
+	pv_show_pal:  bool, // palette overlay in the 3D viewport corner
+	cs_pal:       hm.Colorset_Grouped, // DIV columns for the overlay
+	cs_pal_key:   string, // cs_path the overlay was built from
+	pal_used:     int, // distinct slots hit by the live mapping
+	pal_dom:      [3]int, // top-3 slot indices (-1 empty)
 	pv_target:    rl.Vector3,
 	pv_yaw:       f32,
 	pv_pitch:     f32,
@@ -218,6 +226,8 @@ new_app :: proc() -> App {
 		paint_size = 12,
 		paint_strength = 10,
 		pv_shade = true,
+		pv_show_pal = true,
+		pal_dom = {-1, -1, -1},
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
 		pv_dist = 200,
@@ -485,6 +495,12 @@ app_free :: proc(app: ^App) {
 		rl.UnloadModel(app.pv_model)
 		app.pv_has_model = false
 	}
+	if app.pv_has_raw {
+		rl.UnloadModel(app.pv_model_raw)
+		app.pv_has_raw = false
+	}
+	hm.colorset_grouped_destroy(&app.cs_pal)
+	delete(app.cs_pal_key)
 	hm.preview_free(&app.pv)
 	paint_clear(app)
 	delete(app.paint_undo)
@@ -602,6 +618,18 @@ refresh_previews :: proc(app: ^App) {
 			load_texture(app, 1, app.cm_path)
 			app.cm_loaded = app.cm_path
 		}
+	}
+	// Palette overlay follows the colorset (stamped even on failure so a
+	// bad path doesn't re-parse + spam every frame; a new path retries).
+	if app.cs_path != app.cs_pal_key {
+		hm.colorset_grouped_destroy(&app.cs_pal)
+		delete(app.cs_pal_key)
+		if g, ok := hm.load_colorset_groups(app.cs_path); ok {
+			app.cs_pal = g
+		}
+		app.cs_pal_key = strings.clone(app.cs_path)
+		app.pal_used = 0
+		app.pal_dom = {-1, -1, -1}
 	}
 }
 
