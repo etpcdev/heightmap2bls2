@@ -3,6 +3,8 @@ package gui
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:strings"
+import "core:thread"
 import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
 import hm "../utils"
@@ -66,20 +68,61 @@ voxel_push_quad :: proc(
 	}
 }
 
-// voxel_upload rebuilds app.pv_model from the current preview grid. The old
-// model (if any) is unloaded first. Vertex arrays use rl.MemAlloc so
-// UnloadModel frees them correctly (Odin-allocated memory must never be
-// handed to raylib free).
-voxel_upload :: proc(app: ^App) {
-	if app.pv_has_model {
-		rl.UnloadModel(app.pv_model)
-		app.pv_has_model = false
+// Voxel_Job carries one preview rebuild across the worker thread boundary.
+// The worker (voxel_worker) fills pv + the raw mesh buffers; the main thread
+// (voxel_finish) does the GPU upload + state swap. Only plain data crosses:
+// no model handles, no App pointer -- so the GUI never blocks and the GL
+// context is only touched on the main thread.
+Voxel_Job :: struct {
+	key:         string, // params key this job was built from
+	hm_path:     string, // heap-cloned snapshots below; worker only reads
+	cm_path:     string,
+	cs_path:     string,
+	print_name:  string,
+	target_w:    int,
+	target_l:    int,
+	max_z:       int,
+	step:        int,
+	bl_id:       int,
+	preset:      hm.Brick_Preset,
+	modter_size: int,
+	ground:      bool,
+	gapfill:     bool,
+	optimize:    bool,
+	write_owner: bool,
+	full_w:      int,
+	full_h:      int,
+	pv:          hm.Preview, // outputs (worker writes, main collects after join)
+	ok:          bool,
+	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
+	norms:       [^]f32,
+	tex:         [^]f32,
+	cols:        [^]u8,
+	nverts:      int,
+	pitch:       f32,
+}
+
+// voxel_build_buffers counts quads and fills MemAlloc'd vertex arrays from a
+// preview grid. Pure CPU work (MemAlloc is malloc-based, no GL calls), so the
+// worker thread runs it and the main thread uploads the result.
+voxel_build_buffers :: proc(
+	pv: ^hm.Preview,
+	preset: hm.Brick_Preset,
+	step: int,
+	modter_size: int,
+) -> (
+	verts: [^]f32,
+	norms: [^]f32,
+	tex: [^]f32,
+	cols: [^]u8,
+	nverts: int,
+	pitch: f32,
+) {
+	if pv.heights == nil || pv.w <= 0 || pv.h <= 0 {
+		return nil, nil, nil, nil, 0, 0
 	}
-	if app.pv.heights == nil || app.pv.w <= 0 || app.pv.h <= 0 {
-		return
-	}
-	pitch := voxel_pitch(app.preset, app.modter_size)
-	w, h := app.pv.w, app.pv.h
+	pitch = voxel_pitch(preset, modter_size)
+	w, h := pv.w, pv.h
 	at := proc(hs: []int, w, h, col, row: int) -> int {
 		if col < 0 || col >= w || row < 0 || row >= h {
 			return 0
@@ -87,30 +130,30 @@ voxel_upload :: proc(app: ^App) {
 		return hs[row*w+col]
 	}
 	// Count quads first so the allocation is exact.
-	is_mod := hm.preset_is_modter(app.preset)
+	is_mod := hm.preset_is_modter(preset)
 	quads := w * h // tops
 	for row in 0 ..< h {
 		for col in 0 ..< w {
-			hv := at(app.pv.heights, w, h, col, row)
-			if hv > at(app.pv.heights, w, h, col+1, row) {
+			hv := at(pv.heights, w, h, col, row)
+			if hv > at(pv.heights, w, h, col+1, row) {
 				quads += 1
 			}
-			if hv > at(app.pv.heights, w, h, col-1, row) {
+			if hv > at(pv.heights, w, h, col-1, row) {
 				quads += 1
 			}
-			if hv > at(app.pv.heights, w, h, col, row+1) {
+			if hv > at(pv.heights, w, h, col, row+1) {
 				quads += 1
 			}
-			if hv > at(app.pv.heights, w, h, col, row-1) {
+			if hv > at(pv.heights, w, h, col, row-1) {
 				quads += 1
 			}
 		}
 	}
-	nverts := quads * 6
-	verts := ([^]f32)(rl.MemAlloc(c.uint(nverts * 3 * size_of(f32))))
-	norms := ([^]f32)(rl.MemAlloc(c.uint(nverts * 3 * size_of(f32))))
-	tex := ([^]f32)(rl.MemAlloc(c.uint(nverts * 2 * size_of(f32))))
-	cols := ([^]u8)(rl.MemAlloc(c.uint(nverts * 4 * size_of(u8))))
+	nverts = quads * 6
+	verts = ([^]f32)(rl.MemAlloc(c.uint(nverts * 3 * size_of(f32))))
+	norms = ([^]f32)(rl.MemAlloc(c.uint(nverts * 3 * size_of(f32))))
+	tex = ([^]f32)(rl.MemAlloc(c.uint(nverts * 2 * size_of(f32))))
+	cols = ([^]u8)(rl.MemAlloc(c.uint(nverts * 4 * size_of(u8))))
 	vi := 0
 	ox := -f32(w) * 0.5 * pitch
 	oz := -f32(h) * 0.5 * pitch
@@ -122,43 +165,64 @@ voxel_upload :: proc(app: ^App) {
 	}
 	for row in 0 ..< h {
 		for col in 0 ..< w {
-			hv := app.pv.heights[row*w+col]
-			y := voxel_y(hv, app.step, is_mod)
+			hv := pv.heights[row*w+col]
+			y := voxel_y(hv, step, is_mod)
 			x0 := ox + f32(col) * pitch
 			x1 := x0 + pitch
 			z0 := oz + f32(row) * pitch
 			z1 := z0 + pitch
-			r, g, b := col_of(app.pv.colors[row*w+col])
+			r, g, b := col_of(pv.colors[row*w+col])
 			// top (note: y-up, counter-clockwise seen from above)
 			voxel_push_quad(verts, norms, tex, cols, &vi,
 				x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0,
 				0, 1, 0, r, g, b)
 			// sides where a neighbour is lower (OOB counts as 0: skirt)
-			if nh := at(app.pv.heights, w, h, col+1, row); hv > nh {
-				ny := voxel_y(nh, app.step, is_mod)
+			if nh := at(pv.heights, w, h, col+1, row); hv > nh {
+				ny := voxel_y(nh, step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z1, x1, ny, z0, x1, y, z0, x1, y, z1,
 					1, 0, 0, r, g, b)
 			}
-			if nh := at(app.pv.heights, w, h, col-1, row); hv > nh {
-				ny := voxel_y(nh, app.step, is_mod)
+			if nh := at(pv.heights, w, h, col-1, row); hv > nh {
+				ny := voxel_y(nh, step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z0, x0, ny, z1, x0, y, z1, x0, y, z0,
 					-1, 0, 0, r, g, b)
 			}
-			if nh := at(app.pv.heights, w, h, col, row+1); hv > nh {
-				ny := voxel_y(nh, app.step, is_mod)
+			if nh := at(pv.heights, w, h, col, row+1); hv > nh {
+				ny := voxel_y(nh, step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z1, x1, ny, z1, x1, y, z1, x0, y, z1,
 					0, 0, 1, r, g, b)
 			}
-			if nh := at(app.pv.heights, w, h, col, row-1); hv > nh {
-				ny := voxel_y(nh, app.step, is_mod)
+			if nh := at(pv.heights, w, h, col, row-1); hv > nh {
+				ny := voxel_y(nh, step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z0, x0, ny, z0, x0, y, z0, x1, y, z0,
 					0, 0, -1, r, g, b)
 			}
 		}
+	}
+	return verts, norms, tex, cols, nverts, pitch
+}
+
+// voxel_commit uploads worker-built buffers to the GPU and swaps the live
+// model. Main thread only: UploadMesh/LoadModelFromMesh need the GL context.
+voxel_commit :: proc(
+	app: ^App,
+	verts: [^]f32,
+	norms: [^]f32,
+	tex: [^]f32,
+	cols: [^]u8,
+	nverts: int,
+	pitch: f32,
+) {
+	if app.pv_has_model {
+		rl.UnloadModel(app.pv_model)
+		app.pv_has_model = false
+	}
+	if nverts <= 0 {
+		return
 	}
 	mesh := rl.Mesh{
 		vertexCount   = c.int(nverts),
@@ -173,15 +237,16 @@ voxel_upload :: proc(app: ^App) {
 	rl.UploadMesh(&mesh, false)
 	app.pv_model = rl.LoadModelFromMesh(mesh)
 	app.pv_has_model = true
-	app.pv_span = max(f32(w), f32(h)) * pitch
+	app.pv_span = max(f32(app.pv.w), f32(app.pv.h)) * pitch
 	// Frame the map on first upload.
 	if !app.pv_cam_set {
 		maxh := f32(0)
+		is_mod := hm.preset_is_modter(app.preset)
 		for v in app.pv.heights {
 			maxh = max(maxh, voxel_y(v, app.step, is_mod))
 		}
 		app.pv_target = rl.Vector3{0, maxh * 0.5, 0}
-		span := max(f32(w), f32(h)) * pitch
+		span := max(f32(app.pv.w), f32(app.pv.h)) * pitch
 		// Fit with breathing room: the map should sit inside the pane,
 		// not bleed edge to edge (span*1.1 filled the frame exactly).
 		app.pv_dist = max(span * 1.6, maxh * 2 + span * 0.6)
@@ -189,6 +254,94 @@ voxel_upload :: proc(app: ^App) {
 		app.pv_pitch = 0.65
 		app.pv_cam_set = true
 	}
+}
+
+// voxel_worker runs preview_compute + mesh building off the GUI thread. It
+// touches no App state and makes no raylib/GL calls: with the default
+// init_context it inherits the heap allocator plus a fresh per-thread temp
+// allocator (auto-cleaned on thread death), so all utils procs are safe.
+voxel_worker :: proc(data: rawptr) {
+	job := (^Voxel_Job)(data)
+	pv, ok := hm.preview_compute(
+		job.hm_path, job.cm_path, job.cs_path,
+		job.target_w, job.target_l, job.max_z, job.step,
+		job.preset, job.modter_size, job.bl_id,
+		job.ground, job.gapfill, job.optimize, job.write_owner,
+		job.print_name,
+		job.full_w, job.full_h,
+	)
+	job.pv = pv
+	job.ok = ok
+	if ok {
+		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size)
+		job.verts = verts
+		job.norms = norms
+		job.tex = tex
+		job.cols = cols
+		job.nverts = nverts
+		job.pitch = pitch
+	}
+}
+
+// voxel_launch snapshots the current settings and starts a worker. The
+// caller must have checked !app.pv_busy.
+voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
+	job := new(Voxel_Job)
+	job.key = strings.clone(key)
+	job.hm_path = strings.clone(app.hm_path)
+	job.cm_path = strings.clone(app.cm_path)
+	job.cs_path = strings.clone(app.cs_path)
+	job.print_name = strings.clone(app.print_name)
+	job.target_w = app.target_w
+	job.target_l = app.target_l
+	job.max_z = app.max_z
+	job.step = app.step
+	job.bl_id = app.bl_id
+	job.preset = app.preset
+	job.modter_size = app.modter_size
+	job.ground = app.ground
+	job.gapfill = app.gapfill
+	job.optimize = app.optimize
+	job.write_owner = app.write_owner
+	job.full_w = full_w
+	job.full_h = full_h
+	app.pv_job = job
+	app.pv_thread = thread.create_and_start_with_data(job, voxel_worker)
+	app.pv_busy = true
+}
+
+// voxel_finish joins a completed worker and commits its result (GPU upload
+// + state swap + estimate text). Main thread only; call after is_done.
+// Whatever finished gets committed -- even a stale job -- so MemAlloc'd
+// buffers always reach UploadMesh/UnloadModel and never leak; the caller
+// relaunches when the key has moved on.
+voxel_finish :: proc(app: ^App) {
+	thread.join(app.pv_thread)
+	thread.destroy(app.pv_thread)
+	app.pv_thread = nil
+	app.pv_busy = false
+	job := app.pv_job
+	app.pv_job = nil
+	delete(app.pv_built_key)
+	app.pv_built_key = job.key
+	job.key = "" // ownership moved to pv_built_key
+	if job.ok {
+		hm.preview_free(&app.pv)
+		app.pv = job.pv
+		voxel_commit(app, job.verts, job.norms, job.tex, job.cols, job.nverts, job.pitch)
+		est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
+		delete(app.est_text)
+		app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
+			app.pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
+	} else {
+		hm.preview_free(&job.pv)
+		app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
+	}
+	delete(job.hm_path)
+	delete(job.cm_path)
+	delete(job.cs_path)
+	delete(job.print_name)
+	free(job)
 }
 
 // size_line joins the live estimate and the last actual save size for the
@@ -280,5 +433,8 @@ voxel_draw :: proc(app: ^App, r: Rect) {
 	if !app.pv_has_model {
 		hint := app.pv_hint if app.pv_hint != "" else "loading preview…"
 		draw_label(hint, inner.x + 8, inner.y + 8, col_text_dim)
+	}
+	if app.pv_busy {
+		draw_label("rebuilding preview…", inner.x + 8, inner.y + 8, col_text_dim)
 	}
 }
