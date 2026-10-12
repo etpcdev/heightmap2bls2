@@ -173,9 +173,10 @@ preview_compute :: proc(
 	}
 
 	// Terrain stats on the final preview-grid heights (single pass +
-	// histogram). Steep = any neighbour drop over one small-brick height:
-	// the same condition that triggers gapfill filler below the column,
-	// so steep% tracks filler volume by construction.
+	// histogram). Steep = any neighbour drop over one small-brick height
+	// (diagonals included for modTer, exactly mirroring the gapfill
+	// census above): the same condition that stacks filler below the
+	// column, so steep% == the share of gapfilled columns.
 	hmin, hmax := heights[0], heights[0]
 	hsum := 0
 	for v in heights {
@@ -187,10 +188,34 @@ preview_compute :: proc(
 	for row in 0 ..< ph {
 		for col in 0 ..< pw {
 			hv := heights[row*pw+col]
-			if (row > 0 && hv - heights[(row-1)*pw+col] > brick_h) ||
-				(row < ph - 1 && hv - heights[(row+1)*pw+col] > brick_h) ||
-				(col > 0 && hv - heights[row*pw+col-1] > brick_h) ||
-				(col < pw - 1 && hv - heights[row*pw+col+1] > brick_h) {
+			drop := false
+			if row > 0 && hv - heights[(row-1)*pw+col] > brick_h {
+				drop = true
+			}
+			if row < ph - 1 && hv - heights[(row+1)*pw+col] > brick_h {
+				drop = true
+			}
+			if col > 0 && hv - heights[row*pw+col-1] > brick_h {
+				drop = true
+			}
+			if col < pw - 1 && hv - heights[row*pw+col+1] > brick_h {
+				drop = true
+			}
+			if is_modter {
+				if row > 0 && col > 0 && hv - heights[(row-1)*pw+col-1] > brick_h {
+					drop = true
+				}
+				if row > 0 && col < pw - 1 && hv - heights[(row-1)*pw+col+1] > brick_h {
+					drop = true
+				}
+				if row < ph - 1 && col > 0 && hv - heights[(row+1)*pw+col-1] > brick_h {
+					drop = true
+				}
+				if row < ph - 1 && col < pw - 1 && hv - heights[(row+1)*pw+col+1] > brick_h {
+					drop = true
+				}
+			}
+			if drop {
 				steep += 1
 			}
 		}
