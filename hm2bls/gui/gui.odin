@@ -453,7 +453,7 @@ frame :: proc(app: ^App) {
 		}
 	}
 	row.y += ROW_RADIO + 8 // extra breathing room for the ModTer label
-	draw_label("ModTer (Layered: stepped, Full: smooth)", row.x, row.y - 18, col_text_dim)
+	draw_label("ModTer (Layered: stepped, Full: smooth)", row.x, row.y - 27, col_text_dim)
 	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	modter_btn_w := (modter_row.w - 4) / 2
 	modter_names := [2]string{"Layered", "Full"}
