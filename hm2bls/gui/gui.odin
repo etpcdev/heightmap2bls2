@@ -222,6 +222,8 @@ run :: proc() {
 	app := new_app()
 
 	rl.InitWindow(WIN_W, 900, "heightmap2bls")
+	// Esc is the editor's undock key (see frame): never let it kill the app.
+	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
 	// Software icon (user-supplied resources/icon.png). The pixel buffer
@@ -856,6 +858,10 @@ generate_bls :: proc(app: ^App) {
 	app.gen_secs = secs
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
+	if params.use_hm_override {
+		// Visible proof the painted grid (not the disk file) was used.
+		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
+	}
 	app.status = strings.clone(short)
 	app.status_ok = ok
 	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).

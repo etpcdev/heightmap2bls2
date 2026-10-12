@@ -292,10 +292,15 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.status = "painted - Generate uses edited heights"
 		app.status_ok = true
 	}
-	// Mouse wheel over the canvas resizes the brush (up = bigger).
+	// Mouse wheel over the canvas resizes the brush (up = bigger);
+	// with Ctrl held it adjusts strength instead.
 	if point_in(ui.mouse_pos, r) {
 		if w := rl.GetMouseWheelMove(); w != 0 {
-			app.paint_size = clamp(app.paint_size + int(w) * 2, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+			if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
+				app.paint_strength = clamp(app.paint_strength + int(w) * 2, PAINT_STR_MIN, PAINT_STR_MAX)
+			} else {
+				app.paint_size = clamp(app.paint_size + int(w) * 2, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+			}
 		}
 	}
 }
