@@ -742,7 +742,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   GUI smoke clean, user approved in-app. Branch deleted; main clean.
 
 - 2026-10-12 (43): smudge optimize (branch feat/smudge-opt, merged
-  to main, SMUDGEMERGE): separable two-pass box blur with analytic
+  to main, cae8b14): separable two-pass box blur with analytic
   counts (identical box incl. image-edge shrink, heap buffers),
   byte-identical output proven headlessly (0 diff bytes incl. border
   dab), ~10x faster (r=200: 95→10ms, r=500: 587→64ms/dab). Dual-kawase
