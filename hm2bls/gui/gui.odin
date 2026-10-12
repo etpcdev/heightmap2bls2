@@ -140,7 +140,6 @@ App :: struct {
 	edited:         bool,
 	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
 	paint_redo:     [dynamic][]u8,
-	paint_touched:  []bool, // per-stroke painted mask (nil outside a stroke)
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -386,6 +385,30 @@ frame :: proc(app: ^App) {
 	// Esc undocks the paint editor.
 	if app.paint_open && rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
 		paint_set_open(app, false)
+	}
+	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
+	// the editor is open. Text boxes never see these (GetCharPressed
+	// yields nothing for control combos).
+	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
+			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
+			if shift {
+				if !paint_redo_op(app) {
+					app.status = "nothing to redo"
+					app.status_ok = false
+				}
+			} else {
+				if !paint_undo_op(app) {
+					app.status = "nothing to undo"
+					app.status_ok = false
+				}
+			}
+		} else if rl.IsKeyPressed(rl.KeyboardKey.Y) {
+			if !paint_redo_op(app) {
+				app.status = "nothing to redo"
+				app.status_ok = false
+			}
+		}
 	}
 
 	panel_w := 380

@@ -32,10 +32,6 @@ paint_clear :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.paint_redo)
-	if app.paint_touched != nil {
-		delete(app.paint_touched)
-		app.paint_touched = nil
-	}
 	app.paint_seq = 0
 	app.edited = false
 	app.painting = false
@@ -98,8 +94,8 @@ paint_brush_span :: proc(app: ^App) -> int {
 }
 
 // paint_begin_stroke snapshots the grid for undo (stroke-coalesced: one
-// push per stroke, not per dab), clears redo, and opens a fresh touched
-// mask so each pixel paints at most once until the mouse is released.
+// push per stroke, not per dab) and clears the redo stack. Dabs are
+// cumulative: every dab applies fully, even over just-painted pixels.
 paint_begin_stroke :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		return
@@ -116,16 +112,11 @@ paint_begin_stroke :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.paint_redo)
-	if app.paint_touched != nil {
-		delete(app.paint_touched)
-	}
-	app.paint_touched = make([]bool, app.hm_img.width * app.hm_img.height)
 }
 
 // paint_dab stamps the soft brush once at pixel (cx, cy). Cosine falloff,
 // clamped to 0..255, RGB kept equal (grey) so height reads stay exact.
-// Touched pixels (already painted this stroke) are skipped, never repainted.
-paint_dab :: proc(app: ^App, cx, cy: int, touched: []bool) {
+paint_dab :: proc(app: ^App, cx, cy: int) {
 	img := &app.hm_img
 	if img.rgba == nil {
 		return
@@ -155,12 +146,6 @@ paint_dab :: proc(app: ^App, cx, cy: int, touched: []bool) {
 				continue
 			}
 			idx := y * img.width + x
-			if touched != nil {
-				if touched[idx] {
-					continue
-				}
-				touched[idx] = true
-			}
 			w := 0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)
 			v := int(img.rgba[idx * 4]) + int(math.round(f32(d) * w))
 			v = clamp(v, 0, 255)
@@ -174,7 +159,7 @@ paint_dab :: proc(app: ^App, cx, cy: int, touched: []bool) {
 
 // paint_segment stamps along the drag vector so fast moves draw solid
 // lines instead of dotted dabs.
-paint_segment :: proc(app: ^App, x0, y0, x1, y1: int, touched: []bool) {
+paint_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dx := x1 - x0
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
@@ -182,7 +167,7 @@ paint_segment :: proc(app: ^App, x0, y0, x1, y1: int, touched: []bool) {
 	n := max(1, int(dist / f64(step)))
 	for i in 0 ..= n {
 		t := f64(i) / f64(n)
-		paint_dab(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)), touched)
+		paint_dab(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
 }
 
@@ -281,15 +266,15 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.paint_last_x = px
 		app.paint_last_y = py
 		app.paint_last_ok = true
-		paint_dab(app, px, py, app.paint_touched)
+		paint_dab(app, px, py)
 		sp := paint_brush_span(app)
 		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
 	} else if ui.mouse_down && app.painting && valid {
 		lx, ly := app.paint_last_x, app.paint_last_y
 		if app.paint_last_ok {
-			paint_segment(app, lx, ly, px, py, app.paint_touched)
+			paint_segment(app, lx, ly, px, py)
 		} else {
-			paint_dab(app, px, py, app.paint_touched)
+			paint_dab(app, px, py)
 		}
 		app.paint_last_x = px
 		app.paint_last_y = py
@@ -302,14 +287,16 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	if !ui.mouse_down && app.painting {
 		app.painting = false
-		if app.paint_touched != nil {
-			delete(app.paint_touched)
-			app.paint_touched = nil
-		}
 		app.paint_seq += 1
 		app.edited = true
 		app.status = "painted - Generate uses edited heights"
 		app.status_ok = true
+	}
+	// Mouse wheel over the canvas resizes the brush (up = bigger).
+	if point_in(ui.mouse_pos, r) {
+		if w := rl.GetMouseWheelMove(); w != 0 {
+			app.paint_size = clamp(app.paint_size + int(w) * 2, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+		}
 	}
 }
 
