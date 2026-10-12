@@ -356,16 +356,19 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
 	} else if ui.mouse_down && app.painting && valid {
 		lx, ly := app.paint_last_x, app.paint_last_y
-		if app.paint_last_ok {
-			paint_stamp_segment(app, lx, ly, px, py)
-		} else {
-			paint_stamp(app, px, py)
+		if !(app.paint_last_ok && px == lx && py == ly) {
+			// Held still: no movement, no stamp (prevents 60fps buildup).
+			if app.paint_last_ok {
+				paint_stamp_segment(app, lx, ly, px, py)
+			} else {
+				paint_stamp(app, px, py)
+			}
+			app.paint_last_x = px
+			app.paint_last_y = py
+			app.paint_last_ok = true
+			sp := paint_brush_span(app)
+			paint_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
 		}
-		app.paint_last_x = px
-		app.paint_last_y = py
-		app.paint_last_ok = true
-		sp := paint_brush_span(app)
-		paint_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
 	} else if ui.mouse_down && app.painting && !valid {
 		// dragged off the image: keep the stroke open, resume on re-entry
 		app.paint_last_ok = false
