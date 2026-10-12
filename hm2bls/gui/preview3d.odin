@@ -414,13 +414,53 @@ voxel_finish :: proc(app: ^App) {
 	free(job)
 }
 
-// size_line joins the live estimate and the last actual save size for the
-// 3D pane header. Fields start empty (never delete a string literal), so
-// fall back to "--" placeholders.
-size_line :: proc(app: ^App) -> string {
-	est := app.est_text if app.est_text != "" else "Est: --"
-	size := app.size_text if app.size_text != "" else "Save: --"
-	return fmt.tprintf("%s    %s", est, size)
+// Brick-count thresholds for the live estimate (never block generation;
+// the estimate line just changes colour + gains a warning suffix).
+// Boundaries are exclusive: exactly 350k reads normal, 350001 warns.
+BRICK_WARN  :: 350_000 // orange: may strain non-dedicated servers
+BRICK_LIMIT :: 1_000_000 // red: exceeds the game's brick limit
+
+// brick_level maps an estimated brick count to 0 (normal), 1 (warn) or
+// 2 (over the limit). Pure function so the exact boundaries are
+// headless-testable.
+brick_level :: proc(bricks: int) -> int {
+	if bricks > BRICK_LIMIT {
+		return 2
+	}
+	if bricks > BRICK_WARN {
+		return 1
+	}
+	return 0
+}
+
+// est_line_color picks the estimate text colour from the preview's brick
+// estimate (unknown/-- reads normal text).
+est_line_color :: proc(app: ^App) -> rl.Color {
+	if app.est_text == "" {
+		return col_text
+	}
+	switch brick_level(app.pv.est_bricks) {
+	case 2:
+		return col_danger
+	case 1:
+		return col_warn
+	}
+	return col_text
+}
+
+// est_warn_suffix is the short warning appended to the estimate at the
+// warn/limit levels ("" when normal or unknown).
+est_warn_suffix :: proc(app: ^App) -> string {
+	if app.est_text == "" {
+		return ""
+	}
+	switch brick_level(app.pv.est_bricks) {
+	case 2:
+		return "  — exceeds the game brick limit"
+	case 1:
+		return "  — may be unstable on non-dedicated servers"
+	}
+	return ""
 }
 
 // voxel_draw renders the 3D pane: orbit camera + model, clipped to r.
@@ -433,7 +473,15 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	draw_label("3D voxel preview (steps, not slopes)", r.x + 8, r.y + 4, col_text_dim)
 	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade)
-	draw_label(size_line(app), r.x + 8, r.y + 22, col_text)
+	// Estimate reads orange past 350k, red past 1M (+ warning suffix);
+	// the exact save size beside it always stays normal text.
+	est := app.est_text if app.est_text != "" else "Est: --"
+	size := app.size_text if app.size_text != "" else "Save: --"
+	eline := fmt.tprintf("%s%s", est, est_warn_suffix(app))
+	draw_label(eline, r.x + 8, r.y + 22, est_line_color(app))
+	c_eline := strings.clone_to_cstring(eline, context.temp_allocator)
+	ew := int(rl.MeasureText(c_eline, 16))
+	draw_label(size, r.x + 8 + ew + 16, r.y + 22, col_text)
 
 	mp := rl.GetMousePosition()
 	inside := int(mp.x) >= inner.x && int(mp.x) < inner.x + inner.w &&

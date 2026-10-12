@@ -38,11 +38,13 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Default + saved entries (modal, Esc closes first), Reset to factory
   defaults, last.json autosave on Generate + exit with silent restore
   ("restored last session"). Presets dir gitignored (user-local).
-- [ ] **Brick-limit indicator** (S): estimate readout gains thresholds —
+- [x] **Brick-limit indicator** (S): estimate readout gains thresholds —
   over 350k bricks orange ("may cause instability on non-dedicated
   servers"), over 1M red ("exceeds the game's brick limit"). Never blocks
   generation; user's choice. Acceptance: colours + texts trigger at exact
-  counts in-app.
+  counts in-app. Shipped 2026-10-12 on feat/brick-limit: exclusive
+  boundaries (350001 warns, 1000001 red), exact save size stays normal
+  text beside it. User verified in-app.
 - [ ] **Estimate breakdown** (S): split the `~N` estimate into top bricks
   vs. gapfill filler vs. backing cubes. Acceptance: three numbers sum to
   the total on every preset.
