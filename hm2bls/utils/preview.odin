@@ -21,6 +21,12 @@ Preview :: struct {
 	est_top:      int, // ...of which surface bricks (one per cell)
 	est_fill:     int, // ...of which gapfill filler below the surface
 	est_back:     int, // ...of which wedge/corner backing cubes (0 or Layered)
+	hist:         [16]int, // height histogram bins over [hmin, hmax]
+	hmin:         int, // min preview-grid height (plates)
+	hmax:         int, // max preview-grid height (plates)
+	hmean:        f32, // mean preview-grid height (plates)
+	steep_pct:    f32, // % cells with a neighbour drop over steep_drop
+	steep_drop:   int, // that threshold, in plates (= small brick height)
 	line_bytes:   int, // measured sample brick-line length for these settings
 	header_bytes: int,
 	full_w:       int,
@@ -166,6 +172,64 @@ preview_compute :: proc(
 		}
 	}
 
+	// Terrain stats on the final preview-grid heights (single pass +
+	// histogram). Steep = any neighbour drop over one small-brick height
+	// (diagonals included for modTer, exactly mirroring the gapfill
+	// census above): the same condition that stacks filler below the
+	// column, so steep% == the share of gapfilled columns.
+	hmin, hmax := heights[0], heights[0]
+	hsum := 0
+	for v in heights {
+		hmin = min(hmin, v)
+		hmax = max(hmax, v)
+		hsum += v
+	}
+	steep := 0
+	for row in 0 ..< ph {
+		for col in 0 ..< pw {
+			hv := heights[row*pw+col]
+			drop := false
+			if row > 0 && hv - heights[(row-1)*pw+col] > brick_h {
+				drop = true
+			}
+			if row < ph - 1 && hv - heights[(row+1)*pw+col] > brick_h {
+				drop = true
+			}
+			if col > 0 && hv - heights[row*pw+col-1] > brick_h {
+				drop = true
+			}
+			if col < pw - 1 && hv - heights[row*pw+col+1] > brick_h {
+				drop = true
+			}
+			if is_modter {
+				if row > 0 && col > 0 && hv - heights[(row-1)*pw+col-1] > brick_h {
+					drop = true
+				}
+				if row > 0 && col < pw - 1 && hv - heights[(row-1)*pw+col+1] > brick_h {
+					drop = true
+				}
+				if row < ph - 1 && col > 0 && hv - heights[(row+1)*pw+col-1] > brick_h {
+					drop = true
+				}
+				if row < ph - 1 && col < pw - 1 && hv - heights[(row+1)*pw+col+1] > brick_h {
+					drop = true
+				}
+			}
+			if drop {
+				steep += 1
+			}
+		}
+	}
+	hist := [16]int{}
+	span := hmax - hmin
+	for v in heights {
+		b := 0
+		if span > 0 {
+			b = 15 * (v - hmin) / span
+		}
+		hist[b] += 1
+	}
+
 	cs, cs_ok := load_colorset(cs_path, context.temp_allocator)
 	if !cs_ok {
 		return {}, false
@@ -297,6 +361,10 @@ preview_compute :: proc(
 		w = pw, h = ph,
 		heights = out_h, colors = out_c,
 		est_bricks = est, est_top = top, est_fill = fill, est_back = back,
+		hist = hist, hmin = hmin, hmax = hmax,
+		hmean = f32(hsum) / f32(len(heights)),
+		steep_pct = 100 * f32(steep) / f32(pw * ph),
+		steep_drop = brick_h,
 		line_bytes = lb, header_bytes = hb,
 		full_w = fw, full_h = fh,
 	}, true

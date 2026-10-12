@@ -403,6 +403,9 @@ voxel_finish :: proc(app: ^App) {
 		delete(app.est_break)
 		app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
 			app.pv.est_top, app.pv.est_fill, app.pv.est_back))
+		delete(app.stat_text)
+		app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
+			app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop))
 	} else {
 		hm.preview_free(&job.pv)
 		app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
@@ -473,7 +476,7 @@ est_warn_suffix :: proc(app: ^App) -> string {
 // Left-drag orbits, wheel zooms, right-drag pans on the ground plane.
 voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
-	inner := Rect{x = r.x + 1, y = r.y + 58, w = r.w - 2, h = r.h - 59}
+	inner := Rect{x = r.x + 1, y = r.y + 76, w = r.w - 2, h = r.h - 77}
 	if inner.w < 50 || inner.h < 50 {
 		return
 	}
@@ -491,6 +494,26 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	// Breakdown of the estimate (parts sum to ~N by construction).
 	brk := app.est_break if app.est_break != "" else "top -- · fill -- · back --"
 	draw_label(brk, r.x + 8, r.y + 40, col_text_dim)
+	// Terrain sparkline: 16 histogram bars + min/max/mean/steep text.
+	// Flat maps read as one tall bar, spiky maps spread across bins.
+	stx := r.x + 8
+	sty := r.y + 58
+	hmax_bin := 0
+	for b in app.pv.hist {
+		hmax_bin = max(hmax_bin, b)
+	}
+	if app.stat_text != "" && hmax_bin > 0 {
+		for i in 0 ..< 16 {
+			bh := 2
+			if hmax_bin > 0 {
+				bh = max(2, app.pv.hist[i] * 14 / hmax_bin)
+			}
+			rl.DrawRectangle(c.int(stx + i * 8), c.int(sty + 14 - bh), 6, c.int(bh), col_text_dim)
+		}
+		draw_label(app.stat_text, stx + 16 * 8 + 8, sty, col_text_dim)
+	} else {
+		draw_label("h -- · mean -- · steep --", stx, sty, col_text_dim)
+	}
 
 	mp := rl.GetMousePosition()
 	inside := int(mp.x) >= inner.x && int(mp.x) < inner.x + inner.w &&

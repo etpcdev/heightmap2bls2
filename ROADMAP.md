@@ -66,11 +66,18 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 ## P2 — later (batched: one branch per group, in order)
 
 ### Batch 1 — terrain stats (one grid pass, one panel block)
-- [ ] **Height histogram + min/max/mean** (S): tiny sparkline in the
+- [x] **Height histogram + min/max/mean** (S): tiny sparkline in the
   panel. Acceptance: flat-pancake and spike maps are obvious pre-generate.
-- [ ] **Slope/grade map** (M): % of cells over steepness threshold,
+  Shipped 2026-10-12 on feat/terrain-stats: 16-bin sparkline + 4th
+  3D-header line from the preview grid (plates), flat reads as one bar.
+  User verified in-app.
+- [x] **Slope/grade map** (M): % of cells over steepness threshold,
   predicts ramps vs. cliffs + filler volume. Acceptance: numbers track
-  actual gapfill bricks within ~10%.
+  actual gapfill bricks within ~10%. Shipped 2026-10-12 on
+  feat/terrain-stats: steep% uses the gapfill trigger (drop > brick_h,
+  diagonals for modTer) so it equals the gapfilled-column share;
+  proven exact headlessly (92 steep cells = 92 filler bricks on a
+  single-step cliff). User verified in-app.
 
 ### Batch 2 — colour insight (one colorset load, shared palette thinking)
 - [ ] **Colour coverage** (S): used/total colorset slots + dominant
