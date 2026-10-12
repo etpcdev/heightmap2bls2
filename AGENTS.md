@@ -528,7 +528,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   gives 75 modTer / 33.3 classic-step-1 / 100 classic-step-3, zero-step
   guard holds.
 - 2026-10-12 (28): corner-seam hunt (branch feat/corner-seams, merged
-  to main, SEAMMERGE): user screenshot shows white triangular slits at
+  to main, ac5b586): user screenshot shows white triangular slits at
   slope corners; user confirms print-unrelated (geometry holes). Ruled
   out: plantability (all uiNames ship), volumes (seal 0 defects, incl.
   user's 64x map), shape table (0 mismatches all packs), topology
