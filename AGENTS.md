@@ -633,7 +633,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   Next: biome brush on a fresh branch.
 
 - 2026-10-12 (34): biome brush + auto-biome (branch feat/biome-brush,
-  merged to main, BIOMEMERGE): Height/Colour tabs in the docked editor;
+  merged to main, dedb07f): Height/Colour tabs in the docked editor;
   28 real-RGB palettes (16 natural + 12 exotic: Mars, Burned, Ash,
   Alien jungle/desert, Fungal, Crystal, Lava, Toxic, Ice planet, Blood
   marsh, Graveyard) in `utils/biome.odin`, 2-column grid with tone dots;
