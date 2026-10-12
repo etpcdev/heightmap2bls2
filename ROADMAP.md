@@ -80,16 +80,25 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   single-step cliff). User verified in-app.
 
 ### Batch 2 — colour insight (one colorset load, shared palette thinking)
-- [ ] **Colour coverage** (S): used/total colorset slots + dominant
+- [x] **Colour coverage** (S): used/total colorset slots + dominant
   colours. Acceptance: "everything mapped to 3 greys" is visible early.
-- [ ] **Colorset preview** (S): render the colorset palette on screen
+  Shipped 2026-10-12 on feat/colour-insight: distinct-slot count +
+  top-3 dominants from the worker's real mapping; overlay title shows
+  used/total, dominants get white borders. User approved in-app.
+- [x] **Colorset preview** (S): render the colorset palette on screen
   (swatch strip), so exotic biome paints can be judged against what the
   save will actually map to. Acceptance: all loaded colorset slots
-  visible in-app, updating on colorset change.
-- [ ] **Raw vs mapped 3D toggle** (S): switch the 3D voxel preview
+  visible in-app, updating on colorset change. Shipped 2026-10-12 on
+  feat/colour-insight: DIV groups as columns bottom-left of the 3D
+  viewport (Pal toggle, on by default), grouped parser mirrors the flat
+  loader exactly. User approved in-app.
+- [x] **Raw vs mapped 3D toggle** (S): switch the 3D voxel preview
   between raw colormap colours (what it looks like) and colorset-mapped
   colours (what it will look like in-game). Acceptance: one toggle
-  flips the preview between both colourings without a rebuild.
+  flips the preview between both colourings without a rebuild. Shipped
+  2026-10-12 on feat/colour-insight: raw twin mesh prebuilt in the
+  worker (own buffers, instant swap, mapped fallback). User approved
+  in-app.
 
 ### Batch 3 — generate UX (all small, all around Generate/status)
 - [ ] **Generation time breakdown** (S): load/map/emit/write timings in
