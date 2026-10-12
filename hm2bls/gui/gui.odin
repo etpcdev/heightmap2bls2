@@ -123,6 +123,7 @@ App :: struct {
 	pv_dist:      f32,
 	pv_span:      f32, // max horizontal world extent (drives custom far plane)
 	pv_cam_set:   bool,
+	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
 	size_text:    string, // actual "name · X MiB" after Generate
@@ -199,6 +200,7 @@ new_app :: proc() -> App {
 		paint_mode = .Raise,
 		paint_size = 12,
 		paint_strength = 10,
+		pv_shade = true,
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
 		pv_dist = 200,
@@ -208,7 +210,7 @@ new_app :: proc() -> App {
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
 	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
-	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "splat_1024.png")
+	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
 	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")
 	return app
@@ -604,7 +606,7 @@ frame :: proc(app: ^App) {
 		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - paint_bar_h - pad}
 		refresh_voxel(app)
-		voxel_draw(app, three_d)
+		voxel_draw(&ui, app, three_d)
 	}
 	if app.paint_open {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
@@ -617,12 +619,12 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%t",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name, app.paint_seq)
+		app.print_name, app.paint_seq, app.pv_shade)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
