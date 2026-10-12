@@ -753,7 +753,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean, user approved the box in-app. Branch deleted; main clean.
 
 - 2026-10-12 (44): preset images + UI font (branch feat/preset-images,
-  merged to main, PRESETMERGE): presets/Reset preserve hm/cm paths,
+  merged to main, 862363f): presets/Reset preserve hm/cm paths,
   grids and edits (proven headlessly); per-slot Reset buttons
   bottom-right through the reload path (press swallowed, modal-safe);
   system-monospace UI font via fc-match/Windows-Fonts lookup with
