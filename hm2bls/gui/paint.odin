@@ -16,9 +16,16 @@ import hm "../utils"
 
 PAINT_UNDO_DEPTH :: 30
 PAINT_SIZE_MIN   :: 1
-PAINT_SIZE_MAX   :: 200
+PAINT_SIZE_MAX   :: 3000 // 4033px maps need 1000px+ broad strokes
 PAINT_STR_MIN    :: 1
 PAINT_STR_MAX    :: 100
+
+// paint_wheel_step scales wheel increments with brush size: +/-2 at
+// small sizes (precise), up to +/-400 at huge sizes (reaching 1000+
+// in ~25 notches instead of hundreds).
+paint_wheel_step :: proc(size: int) -> int {
+	return clamp(size / 5, 2, 400)
+}
 
 ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
@@ -370,7 +377,7 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
 				app.paint_strength = clamp(app.paint_strength + int(w) * 2, PAINT_STR_MIN, PAINT_STR_MAX)
 			} else {
-				app.paint_size = clamp(app.paint_size + int(w) * 2, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+				app.paint_size = clamp(app.paint_size + int(w) * paint_wheel_step(app.paint_size), PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 			}
 		}
 	}
@@ -820,7 +827,7 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
 				app.paint_strength = clamp(app.paint_strength + int(w) * 2, PAINT_STR_MIN, PAINT_STR_MAX)
 			} else {
-				app.paint_size = clamp(app.paint_size + int(w) * 2, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+				app.paint_size = clamp(app.paint_size + int(w) * paint_wheel_step(app.paint_size), PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 			}
 		}
 	}
