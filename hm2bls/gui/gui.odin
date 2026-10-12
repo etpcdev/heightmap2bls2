@@ -327,14 +327,25 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 
 // apply_settings installs a loaded preset (range-checked; strings cloned).
 // Paint strokes, undo stacks and camera are session state — untouched.
+// The loaded images are also untouched: presets carry hm/cm paths from
+// wherever they were saved, but switching presets must never yank the
+// current heightmap/colormap (per-slot Reset buttons restore defaults).
 apply_settings :: proc(app: ^App, s: hm.Settings) {
+	// Stash the image paths first: settings_free_strings clears them,
+	// and presets must never touch the loaded images (see above).
+	keep_hm := app.hm_path
+	keep_cm := app.cm_path
+	keep_hm_cur := app.hm_cursor
+	keep_cm_cur := app.cm_cursor
+	app.hm_path = ""
+	app.cm_path = ""
 	settings_free_strings(app)
-	app.hm_path = strings.clone(s.hm_path)
-	app.cm_path = strings.clone(s.cm_path)
+	app.hm_path = keep_hm
+	app.cm_path = keep_cm
+	app.hm_cursor = keep_hm_cur
+	app.cm_cursor = keep_cm_cur
 	app.cs_path = strings.clone(s.cs_path)
 	app.out_path = strings.clone(s.out_path)
-	app.hm_cursor = len(app.hm_path)
-	app.cm_cursor = len(app.cm_path)
 	app.cs_cursor = len(app.cs_path)
 	app.out_cursor = len(app.out_path)
 	app.target_w = s.target_w
@@ -354,6 +365,26 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
+}
+
+// reset_settings_keep_images restores factory defaults for everything
+// EXCEPT the loaded heightmap/colormap (same rule as preset switches:
+// images only change via the file rows, preview clicks, paint editor,
+// or the per-slot Reset buttons).
+reset_settings_keep_images :: proc(app: ^App) {
+	keep_hm := app.hm_path
+	keep_cm := app.cm_path
+	keep_hm_cur := app.hm_cursor
+	keep_cm_cur := app.cm_cursor
+	app.hm_path = ""
+	app.cm_path = ""
+	apply_factory_defaults(app)
+	delete(app.hm_path)
+	delete(app.cm_path)
+	app.hm_path = keep_hm
+	app.cm_path = keep_cm
+	app.hm_cursor = keep_hm_cur
+	app.cm_cursor = keep_cm_cur
 }
 
 // preset_refresh_list rebuilds the cached preset stems (sorted, no last).
@@ -424,10 +455,10 @@ preset_menu_draw :: proc(ui: ^UI, app: ^App) {
 		}
 		if button(ui, b, name, bg, fg) {
 			if i == 0 {
-				apply_factory_defaults(app)
+				reset_settings_keep_images(app)
 				preset_save_last(app)
 				preset_set_current(app, "Default")
-				app.status = "settings reset to defaults"
+				app.status = "settings reset to defaults (images kept)"
 				app.status_ok = true
 			} else {
 				preset_use(app, name)
@@ -957,10 +988,10 @@ frame :: proc(app: ^App) {
 		}
 		bx += 48
 		if button(&ui, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", col_field_bg, col_text) {
-			apply_factory_defaults(app)
+			reset_settings_keep_images(app)
 			preset_save_last(app)
 			preset_set_current(app, "Default")
-			app.status = "settings reset to defaults"
+			app.status = "settings reset to defaults (images kept)"
 			app.status_ok = true
 		}
 		// Open dropdown is modal: presses never reach the panes below
@@ -989,8 +1020,12 @@ frame :: proc(app: ^App) {
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
-		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
-		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
+		draw_preview(&ui, app, left, "Heightmap (terrain heights)", "heightmap",
+			res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png", allocator = context.temp_allocator),
+			&app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
+		draw_preview(&ui, app, right, "Colourmap (terrain colours)", "colormap",
+			res_path(app.base_dir, "hm2bls", "resources", "white1024.png", allocator = context.temp_allocator),
+			&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
 		voxel_draw(&ui, app, three_d)
@@ -1170,10 +1205,16 @@ num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
 // draw_preview renders one preview slot (title + fitted image || placeholder).
 // Clicking the slot opens the file dialog for that image (extra shortcut
 // beside the manual path row + "..." button, which keep working as before).
+// The corner Reset button restores the shipped default for that slot only
+// (presets/Reset never touch images otherwise); its press is swallowed so
+// the slot dialog doesn't fire underneath it.
 draw_preview :: proc(
 	ui: ^UI,
+	app: ^App,
 	r: Rect,
 	title: string,
+	reset_name: string, // "heightmap"/"colormap" for the reset status line
+	default_path: string, // shipped default (temp string; cloned on reset)
 	loaded: ^string,
 	img: ^hm.ImageRGBA,
 	tex: ^rl.Texture2D,
@@ -1182,6 +1223,18 @@ draw_preview :: proc(
 	dlg_title: string,
 ) {
 	draw_rect_outline(r, col_border)
+
+	reset_btn := Rect{x = r.x + r.w - 56, y = r.y + 3, w = 48, h = 18}
+	if ui.mouse_clicked && point_in(ui.mouse_pos, reset_btn) {
+		ui.mouse_clicked = false
+	}
+	if button(ui, reset_btn, "Reset", col_field_bg, col_text_dim) {
+		delete(path^)
+		path^ = strings.clone(default_path)
+		cursor^ = len(path^)
+		app.status = strings.clone(strings.concatenate({reset_name, " reset to default"}, context.temp_allocator))
+		app.status_ok = true
+	}
 
 	// Clickable even when empty: a missing-resource launch still offers
 	// the picker instead of a dead slot.
