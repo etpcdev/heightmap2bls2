@@ -31,12 +31,12 @@ ID_PRINT    :: 15
 // Layout rhythm: labels occupy 18px above their box.
 ROW_LABEL_BOX   :: 48 // label (18) + box (24) + gap (6)
 ROW_CHECK       :: 26 // checkbox (20) + gap (6)
-ROW_INFO        :: 24 // info text (16) + gap (8)
+ROW_INFO        :: 20 // info text (16) + gap (4)
 ROW_INFO_LABEL  :: 38 // info text (16) + gap (4) + label (18)
 ROW_RADIO       :: 30 // 24px button row + gap (6)
 ROW_TO_LABEL    :: 44 // previous box (24) + label (18) + gap (2)
 ROW_BOX_NEXT    :: 32 // previous box (24) + gap (8), no label between
-ROW_BUTTON_INFO :: 40 // button (32) + gap (8)
+ROW_BUTTON_INFO :: 36 // button (28) + gap (8)
 
 // Slider ranges for the map size/scaling rows. The int_box stays
 // authoritative: typed values (even out of range) are kept, the thumb just
@@ -433,12 +433,14 @@ frame :: proc(app: ^App) {
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
 
-	// --- brick preset (two radio rows: classic sets + modTer modes) --------
-	row.y += ROW_TO_LABEL
+	// --- brick preset: labelled rows get real bands (16px labels need
+	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
+	row.y += 24 // clear the owner checkbox above by 4
+	draw_label("Default", row.x, row.y, col_text_dim)
+	preset_btn_w := (row.w - 8) / 3
+	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w - 15, row.y, col_text_dim)
+	row.y += 20 // 4px under the labels
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-	preset_btn_w := (preset_row.w - 8) / 3
-	draw_label("Default", row.x, row.y - 20, col_text_dim)
-	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w / 2 - 10, row.y - 20, col_text_dim)
 	preset_names := [3]string{"Default", "Mini", "MiniTall"}
 	for i in 0 ..< 3 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
@@ -452,8 +454,9 @@ frame :: proc(app: ^App) {
 			app.preset = hm.Brick_Preset(i)
 		}
 	}
-	row.y += ROW_RADIO + 8 // extra breathing room for the ModTer label
-	draw_label("ModTer (Layered: stepped, Full: smooth)", row.x, row.y - 27, col_text_dim)
+	row.y += 24 + 4 // preset boxes, then 4px clear
+	draw_label("ModTer (Layered: stepped, Full: smooth)", row.x, row.y, col_text_dim)
+	row.y += 20 // 4px under the label
 	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	modter_btn_w := (modter_row.w - 4) / 2
 	modter_names := [2]string{"Layered", "Full"}
@@ -473,7 +476,7 @@ frame :: proc(app: ^App) {
 
 	// --- generate ------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
-	generate := Rect{x = row.x, y = row.y, w = row.w, h = 32}
+	generate := Rect{x = row.x, y = row.y, w = row.w, h = 28}
 	if button(&ui, generate, "Generate .bls", col_accent, col_white) {
 		generate_bls(app)
 	}
