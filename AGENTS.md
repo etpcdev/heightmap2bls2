@@ -783,6 +783,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   fallback to defaults). Validated: check clean, build ok, GUI smoke
   clean, user approved the box in-app. Branch deleted; main clean.
 
+- 2026-10-12 (45): flat layer brush (branch feat/flat-brush,
+  merged to main, FLATMERGE): fifth Height tool stamping a constant
+  Z/255 plateau (hard disc, strength ignored, clamped, shared undo +
+  override seam); Altitude slider row with Alt+wheel adjust. Validated:
+  check clean, build ok, headless edge/overlap/clamp/undo proofs, GUI
+  smoke clean, user approved in-app. Branch deleted; main clean.
+
 - 2026-10-12 (44): preset images + UI font (branch feat/preset-images,
   merged to main, 862363f): presets/Reset preserve hm/cm paths,
   grids and edits (proven headlessly); per-slot Reset buttons
