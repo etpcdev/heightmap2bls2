@@ -90,6 +90,7 @@ App :: struct {
 
 	status: string,
 	status_ok: bool, // green success vs orange error for the status line
+	base_dir:  string, // binary's own folder (AGENTS.md dir); resources hang under it
 
 	// immediate-mode UI state that must survive across frames
 	ui_focus: int,
@@ -123,12 +124,40 @@ App :: struct {
 	size_text:    string, // actual "name · X MiB" after Generate
 }
 
+// exe_base_dir returns the folder containing the running binary (the dir
+// AGENTS.md lives in). All shipped resources resolve under it, so the app
+// finds its files no matter which working directory it is launched from.
+// Falls back to "" (bare relative paths, old behaviour) when odd.
+exe_base_dir :: proc(allocator := context.allocator) -> string {
+	if len(os.args) == 0 {
+		return ""
+	}
+	abs, err := filepath.abs(os.args[0], context.temp_allocator)
+	if err != nil {
+		return ""
+	}
+	return strings.clone(filepath.dir(abs), allocator)
+}
+
+// res_path joins a shipped path under the binary's folder. Falls back to
+// the bare relative form when the base is unknown (odd launchers).
+res_path :: proc(base: string, parts: ..string, allocator := context.allocator) -> string {
+	if base == "" {
+		p, _ := filepath.join(parts, allocator)
+		return p
+	}
+	elems := make([dynamic]string, context.temp_allocator)
+	append(&elems, base)
+	for part in parts {
+		append(&elems, part)
+	}
+	p, _ := filepath.join(elems[:], allocator)
+	return p
+}
+
 new_app :: proc() -> App {
 	app := App{
-		hm_path  = "hm2bls/resources/heightmap_gradient.png",
-		cm_path  = "hm2bls/resources/white1x1.png",
-		cs_path  = "hm2bls/resources/colorset_default.txt",
-		out_path = "hm2bls/out/map.bls",
+		base_dir = exe_base_dir(),
 		target_w   = DEFAULT_W,
 		target_l   = DEFAULT_L,
 		max_z      = DEFAULT_Z,
@@ -146,6 +175,10 @@ new_app :: proc() -> App {
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
+	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "heightmap_gradient.png")
+	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1x1.png")
+	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
+	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")
 	return app
 }
 
@@ -161,7 +194,8 @@ run :: proc() {
 	rl.SetTargetFPS(60)
 	// Software icon (user-supplied resources/icon.png). The pixel buffer
 	// must outlive SetWindowIcon, so it is freed after CloseWindow.
-	icon_img, icon_ok := hm.load_image_rgba("hm2bls/resources/icon.png", 0, 0)
+	icon_p := res_path(app.base_dir, "hm2bls", "resources", "icon.png", allocator = context.temp_allocator)
+	icon_img, icon_ok := hm.load_image_rgba(icon_p, 0, 0)
 	if icon_ok {
 		rl.SetWindowIcon(rl.Image{
 			data = raw_data(icon_img.rgba),
@@ -385,9 +419,10 @@ frame :: proc(app: ^App) {
 
 	// --- brick preset (two radio rows: classic sets + modTer modes) --------
 	row.y += ROW_TO_LABEL
-	draw_label("Brick set (Layered: stepped, Full: smooth)", row.x, row.y - 18, col_text_dim)
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	preset_btn_w := (preset_row.w - 8) / 3
+	draw_label("Default", row.x, row.y - 18, col_text_dim)
+	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w / 2 - 10, row.y - 18, col_text_dim)
 	preset_names := [3]string{"Default", "Mini", "MiniTall"}
 	for i in 0 ..< 3 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
@@ -402,6 +437,7 @@ frame :: proc(app: ^App) {
 		}
 	}
 	row.y += ROW_RADIO
+	draw_label("ModTer (Layered: stepped, Full: smooth)", row.x, row.y - 18, col_text_dim)
 	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	modter_btn_w := (modter_row.w - 4) / 2
 	modter_names := [2]string{"Layered", "Full"}
@@ -591,16 +627,16 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string, has_root: bool, root: Root_Target) {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	browse_w := 30
-	extra := 60 if has_root else 0
+	extra := 68 if has_root else 0
 	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4 - extra, h = row.h}
 	_ = text_box(ui, id, box, path, cursor)
 	bx := box.x + box.w + 4
 	if has_root {
-		rb := Rect{x = bx, y = row.y, w = 56, h = row.h}
-		if button(ui, rb, "Root", col_field_bg, col_text) {
+		rb := Rect{x = bx, y = row.y, w = 64, h = row.h}
+		if button(ui, rb, "BL Root", col_field_bg, col_text) {
 			apply_blockland_root(app, root)
 		}
-		bx += 56 + 4
+		bx += 64 + 4
 	}
 	btn := Rect{x = bx, y = row.y, w = browse_w, h = row.h}
 	if button(ui, btn, "...", col_field_bg, col_text) {
@@ -636,6 +672,15 @@ draw_preview :: proc(
 ) {
 	draw_rect_outline(r, col_border)
 
+	// Clickable even when empty: a missing-resource launch still offers
+	// the picker instead of a dead slot.
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+		if sel, ok := browse_file(dlg_title, path^, false); ok {
+			path^ = sel
+			cursor^ = len(sel)
+		}
+	}
+
 	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
 	if loaded^ == "" {
 		draw_label("no file", inner.x + 8, inner.y + 8, col_text_dim)
@@ -663,12 +708,6 @@ draw_preview :: proc(
 	// caption
 	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
 
-	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
-		if sel, ok := browse_file(dlg_title, path^, false); ok {
-			path^ = sel
-			cursor^ = len(sel)
-		}
-	}
 }
 
 // ---------------------------------------------------------------------------
