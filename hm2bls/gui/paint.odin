@@ -32,6 +32,21 @@ Paint_Mode :: enum {
 	Noise,
 }
 
+// Paint_Target selects which layer the editor canvas paints: Height edits
+// app.hm_img (terrain), Colour edits app.cm_img (biome colours).
+Paint_Target :: enum {
+	Height,
+	Colour,
+}
+
+// Biome_Mode selects the colour dab behaviour: Scatter replaces pixels
+// with weighted palette picks (patchy, density = strength), Solid lerps
+// toward the biome's dominant colour (opaque base coat, opacity = strength).
+Biome_Mode :: enum {
+	Scatter,
+	Solid,
+}
+
 // paint_clear drops all edit state. Called when a new heightmap loads and
 // from app_free (stacks only; hm_img belongs to the texture path).
 paint_clear :: proc(app: ^App) {
@@ -46,6 +61,381 @@ paint_clear :: proc(app: ^App) {
 	app.paint_seq = 0
 	app.edited = false
 	app.painting = false
+	biome_clear(app)
+}
+
+// biome_clear drops colour-layer edit state. Called from paint_clear and
+// when a new colormap loads (stale colour undo must never resurrect).
+biome_clear :: proc(app: ^App) {
+	for s in app.cm_undo {
+		delete(s)
+	}
+	clear(&app.cm_undo)
+	for s in app.cm_redo {
+		delete(s)
+	}
+	clear(&app.cm_redo)
+	app.cm_seq = 0
+	app.cm_edited = false
+	app.cm_painting = false
+}
+
+// biome_undo_depth caps colour undo memory with the same 64MB budget rule
+// as the height layer, parameterized by image size.
+biome_undo_depth :: proc(img: ^hm.ImageRGBA) -> int {
+	px := img.width * img.height
+	if px <= 0 {
+		return PAINT_UNDO_DEPTH
+	}
+	return clamp(64 * 1024 * 1024 / (px * 4), 5, PAINT_UNDO_DEPTH)
+}
+
+// biome_reupload pushes the whole colour grid to the GPU (undo/redo paths).
+biome_reupload :: proc(app: ^App) {
+	if app.cm_img.rgba == nil || app.cm_tex.id == 0 {
+		return
+	}
+	rl.UpdateTexture(app.cm_tex, raw_data(app.cm_img.rgba))
+}
+
+// biome_reupload_rect pushes only the dirty pixel bbox (colour strokes).
+biome_reupload_rect :: proc(app: ^App, x0, y0, x1, y1: int) {
+	img := &app.cm_img
+	if img.rgba == nil || app.cm_tex.id == 0 {
+		return
+	}
+	lo_x := clamp(min(x0, x1), 0, img.width - 1)
+	hi_x := clamp(max(x0, x1), 0, img.width - 1)
+	lo_y := clamp(min(y0, y1), 0, img.height - 1)
+	hi_y := clamp(max(y0, y1), 0, img.height - 1)
+	w := hi_x - lo_x + 1
+	h := hi_y - lo_y + 1
+	buf := make([]u8, w*h*4, context.temp_allocator)
+	for y in 0 ..< h {
+		src := ((lo_y + y) * img.width + lo_x) * 4
+		copy(buf[y*w*4:], img.rgba[src:src + w*4])
+	}
+	rl.UpdateTextureRec(app.cm_tex, rl.Rectangle{f32(lo_x), f32(lo_y), f32(w), f32(h)}, raw_data(buf))
+}
+
+// biome_reload_texture rebuilds the GPU texture when the colour grid is
+// replaced wholesale (auto-biome at a new size). UpdateTexture cannot
+// change dimensions, so unload + recreate.
+biome_reload_texture :: proc(app: ^App) {
+	if app.cm_img.rgba == nil {
+		return
+	}
+	if app.cm_tex.id != 0 {
+		rl.UnloadTexture(app.cm_tex)
+	}
+	app.cm_tex = rl.LoadTextureFromImage(
+		rl.Image{
+			data = raw_data(app.cm_img.rgba),
+			width = c.int(app.cm_img.width),
+			height = c.int(app.cm_img.height),
+			mipmaps = 1,
+			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
+		},
+	)
+}
+
+// biome_begin_stroke snapshots the colour grid for undo (one push per
+// stroke) and clears the redo stack.
+biome_begin_stroke :: proc(app: ^App) {
+	if app.cm_img.rgba == nil {
+		return
+	}
+	if len(app.cm_undo) >= biome_undo_depth(&app.cm_img) {
+		old := app.cm_undo[0]
+		ordered_remove(&app.cm_undo, 0)
+		delete(old)
+	}
+	snap := make([]u8, len(app.cm_img.rgba))
+	copy(snap, app.cm_img.rgba)
+	append(&app.cm_undo, snap)
+	for s in app.cm_redo {
+		delete(s)
+	}
+	clear(&app.cm_redo)
+}
+
+// biome_scatter_dab replaces pixels in the brush disc with weighted biome
+// palette picks. Each pixel fires with probability falloff * strength, so
+// low strength is patchy and repeat passes enrich the mix.
+biome_scatter_dab :: proc(app: ^App, cx, cy: int) {
+	img := &app.cm_img
+	if img.rgba == nil {
+		return
+	}
+	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	t := f32(clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)) / 100.0
+	bi := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+	r2 := r * r
+	den := f32(r + 1)
+	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
+		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
+			dx := x - cx
+			dy := y - cy
+			dsq := dx * dx + dy * dy
+			if dsq > r2 {
+				continue
+			}
+			w := 0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)
+			if rand.float32() > w * t {
+				continue
+			}
+			pr, pg, pb := hm.biome_pick(bi, rand.int_range(0, 100))
+			o := (y * img.width + x) * 4
+			img.rgba[o] = pr
+			img.rgba[o + 1] = pg
+			img.rgba[o + 2] = pb
+		}
+	}
+}
+
+// biome_solid_dab lerps the brush disc toward the biome's dominant colour
+// (opaque base coat). Strength scales the falloff-weighted mix.
+biome_solid_dab :: proc(app: ^App, cx, cy: int) {
+	img := &app.cm_img
+	if img.rgba == nil {
+		return
+	}
+	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	t := f32(clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)) / 100.0
+	bi := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+	e := hm.BIOME_TABLE[bi]
+	r2 := r * r
+	den := f32(r + 1)
+	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
+		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
+			dx := x - cx
+			dy := y - cy
+			dsq := dx * dx + dy * dy
+			if dsq > r2 {
+				continue
+			}
+			w := (0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)) * t
+			if w <= 0 {
+				continue
+			}
+			o := (y * img.width + x) * 4
+			img.rgba[o] = u8(f32(img.rgba[o]) + (f32(e.sr) - f32(img.rgba[o])) * w)
+			img.rgba[o + 1] = u8(f32(img.rgba[o + 1]) + (f32(e.sg) - f32(img.rgba[o + 1])) * w)
+			img.rgba[o + 2] = u8(f32(img.rgba[o + 2]) + (f32(e.sb) - f32(img.rgba[o + 2])) * w)
+		}
+	}
+}
+
+biome_stamp :: proc(app: ^App, px, py: int) {
+	if app.biome_mode == .Solid {
+		biome_solid_dab(app, px, py)
+	} else {
+		biome_scatter_dab(app, px, py)
+	}
+}
+
+biome_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
+	dx := x1 - x0
+	dy := y1 - y0
+	dist := math.sqrt(f64(dx * dx + dy * dy))
+	step := max(1, app.paint_size / 3)
+	n := max(1, int(dist / f64(step)))
+	for i in 0 ..= n {
+		t := f64(i) / f64(n)
+		biome_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
+	}
+}
+
+// biome_undo_op / biome_redo_op restore colour snapshots and bump cm_seq
+// so Generate and the voxel worker pick up the restored grid.
+biome_undo_op :: proc(app: ^App) -> bool {
+	if len(app.cm_undo) == 0 || app.cm_img.rgba == nil {
+		return false
+	}
+	cur := make([]u8, len(app.cm_img.rgba))
+	copy(cur, app.cm_img.rgba)
+	append(&app.cm_redo, cur)
+	snap := pop(&app.cm_undo)
+	if len(snap) == len(app.cm_img.rgba) {
+		copy(app.cm_img.rgba, snap)
+		delete(snap)
+	} else {
+		delete(app.cm_img.rgba)
+		app.cm_img.rgba = snap
+	}
+	biome_reload_texture(app)
+	app.cm_seq += 1
+	app.cm_edited = true
+	return true
+}
+
+biome_redo_op :: proc(app: ^App) -> bool {
+	if len(app.cm_redo) == 0 || app.cm_img.rgba == nil {
+		return false
+	}
+	cur := make([]u8, len(app.cm_img.rgba))
+	copy(cur, app.cm_img.rgba)
+	append(&app.cm_undo, cur)
+	snap := pop(&app.cm_redo)
+	if len(snap) == len(app.cm_img.rgba) {
+		copy(app.cm_img.rgba, snap)
+		delete(snap)
+	} else {
+		delete(app.cm_img.rgba)
+		app.cm_img.rgba = snap
+	}
+	biome_reload_texture(app)
+	app.cm_seq += 1
+	app.cm_edited = true
+	return true
+}
+
+// biome_export offers Save-As for the edited colours (source untouched).
+biome_export :: proc(app: ^App) {
+	if app.cm_img.rgba == nil {
+		app.status = "nothing to export (no colormap)"
+		app.status_ok = false
+		return
+	}
+	if sel, ok := browse_file("Export edited colormap", app.cm_path, true); ok {
+		if hm.save_image_png(sel, app.cm_img) {
+			app.status = strings.clone(strings.concatenate({"exported ", sel}, context.temp_allocator))
+			app.status_ok = true
+		} else {
+			app.status = strings.clone(strings.concatenate({"export failed: ", sel}, context.temp_allocator))
+			app.status_ok = false
+		}
+	} else if dialog_tool() == .None {
+		app.status = "no system file dialog found (install zenity)"
+		app.status_ok = false
+	}
+}
+
+// biome_handle runs the colour stroke state machine over a canvas rect.
+// Mirrors paint_handle (movement-only stamping, resume on re-entry).
+biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
+	if app.cm_img.rgba == nil {
+		return
+	}
+	if app.paint_size < PAINT_SIZE_MIN || app.paint_strength < PAINT_STR_MIN {
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(&app.cm_img, inner)
+	mx := ui.mouse_pos.x
+	my := ui.mouse_pos.y
+	px := int(math.floor((mx - ox) / scale))
+	py := int(math.floor((my - oy) / scale))
+	valid := px >= 0 && py >= 0 && px < app.cm_img.width && py < app.cm_img.height
+
+	if ui.mouse_clicked && valid {
+		biome_begin_stroke(app)
+		app.cm_painting = true
+		app.cm_last_x = px
+		app.cm_last_y = py
+		app.cm_last_ok = true
+		biome_stamp(app, px, py)
+		sp := paint_brush_span(app)
+		biome_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
+	} else if ui.mouse_down && app.cm_painting && valid {
+		lx, ly := app.cm_last_x, app.cm_last_y
+		if !(app.cm_last_ok && px == lx && py == ly) {
+			// Held still: no movement, no stamp (prevents 60fps buildup).
+			if app.cm_last_ok {
+				biome_stamp_segment(app, lx, ly, px, py)
+			} else {
+				biome_stamp(app, px, py)
+			}
+			app.cm_last_x = px
+			app.cm_last_y = py
+			app.cm_last_ok = true
+			sp := paint_brush_span(app)
+			biome_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+		}
+	} else if ui.mouse_down && app.cm_painting && !valid {
+		// dragged off the image: keep the stroke open, resume on re-entry
+		app.cm_last_ok = false
+	}
+	if !ui.mouse_down && app.cm_painting {
+		app.cm_painting = false
+		app.cm_seq += 1
+		app.cm_edited = true
+		app.status = "painted - Generate uses edited colours"
+		app.status_ok = true
+	}
+	// Same wheel bindings as the height brush (shared Size/Str rows).
+	if point_in(ui.mouse_pos, r) {
+		if w := rl.GetMouseWheelMove(); w != 0 {
+			if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
+				app.paint_strength = clamp(app.paint_strength + int(w) * 2, PAINT_STR_MIN, PAINT_STR_MAX)
+			} else {
+				app.paint_size = clamp(app.paint_size + int(w) * 2, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+			}
+		}
+	}
+}
+
+// autobiome_apply classifies every pixel from the live heights and scatters
+// the matching natural-biome palette over the colour grid. Deterministic:
+// a fixed-seed xorshift drives all picks, so the same heights always yield
+// the same colours (byte-identical saves). One undo snapshot covers it.
+autobiome_apply :: proc(app: ^App) {
+	if app.hm_img.rgba == nil {
+		app.status = "auto-biome needs a heightmap"
+		app.status_ok = false
+		return
+	}
+	w, h := app.hm_img.width, app.hm_img.height
+	if w <= 0 || h <= 0 {
+		return
+	}
+	// Ensure a colour grid at heightmap size (create when none, replace
+	// when a file-backed one differs — the old pixels are undoable).
+	need_new := app.cm_img.rgba == nil || app.cm_img.width != w || app.cm_img.height != h
+	if need_new {
+		if app.cm_img.rgba != nil {
+			biome_begin_stroke(app)
+			delete(app.cm_img.rgba)
+		}
+		app.cm_img = hm.ImageRGBA{width = w, height = h, pixel_bytes = 4, rgba = make([]u8, w*h*4)}
+		for i in 0 ..< w * h {
+			app.cm_img.rgba[i*4] = 255
+			app.cm_img.rgba[i*4+1] = 255
+			app.cm_img.rgba[i*4+2] = 255
+			app.cm_img.rgba[i*4+3] = 255
+		}
+	} else {
+		biome_begin_stroke(app)
+	}
+	at := proc(rgba: []u8, w, h, x, y: int) -> f32 {
+		cx := clamp(x, 0, w - 1)
+		cy := clamp(y, 0, h - 1)
+		return f32(rgba[(cy*w+cx)*4]) / 255.0
+	}
+	rng := hm.BIOME_AUTO_SEED
+	for y in 0 ..< h {
+		for x in 0 ..< w {
+			h01 := at(app.hm_img.rgba, w, h, x, y)
+			// Slope from max neighbour drop (normalized height per px).
+			slope := f32(0)
+			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x+1, y)))
+			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x-1, y)))
+			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x, y+1)))
+			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x, y-1)))
+			bi := hm.biome_auto_classify(h01, slope)
+			roll := int(hm.biome_rng_next(&rng) % 100)
+			pr, pg, pb := hm.biome_pick(bi, roll)
+			o := (y * w + x) * 4
+			app.cm_img.rgba[o] = pr
+			app.cm_img.rgba[o + 1] = pg
+			app.cm_img.rgba[o + 2] = pb
+		}
+	}
+	biome_reload_texture(app)
+	app.cm_seq += 1
+	app.cm_edited = true
+	app.status = "auto-biome applied - Generate uses edited colours"
+	app.status_ok = true
 }
 
 // preview_fit maps an image onto a pane's inner rect (same math as
@@ -501,8 +891,75 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	rl.DrawCircle(c.int(cx), c.int(cy), 2, col_accent_hover)
 }
 
-// paint_editor_pane draws the docked editor column: header, tool rows,
-// and the canvas (strokes + ring on top).
+// biome_canvas draws the editable colormap fitted into the canvas rect.
+biome_canvas :: proc(app: ^App, r: Rect) {
+	draw_rect_outline(r, col_border)
+	if app.cm_img.rgba == nil {
+		draw_label("no colormap - Auto-biome creates one", r.x + 8, r.y + 8, col_text_dim)
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(&app.cm_img, inner)
+	rl.DrawTextureEx(app.cm_tex, rl.Vector2{ox, oy}, 0, scale, col_white)
+	fw := int(math.floor(f32(app.cm_img.width) * scale))
+	fh := int(math.floor(f32(app.cm_img.height) * scale))
+	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+}
+
+// biome_cursor_overlay draws the brush ring for the colour canvas.
+biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
+	if app.cm_img.rgba == nil {
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(&app.cm_img, inner)
+	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
+	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
+	if px < 0 || py < 0 || px >= app.cm_img.width || py >= app.cm_img.height {
+		return
+	}
+	cx := ox + (f32(px) + 0.5) * scale
+	cy := oy + (f32(py) + 0.5) * scale
+	rad := f32(max(1, app.paint_size)) * scale
+	if rad < 3 {
+		rad = 3
+	}
+	rl.DrawCircleLines(c.int(cx), c.int(cy), rad, col_accent_hover)
+	rl.DrawCircle(c.int(cx), c.int(cy), 2, col_accent_hover)
+}
+
+// biome_grid draws a 2-column button grid for biomes [lo, hi). Returns the
+// y below the grid. The selected biome highlights; each button gets a
+// solid-tone dot at its left edge.
+biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
+	row_h := 24
+	col_w := (r.w - 16 - 8) / 2
+	yy := y
+	x0 := r.x + 8
+	for i := lo; i < hi; i += 2 {
+		for k in 0 ..< 2 {
+			bi := i + k
+			if bi >= hi {
+				break
+			}
+			e := hm.BIOME_TABLE[bi]
+			b := Rect{x = x0 + k * (col_w + 8), y = yy, w = col_w, h = row_h}
+			bg := col_field_bg
+			fg := col_text_dim
+			if app.biome_idx == bi {
+				bg = col_accent
+				fg = col_white
+			}
+			if button(ui, b, e.name, bg, fg) {
+				app.biome_idx = bi
+			}
+			rl.DrawRectangle(c.int(b.x + 5), c.int(b.y + 6), 12, 12,
+				rl.Color{e.sr, e.sg, e.sb, 255})
+		}
+		yy += row_h + 4
+	}
+	return yy
+}
 paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	draw_rect(r, col_panel)
 	draw_rect_outline(r, col_border)
@@ -515,56 +972,131 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 
 	y := r.y + 34
+	// Height | Colour tabs (shared Size/Str rows below).
+	tab_names := [2]string{"Height", "Colour"}
+	for i in 0 ..< 2 {
+		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.paint_target == Paint_Target(i) {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, tab_names[i], bg, fg) {
+			app.paint_target = Paint_Target(i)
+		}
+	}
+	y += 30
 	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 	y += 30
 	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX)
 	y += 30
 
-	mode_names := [4]string{"Raise", "Lower", "Smudge", "Noise"}
-	mode_w := (r.w - 16 - 12) / 4
-	for i in 0 ..< 4 {
-		b := Rect{x = r.x + 8 + i * (mode_w + 4), y = y, w = mode_w, h = 24}
+	if app.paint_target == .Height {
+		mode_names := [4]string{"Raise", "Lower", "Smudge", "Noise"}
+		mode_w := (r.w - 16 - 12) / 4
+		for i in 0 ..< 4 {
+			b := Rect{x = r.x + 8 + i * (mode_w + 4), y = y, w = mode_w, h = 24}
+			bg := col_field_bg
+			fg := col_text_dim
+			if app.paint_mode == Paint_Mode(i) {
+				bg = col_accent
+				fg = col_white
+			}
+			if button(ui, b, mode_names[i], bg, fg) {
+				app.paint_mode = Paint_Mode(i)
+			}
+		}
+		y += 30
+
+		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+			if !paint_undo_op(app) {
+				app.status = "nothing to undo"
+				app.status_ok = false
+			}
+		}
+		if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
+			if !paint_redo_op(app) {
+				app.status = "nothing to redo"
+				app.status_ok = false
+			}
+		}
+		y += 30
+
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+			paint_export(app)
+		}
+		if app.edited {
+			draw_label("*edited", r.x + 126, y + 4, col_warn)
+		}
+		y += 30
+		draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+		y += 20
+
+		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
+		if canvas.h < 100 {
+			return
+		}
+		paint_canvas(app, canvas)
+		paint_handle(ui, app, canvas)
+		paint_cursor_overlay(ui, app, canvas)
+		return
+	}
+
+	// --- Colour tab: Scatter/Solid, biome grid, auto-biome ---------------
+	bmode_names := [2]string{"Scatter", "Solid"}
+	for i in 0 ..< 2 {
+		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
-		if app.paint_mode == Paint_Mode(i) {
+		if app.biome_mode == Biome_Mode(i) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, mode_names[i], bg, fg) {
-			app.paint_mode = Paint_Mode(i)
+		if button(ui, b, bmode_names[i], bg, fg) {
+			app.biome_mode = Biome_Mode(i)
 		}
+	}
+	if button(ui, Rect{x = r.x + 188, y = y, w = 110, h = 24}, "Auto-biome", col_field_bg, col_text) {
+		autobiome_apply(app)
 	}
 	y += 30
 
+	// Biome grid: 2 columns under section headers. Dots preview the tone.
+	draw_label("Natural", r.x + 8, y, col_text_dim)
+	y += 18
+	y = biome_grid(ui, app, r, y, 0, 16)
+	draw_label("Exotic", r.x + 8, y, col_text_dim)
+	y += 18
+	y = biome_grid(ui, app, r, y, 16, hm.BIOME_COUNT)
+
 	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
-		if !paint_undo_op(app) {
+		if !biome_undo_op(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
 	}
 	if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
-		if !paint_redo_op(app) {
+		if !biome_redo_op(app) {
 			app.status = "nothing to redo"
 			app.status_ok = false
 		}
 	}
-	y += 30
-
-	if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
-		paint_export(app)
+	if button(ui, Rect{x = r.x + 180, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+		biome_export(app)
 	}
-	if app.edited {
-		draw_label("*edited", r.x + 126, y + 4, col_warn)
+	if app.cm_edited {
+		draw_label("*edited", r.x + 298, y + 4, col_warn)
 	}
 	y += 30
 	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
 	y += 20
 
 	canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
-	if canvas.h < 100 {
+	if canvas.h < 60 {
 		return
 	}
-	paint_canvas(app, canvas)
-	paint_handle(ui, app, canvas)
-	paint_cursor_overlay(ui, app, canvas)
+	biome_canvas(app, canvas)
+	biome_handle(ui, app, canvas)
+	biome_cursor_overlay(ui, app, canvas)
 }

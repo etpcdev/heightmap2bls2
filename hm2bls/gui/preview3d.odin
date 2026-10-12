@@ -99,6 +99,11 @@ Voxel_Job :: struct {
 	ov_rgba:         []u8,
 	ov_w:            int,
 	ov_h:            int,
+	// Biome-brush snapshot: same idea for the edited colormap RGBA.
+	use_cm_override: bool,
+	cm_rgba:         []u8,
+	cm_w:            int,
+	cm_h:            int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
@@ -288,6 +293,10 @@ voxel_worker :: proc(data: rawptr) {
 	if job.use_hm_override && job.ov_rgba != nil {
 		ov = hm.ImageRGBA{width = job.ov_w, height = job.ov_h, pixel_bytes = 4, rgba = job.ov_rgba}
 	}
+	cmov := hm.ImageRGBA{}
+	if job.use_cm_override && job.cm_rgba != nil {
+		cmov = hm.ImageRGBA{width = job.cm_w, height = job.cm_h, pixel_bytes = 4, rgba = job.cm_rgba}
+	}
 	pv, ok := hm.preview_compute(
 		job.hm_path, job.cm_path, job.cs_path,
 		job.target_w, job.target_l, job.max_z, job.step,
@@ -296,10 +305,15 @@ voxel_worker :: proc(data: rawptr) {
 		job.print_name,
 		job.full_w, job.full_h,
 		ov, job.use_hm_override,
+		cmov, job.use_cm_override,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
 		job.ov_rgba = nil
+	}
+	if job.cm_rgba != nil {
+		delete(job.cm_rgba)
+		job.cm_rgba = nil
 	}
 	job.pv = pv
 	job.ok = ok
@@ -347,6 +361,14 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 		job.ov_rgba = make([]u8, len(app.hm_img.rgba))
 		copy(job.ov_rgba, app.hm_img.rgba)
 	}
+	// Biome-brush snapshot: clone the live-edited colours the same way.
+	if app.cm_seq > 0 && app.cm_img.rgba != nil {
+		job.use_cm_override = true
+		job.cm_w = app.cm_img.width
+		job.cm_h = app.cm_img.height
+		job.cm_rgba = make([]u8, len(app.cm_img.rgba))
+		copy(job.cm_rgba, app.cm_img.rgba)
+	}
 	app.pv_job = job
 	app.pv_thread = thread.create_and_start_with_data(job, voxel_worker)
 	app.pv_busy = true
@@ -385,6 +407,9 @@ voxel_finish :: proc(app: ^App) {
 	delete(job.print_name)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
+	}
+	if job.cm_rgba != nil {
+		delete(job.cm_rgba)
 	}
 	free(job)
 }

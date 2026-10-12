@@ -1,0 +1,131 @@
+package utils
+
+// Biome painting palettes: real-world RGB values go in, the pipeline's
+// colorset nearest-match sorts out what the save actually gets. Each biome
+// is a weighted pick list (weights sum to 100, enforced by convention) plus
+// a dominant colour for Solid base-coat mode.
+
+Biome_Entry :: struct {
+	name:   string,
+	exotic: bool,
+	n:      int,
+	r:      [6]u8,
+	g:      [6]u8,
+	b:      [6]u8,
+	w:      [6]int,
+	sr:     u8,
+	sg:     u8,
+	sb:     u8,
+}
+
+BIOME_COUNT :: 28
+
+// Naturals 0-15, exotics 16-27. Auto-biome only draws from the naturals.
+BIOME_GRASS     :: 0
+BIOME_MEADOW    :: 1
+BIOME_TEMPERATE :: 2
+BIOME_PINE      :: 3
+BIOME_JUNGLE    :: 4
+BIOME_SAVANNA   :: 5
+BIOME_BEACH     :: 6
+BIOME_DUNES     :: 7
+BIOME_TUNDRA    :: 8
+BIOME_SNOW      :: 9
+BIOME_SWAMP     :: 10
+BIOME_VOLCANIC  :: 11
+BIOME_SCREE     :: 12
+BIOME_CANYON    :: 13
+BIOME_MOOR      :: 14
+BIOME_RIVERBANK :: 15
+
+BIOME_TABLE := [BIOME_COUNT]Biome_Entry{
+	{name = "Grasslands", n = 6, r = {106, 78, 123, 169, 139, 154}, g = {168, 138, 194, 184, 111, 154}, b = {79, 58, 94, 106, 71, 154}, w = {35, 25, 15, 12, 9, 4}, sr = 106, sg = 168, sb = 79},
+	{name = "Meadow", n = 6, r = {95, 123, 63, 242, 244, 46}, g = {191, 215, 154, 213, 244, 125}, b = {74, 71, 52, 75, 236, 50}, w = {30, 25, 20, 8, 7, 10}, sr = 95, sg = 191, sb = 74},
+	{name = "Temperate", n = 6, r = {45, 58, 92, 93, 122, 122}, g = {90, 125, 138, 64, 98, 122}, b = {39, 46, 60, 55, 48, 122}, w = {30, 25, 15, 12, 12, 6}, sr = 45, sg = 90, sb = 39},
+	{name = "Pine", n = 5, r = {31, 46, 107, 74, 74, 0}, g = {77, 107, 74, 55, 122, 0}, b = {46, 52, 47, 40, 58, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 31, sg = 77, sb = 46},
+	{name = "Jungle", n = 5, r = {30, 52, 21, 123, 92, 0}, g = {138, 179, 122, 215, 74, 0}, b = {58, 74, 58, 71, 47, 0}, w = {30, 25, 20, 12, 13, 0}, sr = 30, sg = 138, sb = 58},
+	{name = "Savanna", n = 5, r = {194, 184, 122, 154, 107, 0}, g = {169, 147, 143, 112, 78, 0}, b = {75, 63, 63, 64, 46, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 194, sg = 169, sb = 75},
+	{name = "Beach", n = 5, r = {232, 223, 242, 248, 196, 0}, g = {216, 201, 232, 244, 168, 0}, b = {160, 138, 192, 232, 120, 0}, w = {35, 25, 20, 10, 10, 0}, sr = 232, sg = 216, sb = 160},
+	{name = "Dunes", n = 5, r = {224, 212, 196, 168, 154, 0}, g = {185, 165, 143, 120, 138, 0}, b = {106, 90, 69, 56, 112, 0}, w = {35, 30, 20, 10, 5, 0}, sr = 224, sg = 185, sb = 106},
+	{name = "Tundra", n = 5, r = {200, 168, 122, 138, 232, 0}, g = {208, 184, 154, 143, 236, 0}, b = {184, 152, 106, 138, 232, 0}, w = {30, 25, 15, 12, 18, 0}, sr = 200, sg = 208, sb = 184},
+	{name = "Snowfield", n = 5, r = {244, 232, 200, 168, 122, 0}, g = {248, 238, 216, 208, 128, 0}, b = {250, 242, 232, 232, 136, 0}, w = {40, 25, 15, 10, 10, 0}, sr = 244, sg = 248, sb = 250},
+	{name = "Swamp", n = 5, r = {74, 58, 90, 122, 46, 0}, g = {107, 90, 78, 143, 64, 0}, b = {58, 74, 56, 74, 56, 0}, w = {30, 20, 20, 15, 15, 0}, sr = 74, sg = 107, sb = 58},
+	{name = "Volcanic", n = 5, r = {46, 90, 74, 200, 122, 0}, g = {46, 90, 46, 184, 46, 0}, b = {52, 96, 40, 74, 32, 0}, w = {35, 25, 15, 10, 15, 0}, sr = 46, sg = 46, sb = 52},
+	{name = "Scree", n = 5, r = {138, 110, 168, 138, 122, 0}, g = {138, 110, 168, 116, 154, 0}, b = {138, 110, 168, 96, 90, 0}, w = {30, 25, 20, 15, 10, 0}, sr = 138, sg = 138, sb = 138},
+	{name = "Canyon", n = 5, r = {184, 168, 200, 216, 122, 0}, g = {92, 78, 120, 160, 64, 0}, b = {56, 48, 72, 104, 48, 0}, w = {30, 25, 20, 15, 10, 0}, sr = 184, sg = 92, sb = 56},
+	{name = "Moor", n = 5, r = {122, 90, 74, 106, 126, 0}, g = {90, 122, 56, 138, 126, 0}, b = {138, 58, 40, 74, 120, 0}, w = {25, 30, 20, 15, 10, 0}, sr = 90, sg = 122, sb = 58},
+	{name = "Riverbank", n = 5, r = {107, 78, 94, 154, 200, 0}, g = {81, 58, 138, 154, 176, 0}, b = {56, 40, 62, 144, 136, 0}, w = {30, 20, 20, 15, 15, 0}, sr = 107, sg = 81, sb = 56},
+	{name = "Mars", n = 5, r = {193, 168, 216, 94, 232, 0}, g = {68, 58, 122, 36, 168, 0}, b = {46, 36, 74, 24, 120, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 193, sg = 68, sb = 46, exotic = true},
+	{name = "Burned", n = 5, r = {30, 74, 232, 74, 200, 0}, g = {30, 74, 84, 42, 191, 0}, b = {34, 80, 32, 26, 168, 0}, w = {35, 25, 8, 17, 15, 0}, sr = 30, sg = 30, sb = 34, exotic = true},
+	{name = "Ash waste", n = 5, r = {138, 106, 168, 58, 200, 0}, g = {133, 101, 163, 56, 184, 0}, b = {128, 96, 156, 53, 74, 0}, w = {35, 25, 20, 15, 5, 0}, sr = 138, sg = 133, sb = 128, exotic = true},
+	{name = "Alien jungle", n = 5, r = {0, 0, 94, 122, 58, 0}, g = {184, 122, 242, 74, 42, 0}, b = {154, 104, 200, 154, 90, 0}, w = {30, 25, 12, 13, 20, 0}, sr = 0, sg = 184, sb = 154, exotic = true},
+	{name = "Alien desert", n = 5, r = {154, 122, 200, 74, 94, 0}, g = {106, 74, 168, 42, 242, 0}, b = {200, 168, 232, 106, 232, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 154, sg = 106, sb = 200, exotic = true},
+	{name = "Fungal", n = 5, r = {200, 232, 242, 58, 90, 0}, g = {58, 216, 232, 154, 58, 0}, b = {74, 184, 216, 138, 74, 0}, w = {25, 20, 15, 15, 25, 0}, sr = 200, sg = 58, sb = 74, exotic = true},
+	{name = "Crystal", n = 5, r = {94, 154, 232, 58, 184, 0}, g = {216, 94, 232, 58, 242, 0}, b = {242, 242, 242, 74, 255, 0}, w = {25, 20, 20, 25, 10, 0}, sr = 94, sg = 216, sb = 242, exotic = true},
+	{name = "Lava field", n = 5, r = {26, 58, 242, 255, 90, 0}, g = {26, 42, 84, 184, 90, 0}, b = {30, 36, 26, 74, 96, 0}, w = {40, 20, 15, 8, 17, 0}, sr = 26, sg = 26, sb = 30, exotic = true},
+	{name = "Toxic", n = 5, r = {122, 58, 232, 74, 138, 0}, g = {216, 168, 232, 90, 74, 0}, b = {26, 74, 58, 42, 26, 0}, w = {30, 20, 12, 23, 15, 0}, sr = 122, sg = 216, sb = 26, exotic = true},
+	{name = "Ice planet", n = 5, r = {168, 232, 42, 216, 58, 0}, g = {232, 244, 106, 242, 74, 0}, b = {242, 250, 154, 255, 90, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 168, sg = 232, sb = 242, exotic = true},
+	{name = "Blood marsh", n = 5, r = {122, 58, 200, 74, 216, 0}, g = {20, 10, 106, 42, 207, 0}, b = {32, 18, 90, 42, 192, 0}, w = {30, 25, 12, 20, 13, 0}, sr = 122, sg = 20, sb = 32, exotic = true},
+	{name = "Graveyard", n = 5, r = {122, 74, 74, 184, 46, 0}, g = {122, 107, 64, 184, 46, 0}, b = {114, 58, 56, 172, 52, 0}, w = {30, 20, 25, 15, 10, 0}, sr = 122, sg = 122, sb = 114, exotic = true},
+}
+
+// biome_pick resolves a weighted palette entry. roll should be uniform in
+// [0, 100); out-of-range biome indices fall back to entry 0.
+biome_pick :: proc(biome_idx: int, roll: int) -> (r, g, b: u8) {
+	bi := clamp(biome_idx, 0, BIOME_COUNT - 1)
+	e := BIOME_TABLE[bi]
+	acc := 0
+	for i in 0 ..< e.n {
+		acc += e.w[i]
+		if roll < acc {
+			return e.r[i], e.g[i], e.b[i]
+		}
+	}
+	return e.r[0], e.g[0], e.b[0]
+}
+
+// biome_rng is a tiny xorshift64* for deterministic auto-biome scatter
+// (manual painting uses the global RNG; auto-biome must be byte-identical
+// across runs, so it carries its own seeded state, no context dependency).
+biome_rng_next :: proc(state: ^u64) -> u32 {
+	x := state^
+	x ~= x >> 12
+	x ~= x << 25
+	x ~= x >> 27
+	state^ = x
+	return u32(x * 0x2545F4914F6CDD1D)
+}
+
+BIOME_AUTO_SEED :: u64(0x9E3779B97F4A7C15)
+BIOME_SLOPE_ROCK :: f32(0.12) // normalized height drop per px that forces scree
+
+// biome_auto_classify maps a normalized height + slope to a natural biome
+// table index. Steep cells become scree at any altitude; otherwise bands
+// run beach -> grass/swamp -> temperate -> pine -> tundra -> scree -> snow.
+biome_auto_classify :: proc(h01, slope: f32) -> int {
+	if slope > BIOME_SLOPE_ROCK {
+		return BIOME_SCREE
+	}
+	if h01 < 0.15 {
+		return BIOME_BEACH
+	}
+	if h01 < 0.30 {
+		if slope < 0.02 {
+			return BIOME_SWAMP
+		}
+		return BIOME_GRASS
+	}
+	if h01 < 0.45 {
+		return BIOME_TEMPERATE
+	}
+	if h01 < 0.60 {
+		return BIOME_PINE
+	}
+	if h01 < 0.75 {
+		return BIOME_TUNDRA
+	}
+	if h01 < 0.88 {
+		return BIOME_SCREE
+	}
+	return BIOME_SNOW
+}

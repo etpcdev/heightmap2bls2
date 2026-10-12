@@ -141,6 +141,19 @@ App :: struct {
 	edited:         bool,
 	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
 	paint_redo:     [dynamic][]u8,
+
+	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
+	paint_target:   Paint_Target, // Height or Colour canvas in the editor
+	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
+	biome_idx:      int, // selected biome table index
+	cm_painting:    bool, // colour stroke in progress
+	cm_last_x:      int,
+	cm_last_y:      int,
+	cm_last_ok:     bool,
+	cm_seq:         int, // colour strokes; >0 = edited colours feed Generate/preview
+	cm_edited:      bool,
+	cm_undo:        [dynamic][]u8,
+	cm_redo:        [dynamic][]u8,
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -279,6 +292,8 @@ app_free :: proc(app: ^App) {
 	paint_clear(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
+	delete(app.cm_undo)
+	delete(app.cm_redo)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -363,8 +378,24 @@ refresh_previews :: proc(app: ^App) {
 	}
 	if app.cm_path != app.cm_loaded {
 		if app.cm_path == "" {
+			// Colormap gone: drop colour edits too (same rule as heights).
+			biome_clear(app)
+			if app.cm_img.rgba != nil {
+				delete(app.cm_img.rgba)
+				app.cm_img = {}
+			}
+			if app.cm_tex.id != 0 {
+				rl.UnloadTexture(app.cm_tex)
+				app.cm_tex = {}
+			}
 			app.cm_loaded = ""
 		} else {
+			// New colormap: colour edits belong to the old grid.
+			biome_clear(app)
+			if app.cm_img.rgba != nil {
+				delete(app.cm_img.rgba)
+				app.cm_img = {}
+			}
 			load_texture(app, 1, app.cm_path)
 			app.cm_loaded = app.cm_path
 		}
@@ -394,21 +425,24 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+		// Undo targets the active tab's layer (Height or Colour).
+		undo_op := paint_undo_op if app.paint_target == .Height else biome_undo_op
+		redo_op := paint_redo_op if app.paint_target == .Height else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
 			if shift {
-				if !paint_redo_op(app) {
+				if !redo_op(app) {
 					app.status = "nothing to redo"
 					app.status_ok = false
 				}
 			} else {
-				if !paint_undo_op(app) {
+				if !undo_op(app) {
 					app.status = "nothing to undo"
 					app.status_ok = false
 				}
 			}
 		} else if rl.IsKeyPressed(rl.KeyboardKey.Y) {
-			if !paint_redo_op(app) {
+			if !redo_op(app) {
 				app.status = "nothing to redo"
 				app.status_ok = false
 			}
@@ -591,7 +625,7 @@ frame :: proc(app: ^App) {
 		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg) {
 			paint_set_open(app, !app.paint_open)
 		}
-		if app.edited {
+		if app.edited || app.cm_edited {
 			draw_label("*edited", preview.x + 128, preview.y + 7, col_warn)
 		}
 		top_h := preview.h * 36 / 100
@@ -619,12 +653,12 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%t",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%t",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name, app.paint_seq, app.pv_shade)
+		app.print_name, app.paint_seq, app.cm_seq, app.pv_shade)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -854,14 +888,20 @@ generate_bls :: proc(app: ^App) {
 		params.use_hm_override = true
 		params.hm_override = app.hm_img
 	}
+	// Biome-brush edits feed generation the same way (resampled to WxH
+	// inside generate); the source file on disk is never touched.
+	if app.cm_seq > 0 && app.cm_img.rgba != nil {
+		params.use_cm_override = true
+		params.cm_override = app.cm_img
+	}
 	start := time.now()
 	status, ok := hm.generate(params)
 	secs := time.duration_seconds(time.since(start))
 	app.gen_secs = secs
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
-	if params.use_hm_override {
-		// Visible proof the painted grid (not the disk file) was used.
+	if params.use_hm_override || params.use_cm_override {
+		// Visible proof the edited grids (not the disk files) were used.
 		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
 	}
 	app.status = strings.clone(short)

@@ -31,6 +31,9 @@ Generate_Params :: struct {
 	// grid (resampled to target dims) instead of reloading hm_path.
 	hm_override:     ImageRGBA,
 	use_hm_override: bool,
+	// Biome-brush override: same idea for colours (resampled to WxH).
+	cm_override:     ImageRGBA,
+	use_cm_override: bool,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -66,13 +69,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		), false
 	}
 
-	// --- load colormap at heightmap size ---
-	if p.cm_path == "" {
+	// --- load colormap at heightmap size (or take the biome override) ---
+	if p.cm_path == "" && !(p.use_cm_override && p.cm_override.rgba != nil) {
 		return "no colormap selected", false
 	}
-	cm_img, cm_ok := load_image_rgba(p.cm_path, i32(w), i32(h))
-	if !cm_ok {
-		return fmt.tprintf("cannot load colormap: %s", p.cm_path), false
+	cm_img: ImageRGBA
+	if p.use_cm_override && p.cm_override.rgba != nil {
+		cm_img = resize_image_rgba(p.cm_override, w, h)
+	} else {
+		loaded, cm_ok := load_image_rgba(p.cm_path, i32(w), i32(h))
+		if !cm_ok {
+			return fmt.tprintf("cannot load colormap: %s", p.cm_path), false
+		}
+		cm_img = loaded
 	}
 	defer delete(cm_img.rgba)
 	if cm_img.width != w || cm_img.height != h {
