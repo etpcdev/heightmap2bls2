@@ -798,7 +798,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   smoke clean, user approved in-app. Branch deleted; main clean.
 
 - 2026-10-12 (47): procedural map menu (branch feat/proc-menu,
-  merged to main, PROCMERGE): Make tab with Theme dropdown (28,
+  merged to main, c953cab): Make tab with Theme dropdown (28,
   modal), Seed+Dice, Size, Scale/Octaves/Erosion(droplets)/Sea
   sliders, Generate + one-press Undo; PROC_RECIPES landforms for all
   28 biomes (fBm/ridged/warp/terrace/dunes/cone-crater/islands/
