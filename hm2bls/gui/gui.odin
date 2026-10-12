@@ -529,9 +529,7 @@ Root_Target :: enum {
 // one path from it: config/server/colorSet.txt or saves/map.bls. Missing
 // files are reported in the status line; nothing is changed on cancel.
 apply_blockland_root :: proc(app: ^App, target: Root_Target) {
-	log.infof("root button: target=%v", target)
 	root, ok := browse_dir("Select Blockland root folder", "")
-	log.infof("root dialog: ok=%v root=%s", ok, root)
 	if !ok {
 		if dialog_tool() == .None {
 			app.status = "no system folder dialog found (install zenity)"
@@ -579,13 +577,11 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	}
 	if target == .Colorset {
 		app.cs_path = strings.clone(cand, context.allocator)
-		log.infof("root accept: colorset=%s", cand)
 		app.cs_cursor = len(app.cs_path)
 		app.status = strings.clone(fmt.tprintf("colorset: %s", filepath.base(cand)), context.allocator)
 		app.status_ok = true
 	} else {
 		app.out_path = strings.clone(cand, context.allocator)
-		log.infof("root accept: output=%s", cand)
 		app.out_cursor = len(app.out_path)
 		app.status = strings.clone(fmt.tprintf("output: %s/%s", filepath.base(filepath.dir(cand)), filepath.base(cand)), context.allocator)
 		app.status_ok = true
