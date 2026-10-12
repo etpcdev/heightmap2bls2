@@ -829,7 +829,17 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 						if nc < 0 || nc >= w || nr < 0 || nr >= h {
 							continue
 						}
-						nh := heights[nr*w+nc]
+						nidx := nr*w + nc
+						nh := heights[nidx]
+						// Corner tops are partial-footprint (sloped/open
+						// sides): a taller neighbour stopping at the corner
+						// surface leaves a vertical slit alongside the
+						// corner body. Extend high neighbours down to the
+						// corner piece bottom so their full-footprint
+						// filler walls overlap the filler below the corner.
+						if top_kind[nidx] == MT_CORNER {
+							nh = top_pbottom[nidx]
+						}
 						if nh < pbot {
 							if n := (pbot - nh + step - 1) / step + 1; n > best {
 								best = n
