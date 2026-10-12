@@ -12,13 +12,17 @@ import hm "../utils"
 // vertex-coloured from the mapped colours. Rebuilt only on refresh (see
 // refresh_voxel), drawn every frame. Slopes show as steps by design.
 
-// voxel_y maps a preview-grid height (plates) to world units. This is a
-// deliberately exaggerated preview scale (height * step / 3), NOT the true
-// in-game plate pitch (0.2 units): true scale renders wide maps nearly
-// flat and hides the relief the sliders control.
-voxel_y :: proc(plates, step: int) -> f32 {
+// voxel_y maps a preview-grid height (plates) to world units. Deliberately
+// exaggerated, NOT the true 0.2 plate pitch: modTer uses height * step / 3
+// while classic presets render one third of that — at the same divisor
+// their narrow cells looked like a wall next to modTer's panorama.
+voxel_y :: proc(plates, step: int, is_modter: bool) -> f32 {
 	s := max(step, 1)
-	return f32(plates) * f32(s) / 3.0
+	y := f32(plates) * f32(s) / 3.0
+	if !is_modter {
+		y /= 3.0
+	}
+	return y
 }
 
 // voxel_pitch mirrors the pipeline: one cell = one small brick, world pitch
@@ -82,6 +86,7 @@ voxel_upload :: proc(app: ^App) {
 		return hs[row*w+col]
 	}
 	// Count quads first so the allocation is exact.
+	is_mod := hm.preset_is_modter(app.preset)
 	quads := w * h // tops
 	for row in 0 ..< h {
 		for col in 0 ..< w {
@@ -117,7 +122,7 @@ voxel_upload :: proc(app: ^App) {
 	for row in 0 ..< h {
 		for col in 0 ..< w {
 			hv := app.pv.heights[row*w+col]
-			y := voxel_y(hv, app.step)
+			y := voxel_y(hv, app.step, is_mod)
 			x0 := ox + f32(col) * pitch
 			x1 := x0 + pitch
 			z0 := oz + f32(row) * pitch
@@ -129,25 +134,25 @@ voxel_upload :: proc(app: ^App) {
 				0, 1, 0, r, g, b)
 			// sides where a neighbour is lower (OOB counts as 0: skirt)
 			if nh := at(app.pv.heights, w, h, col+1, row); hv > nh {
-				ny := voxel_y(nh, app.step)
+				ny := voxel_y(nh, app.step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z1, x1, ny, z0, x1, y, z0, x1, y, z1,
 					1, 0, 0, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col-1, row); hv > nh {
-				ny := voxel_y(nh, app.step)
+				ny := voxel_y(nh, app.step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z0, x0, ny, z1, x0, y, z1, x0, y, z0,
 					-1, 0, 0, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col, row+1); hv > nh {
-				ny := voxel_y(nh, app.step)
+				ny := voxel_y(nh, app.step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z1, x1, ny, z1, x1, y, z1, x0, y, z1,
 					0, 0, 1, r, g, b)
 			}
 			if nh := at(app.pv.heights, w, h, col, row-1); hv > nh {
-				ny := voxel_y(nh, app.step)
+				ny := voxel_y(nh, app.step, is_mod)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z0, x0, ny, z0, x0, y, z0, x1, y, z0,
 					0, 0, -1, r, g, b)
@@ -172,7 +177,7 @@ voxel_upload :: proc(app: ^App) {
 	if !app.pv_cam_set {
 		maxh := f32(0)
 		for v in app.pv.heights {
-			maxh = max(maxh, voxel_y(v, app.step))
+			maxh = max(maxh, voxel_y(v, app.step, is_mod))
 		}
 		app.pv_target = rl.Vector3{0, maxh * 0.5, 0}
 		span := max(f32(w), f32(h)) * pitch

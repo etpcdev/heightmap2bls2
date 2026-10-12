@@ -520,6 +520,12 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   the projection "restore" captured state AFTER BeginMode3D, reinstalling
   perspective into the 2D path — now captured before. Verified via
   screenshot: panel + 2D previews + centred 64x map with margin.
+- 2026-10-12 (25): classic preview too tall (branch feat/voxel-preview,
+  UNMERGED): at the shared height*step/3 scale the narrow classic cells
+  profiled like a wall next to modTer's panorama. `voxel_y` takes the
+  preset now: classic renders another third (height*step/9), modTer keeps
+  height*step/3. Verified via screenshot at Default: bbox centred within
+  2% of pane centre.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
