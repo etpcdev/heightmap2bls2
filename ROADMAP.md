@@ -141,6 +141,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   so start-dirs hold by construction; the optional recents list was
   never missed — re-propose only if it is.
 
+### Queued next (own branches)
+- [ ] **Preset/image separation** (S): switching presets (or Reset) must
+  not touch the loaded heightmap/colormap; per-preview reset buttons
+  (corner of each 2D preview) restore the shipped defaults instead.
+  Acceptance: preset hop keeps current images, each image resets alone.
+
 ## Explicitly dropped (do not re-propose)
 
 - **Batch export profiles**: superseded by JSON presets (named,
