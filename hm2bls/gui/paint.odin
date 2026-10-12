@@ -30,6 +30,24 @@ paint_wheel_step :: proc(size: int) -> int {
 ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
 ID_PAINT_FLAT :: 22
+ID_PROC_SEED  :: 23
+ID_PROC_SCALE :: 24
+ID_PROC_OCT   :: 25
+ID_PROC_ER    :: 26
+ID_PROC_SEA   :: 27
+
+PROC_SIZE_MIN :: 16
+PROC_SIZE_MAX :: 1024
+PROC_SEED_MAX :: 999999999
+PROC_SCALE_MIN :: 1
+PROC_SCALE_MAX :: 8
+PROC_OCT_MIN  :: 1
+PROC_OCT_MAX  :: 8
+PROC_ER_MIN   :: 0
+PROC_ER_MAX   :: 60
+PROC_ER_DROPS :: 2000 // droplets per Erosion slider unit (max 120k)
+PROC_SEA_MIN  :: 0
+PROC_SEA_MAX  :: 100
 
 PAINT_FLAT_MIN :: 0
 PAINT_FLAT_MAX :: 255
@@ -58,11 +76,13 @@ Paint_Mode :: enum {
 	Flat,
 }
 
-// Paint_Target selects which layer the editor canvas paints: Height edits
-// app.hm_img (terrain), Colour edits app.cm_img (biome colours).
+// Paint_Target selects the editor tab: Height edits app.hm_img
+// (terrain), Colour edits app.cm_img (biome colours), Make generates
+// both grids from scratch (procedural, seeded).
 Paint_Target :: enum {
 	Height,
 	Colour,
+	Make,
 }
 
 // Biome_Mode selects the colour dab behaviour: Scatter replaces pixels
@@ -146,9 +166,9 @@ biome_reupload_rect :: proc(app: ^App, x0, y0, x1, y1: int) {
 
 // biome_reload_texture rebuilds the GPU texture when the colour grid is
 // replaced wholesale (auto-biome at a new size). UpdateTexture cannot
-// change dimensions, so unload + recreate.
+// change dimensions, so unload + recreate. Headless-safe (see above).
 biome_reload_texture :: proc(app: ^App) {
-	if app.cm_img.rgba == nil {
+	if app.cm_img.rgba == nil || !rl.IsWindowReady() {
 		return
 	}
 	if app.cm_tex.id != 0 {
@@ -466,6 +486,221 @@ autobiome_apply :: proc(app: ^App) {
 	app.status_ok = true
 }
 
+// paint_reload_texture rebuilds the height GPU texture when the grid is
+// replaced wholesale (procedural generation at a new size). Mirrors
+// biome_reload_texture: UpdateTexture cannot change dimensions.
+// Headless-safe: no window means no GL upload (grids stay testable).
+paint_reload_texture :: proc(app: ^App) {
+	if app.hm_img.rgba == nil || !rl.IsWindowReady() {
+		return
+	}
+	if app.hm_tex.id != 0 {
+		rl.UnloadTexture(app.hm_tex)
+	}
+	app.hm_tex = rl.LoadTextureFromImage(
+		rl.Image{
+			data = raw_data(app.hm_img.rgba),
+			width = c.int(app.hm_img.width),
+			height = c.int(app.hm_img.height),
+			mipmaps = 1,
+			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
+		},
+	)
+}
+
+// procgen_apply builds a heightmap + colormap from scratch: the selected
+// biome's recipe (landforms) drives seeded fBm/ridged heights, droplet
+// hydraulic erosion carves valleys, a talus finish stabilizes slopes,
+// then themed auto-biome colours scatter from the proc seed. Both grids
+// are undoable (one snapshot per layer). Deterministic: the same
+// settings always yield the same grids (byte-identical saves).
+procgen_apply :: proc(app: ^App) {
+	size := clamp(app.proc_size, PROC_SIZE_MIN, PROC_SIZE_MAX)
+	recipe := hm.PROC_RECIPES[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)]
+	sea_user := (50 - f32(clamp(app.proc_sea, PROC_SEA_MIN, PROC_SEA_MAX))) / 50 * 0.2
+	hs := hm.procgen_heights2(size, app.proc_seed, recipe, app.proc_octaves,
+		f32(clamp(app.proc_scale, PROC_SCALE_MIN, PROC_SCALE_MAX)) / 3, sea_user)
+	defer delete(hs)
+	hm.proc_erode_droplets(hs, size, size,
+		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX) * PROC_ER_DROPS,
+		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
+	hm.proc_erode(hs, size, size, 5)
+	// Normalize only when peaks clip (keeps sea floors below 0 so
+	// islands/basins still read as waterlines).
+	mx := hs[0]
+	for v in hs {
+		mx = max(mx, v)
+	}
+	if mx > 1 {
+		for i in 0 ..< len(hs) {
+			hs[i] /= mx
+		}
+	}
+
+	// Heights: snapshot the old grid when one exists, then swap.
+	if app.hm_img.rgba != nil {
+		paint_begin_stroke(app)
+		delete(app.hm_img.rgba)
+	}
+	app.hm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4)}
+	for i in 0 ..< size * size {
+		v := u8(clamp(int(hs[i] * 255 + 0.5), 0, 255))
+		o := i * 4
+		app.hm_img.rgba[o] = v
+		app.hm_img.rgba[o+1] = v
+		app.hm_img.rgba[o+2] = v
+		app.hm_img.rgba[o+3] = 255
+	}
+	paint_reload_texture(app)
+	app.paint_seq += 1
+	app.edited = true
+
+	// Colours: themed auto-biome over the new heights (same classify
+	// rules as Auto-biome, scatter seeded from the proc seed).
+	if app.cm_img.rgba != nil {
+		biome_begin_stroke(app)
+		delete(app.cm_img.rgba)
+	}
+	app.cm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4)}
+	at := proc(h: []f32, w, hgt, x, y: int) -> f32 {
+		return h[clamp(y, 0, hgt-1) * w + clamp(x, 0, w-1)]
+	}
+	rng := u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345
+	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+	for y in 0 ..< size {
+		for x in 0 ..< size {
+			h01 := at(hs, size, size, x, y)
+			slope := f32(0)
+			slope = max(slope, abs(h01 - at(hs, size, size, x+1, y)))
+			slope = max(slope, abs(h01 - at(hs, size, size, x-1, y)))
+			slope = max(slope, abs(h01 - at(hs, size, size, x, y+1)))
+			slope = max(slope, abs(h01 - at(hs, size, size, x, y-1)))
+			bi := hm.biome_auto_classify(h01, slope, base)
+			roll := int(hm.biome_rng_next(&rng) % 100)
+			pr, pg, pb := hm.biome_pick(bi, roll)
+			o := (y * size + x) * 4
+			app.cm_img.rgba[o] = pr
+			app.cm_img.rgba[o+1] = pg
+			app.cm_img.rgba[o+2] = pb
+			app.cm_img.rgba[o+3] = 255
+		}
+	}
+	biome_reload_texture(app)
+	app.cm_seq += 1
+	app.cm_edited = true
+	app.status = fmt.tprintf("generated %dx%d map (seed %d) - Generate uses edited grids", size, size, app.proc_seed)
+	app.status_ok = true
+}
+
+// procgen_undo reverts a generation in one press (heights then colours:
+// both snapshots belong to the same Generate call when nothing was
+// painted in between).
+procgen_undo :: proc(app: ^App) -> bool {
+	h_ok := paint_undo_op(app)
+	c_ok := biome_undo_op(app)
+	return h_ok || c_ok
+}
+
+// biome_menu_rect anchors the theme dropdown under its button (2-column
+// grid, 14 rows, clamped inside the window).
+biome_menu_rect :: proc(app: ^App) -> Rect {
+	b := app.biome_btn_rect
+	x := min(b.x, int(rl.GetScreenWidth()) - 2 * 160 - 8)
+	return Rect{x = x, y = b.y + b.h, w = 2 * 160, h = 14 * 26}
+}
+
+// biome_menu_draw renders the 28-biome theme list last (on top).
+// Selecting sets the shared theme (Colour tab grid mirrors it).
+biome_menu_draw :: proc(ui: ^UI, app: ^App) {
+	r := biome_menu_rect(app)
+	draw_rect(r, col_panel)
+	draw_rect_outline(r, col_border)
+	for i in 0 ..< hm.BIOME_COUNT {
+		row := i / 2
+		col := i % 2
+		b := Rect{x = r.x + col * 160, y = r.y + row * 26, w = 160, h = 26}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.biome_idx == i {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, hm.BIOME_TABLE[i].name, bg, fg) {
+			app.biome_idx = i
+			app.biome_menu_open = false
+		}
+		rl.DrawRectangle(c.int(b.x + 5), c.int(b.y + 7), 12, 12,
+			rl.Color{hm.BIOME_TABLE[i].sr, hm.BIOME_TABLE[i].sg, hm.BIOME_TABLE[i].sb, 255})
+	}
+}
+
+// make_tab draws the procedural generator tab: theme dropdown, seed row
+// with Dice, size buttons, Scale/Octaves/Erosion/Sea sliders, Generate.
+make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
+	y := y0
+	// Theme dropdown (modal list of all 28 biomes, drawn last).
+	draw_label("Theme", r.x + 8, y + 4, col_text_dim)
+	cur := hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name
+	app.biome_btn_rect = Rect{x = r.x + 72, y = y, w = r.w - 72 - 8, h = 24}
+	if button(ui, app.biome_btn_rect, cur,
+		col_accent if app.biome_menu_open else col_field_bg,
+		col_white if app.biome_menu_open else col_text) {
+		app.biome_menu_open = !app.biome_menu_open
+	}
+	y += 30
+
+	// Seed row: int_box + Dice (sliders are useless across 1e9 values).
+	draw_label("Seed", r.x + 8, y + 4, col_text_dim)
+	int_box(ui, ID_PROC_SEED, Rect{x = r.x + 72, y = y, w = 130, h = 24}, &app.proc_seed)
+	if button(ui, Rect{x = r.x + 210, y = y, w = 80, h = 24}, "Dice", col_field_bg, col_text) {
+		app.proc_seed = rand.int_range(0, PROC_SEED_MAX + 1)
+	}
+	y += 30
+
+	// Size buttons (square maps).
+	draw_label("Size", r.x + 8, y + 4, col_text_dim)
+	sizes := [3]int{256, 512, 1024}
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 72 + i * 72, y = y, w = 68, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.proc_size == sizes[i] {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, fmt.tprintf("%d", sizes[i]), bg, fg) {
+			app.proc_size = sizes[i]
+		}
+	}
+	y += 30
+
+	paint_slider_row(ui, "Scale", &app.proc_scale, ID_PROC_SCALE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SCALE_MIN, PROC_SCALE_MAX, 72)
+	y += 30
+	paint_slider_row(ui, "Octaves", &app.proc_octaves, ID_PROC_OCT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_OCT_MIN, PROC_OCT_MAX, 72)
+	y += 30
+	paint_slider_row(ui, "Erosion", &app.proc_erosion, ID_PROC_ER, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_ER_MIN, PROC_ER_MAX, 72)
+	y += 30
+	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
+	y += 30
+
+	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map", col_accent, col_white) {
+		procgen_apply(app)
+	}
+	y += 34
+	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+		if !procgen_undo(app) {
+			app.status = "nothing to undo"
+			app.status_ok = false
+		}
+	}
+	if app.edited || app.cm_edited {
+		draw_label("*edited", r.x + 96, y + 4, col_warn)
+	}
+	y += 30
+	draw_label("replaces height + colour grids", r.x + 8, y, col_text_dim)
+	y += 20
+	draw_label("same seed + sliders = same map", r.x + 8, y, col_text_dim)
+}
 // preview_fit maps an image onto a pane's inner rect (same math as
 // draw_preview): returns the uniform scale plus the letterbox origin.
 preview_fit :: proc(img: ^hm.ImageRGBA, inner: Rect) -> (scale, ox, oy: f32) {
@@ -1147,9 +1382,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 
 	y := r.y + 34
-	// Height | Colour tabs (shared Size/Str rows below).
-	tab_names := [2]string{"Height", "Colour"}
-	for i in 0 ..< 2 {
+	// Height | Colour | Make tabs (Height/Colour share Size/Str rows).
+	tab_names := [3]string{"Height", "Colour", "Make"}
+	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
@@ -1162,6 +1397,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 	}
 	y += 30
+	if app.paint_target == .Make {
+		make_tab(ui, app, r, y)
+		return
+	}
 	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 	y += 30
 	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX)
@@ -1300,4 +1539,5 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	biome_canvas(app, canvas)
 	biome_handle(ui, app, canvas)
 	biome_cursor_overlay(ui, app, canvas)
+	return
 }

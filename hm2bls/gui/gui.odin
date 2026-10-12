@@ -165,7 +165,7 @@ App :: struct {
 	paint_redo:     [dynamic][]u8,
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
-	paint_target:   Paint_Target, // Height or Colour canvas in the editor
+	paint_target:   Paint_Target, // Height / Colour / Make tab in the editor
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
 	cm_painting:    bool, // colour stroke in progress
@@ -176,6 +176,17 @@ App :: struct {
 	cm_edited:      bool,
 	cm_undo:        [dynamic][]u8,
 	cm_redo:        [dynamic][]u8,
+
+	// procedural map generator (Make tab; see utils/procgen.odin).
+	// Session-local like brush settings (never persisted to presets).
+	proc_seed:    int, // noise + colour seed (Dice randomizes)
+	proc_size:    int, // map edge in px (256 / 512 / 1024 buttons)
+	proc_scale:   int, // feature scale 1..8 (neutral 3 = recipe default)
+	proc_octaves: int, // fBm octaves 1..8
+	proc_erosion: int, // droplet erosion 0..60 (x2000 droplets) + talus finish
+	proc_sea:     int, // water table 0..100 (50 neutral, 100 flooded)
+	biome_menu_open: bool, // Make-tab theme dropdown expanded (drawn last)
+	biome_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 
 	// named JSON presets + last-session autosave (see utils/presets.odin)
 	preset_name:   string, // name box text (heap clone, text_box mutates)
@@ -238,6 +249,12 @@ new_app :: proc() -> App {
 		paint_strength = 10,
 		paint_flat = 128,
 		brush_shape = .Disc,
+		proc_seed = 1234,
+		proc_size = 512,
+		proc_scale = 3,
+		proc_octaves = 4,
+		proc_erosion = 12,
+		proc_sea = 50,
 		pv_shade = true,
 		pv_show_pal = true,
 		pal_dom = {-1, -1, -1},
@@ -705,10 +722,12 @@ frame :: proc(app: ^App) {
 
 	refresh_previews(app)
 
-	// Esc closes the dropdown first, else undocks the paint editor.
+	// Esc closes the topmost dropdown first, else undocks the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
 		if app.preset_menu_open {
 			app.preset_menu_open = false
+		} else if app.biome_menu_open {
+			app.biome_menu_open = false
 		} else if app.paint_open {
 			paint_set_open(app, false)
 		}
@@ -731,9 +750,9 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height or Colour).
-		undo_op := paint_undo_op if app.paint_target == .Height else biome_undo_op
-		redo_op := paint_redo_op if app.paint_target == .Height else biome_redo_op
+		// Undo targets the active tab's layer (Height/Make = heights, Colour).
+		undo_op := paint_undo_op if app.paint_target != .Colour else biome_undo_op
+		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
 			if shift {
@@ -1013,7 +1032,7 @@ frame :: proc(app: ^App) {
 			app.status = "settings reset to defaults (images kept)"
 			app.status_ok = true
 		}
-		// Open dropdown is modal: presses never reach the panes below
+		// Open dropdowns are modal: presses never reach the panes below
 		// (their press-edge handlers would otherwise fire through the
 		// menu — e.g. opening a file dialog under the selected entry).
 		// Releases still pass so menu items activate; an outside press
@@ -1024,6 +1043,19 @@ frame :: proc(app: ^App) {
 			if ui.mouse_clicked {
 				if !inside {
 					app.preset_menu_open = false
+					ui.mouse_clicked = false
+					ui.mouse_released = false
+				} else {
+					ui.mouse_clicked = false
+				}
+			}
+		}
+		if app.biome_menu_open {
+			mr := biome_menu_rect(app)
+			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.biome_btn_rect)
+			if ui.mouse_clicked {
+				if !inside {
+					app.biome_menu_open = false
 					ui.mouse_clicked = false
 					ui.mouse_released = false
 				} else {
@@ -1053,9 +1085,12 @@ frame :: proc(app: ^App) {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
 		paint_editor_pane(&ui, app, ed)
 	}
-	// Dropdown list renders after everything clickable (always on top).
+	// Dropdown lists render after everything clickable (always on top).
 	if app.preset_menu_open {
 		preset_menu_draw(&ui, app)
+	}
+	if app.biome_menu_open {
+		biome_menu_draw(&ui, app)
 	}
 
 	app.ui_focus = ui.focus
