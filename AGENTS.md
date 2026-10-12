@@ -536,8 +536,17 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   open-face chain-breaking passes (Full CA/wedge + layered wedge,
   monotone single-pass) as insurance — census proves facing open pairs
   occur ZERO times at 4/8/16/32/64 Full and Layered, so dormant.
-  NEXT: toe/rim-on-bevel partial-contact rules from the user-map census
-  (3.2k toe->CB bevel, 182 CA-open->slope, etc.).
+  RESOLVED (branch feat/corner-edge-gapfill, merged to main, GAPMERGE):
+  user clarified: vertical slits beside HIGHER neighbours of corner
+  pieces — tall neighbours must fill to the corner PIECE BOTTOM, not
+  just its surface (corner tops are partial-footprint, so stopping at
+  the surface leaves a slit alongside the corner body). Fix: Full
+  shape-aware gapfill targets top_pbottom (piece bottom) instead of
+  heights (surface) whenever the lower neighbour's top is any corner
+  (CA/CB/CC/CD); cubes/ramps/wedges keep the surface target,
+  Layered/Default untouched. Tops selected before gapfill, so only
+  filler cubes added: 64x 62574->63206, 8x 74614->80085, Linecount
+  exact, deterministic. User confirmed sealed in game.
   user screenshot shows white triangular slits at slope corners. Ruled
   out: plantability (all uiNames ship), volumes (seal checker 0 defects),
   topology variants (decoder sweep: CA/wedge open W/S, ramp open toe,
