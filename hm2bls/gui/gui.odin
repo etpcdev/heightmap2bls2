@@ -150,6 +150,11 @@ App :: struct {
 	paint_size:     int, // brush radius in px
 	paint_strength: int, // plates per dab at the centre (Flat ignores it)
 	paint_flat:     int, // Flat-tool target brightness 0..255 (Z/255 plateau)
+	brush_shape:    Brush_Shape, // dab footprint (Disc default; Height Raise/Lower/Noise)
+	paint_stroke_seed: int, // per-stroke RNG seed (Cluster hash + lobe layout)
+	paint_ridge_ang:   f32, // per-stroke ridge direction (radians)
+	paint_blob_fx:     [4]f32, // per-stroke lobe offsets (fraction of radius)
+	paint_blob_fy:     [4]f32,
 	painting:       bool, // stroke in progress
 	paint_last_x:   int,
 	paint_last_y:   int,
@@ -232,6 +237,7 @@ new_app :: proc() -> App {
 		paint_size = 12,
 		paint_strength = 10,
 		paint_flat = 128,
+		brush_shape = .Disc,
 		pv_shade = true,
 		pv_show_pal = true,
 		pal_dom = {-1, -1, -1},
