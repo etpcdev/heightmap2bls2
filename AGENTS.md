@@ -548,7 +548,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   filler cubes added: 64x 62574->63206, 8x 74614->80085, Linecount
   exact, deterministic. User confirmed sealed in game.
 - 2026-10-12 (29): async voxel preview worker (branch
-  feat/async-voxel-worker, merged to main, ASYNCMERGE): GUI hung on
+  feat/async-voxel-worker, merged to main, 0a550ec): GUI hung on
   every setting change (preview rebuild did stb loads + colour mapping
   + mesh build synchronously). Split voxel_upload into worker-side
   voxel_build_buffers (pure CPU: preview_compute + MemAlloc-filled
