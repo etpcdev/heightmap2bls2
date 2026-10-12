@@ -306,132 +306,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
-	// --- modTer wedge caps: one pass, pure function of heights. A cell
-	// whose two perpendicular cardinal neighbours plus the diagonal between
-	// them are all lower, while the other two cardinals continue the plateau
-	// (or touch map air), is a convex outer corner: its top band becomes a
-	// wedge sloping down toward that outside diagonal. Straight edges,
-	// concave notches and pillars stay plain cubes. At least one outside
-	// face must be real in-bounds lower terrain (so flat ground at the map
-	// corners never wedges); map-corner cells are therefore always cubes.
-	// At most one diagonal can qualify per cell (any two share a cardinal
-	// they demand opposite states of), so no priority rule is needed. The wedge fills its cell box
-	// exactly like the cube it replaces: no mating, no cascade, and the
-	// brick count is unchanged. Out-of-bounds counts as lower (air).
+	// --- modTer wedge caps (shared census in bricks.odin: convex outer
+	// corners yield wedge angles, open-face chain breaking included).
+	// The wedge fills its cell box exactly like the cube it replaces: no
+	// mating, no cascade, and the brick count is unchanged.
 	wedge_angle := make([]int, w * h)
 	defer delete(wedge_angle)
 	for i in 0 ..< len(wedge_angle) {
 		wedge_angle[i] = -1
 	}
 	if is_modter && !is_full && p.modter_wedges {
-		lower :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
-			if col < 0 || col >= w || row < 0 || row >= h {
-				return true
-			}
-			return hs[row*w+col] < hv
-		}
-		high :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
-			if col < 0 || col >= w || row < 0 || row >= h {
-				return true
-			}
-			return hs[row*w+col] >= hv
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				hv := heights[idx]
-				// Diagonals (dx, dy); the two adjacent cardinals are the
-				// outside faces, the other two continue the plateau.
-				// At least one outside face must be real, in-bounds, lower
-				// terrain: otherwise flat ground (or a lone plateau) meeting
-				// map void at the map corners would bevel into nothing.
-				diags := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
-				for d in diags {
-					dx, dy := d[0], d[1]
-					real_drop := false
-					if col+dx >= 0 && col+dx < w && heights[row*w+col+dx] < hv {
-						real_drop = true
-					}
-					if row+dy >= 0 && row+dy < h && heights[(row+dy)*w+col] < hv {
-						real_drop = true
-					}
-					if col+dx >= 0 && col+dx < w && row+dy >= 0 && row+dy < h &&
-						heights[(row+dy)*w+col+dx] < hv {
-						real_drop = true
-					}
-					if !real_drop {
-						continue
-					}
-					if !lower(heights, w, h, col+dx, row, hv) {
-						continue
-					}
-					if !lower(heights, w, h, col, row+dy, hv) {
-						continue
-					}
-					if !lower(heights, w, h, col+dx, row+dy, hv) {
-						continue
-					}
-					if !high(heights, w, h, col-dx, row, hv) {
-						continue
-					}
-					if !high(heights, w, h, col, row-dy, hv) {
-						continue
-					}
-					wedge_angle[idx] = modter_wedge_angle(dx, dy)
-				}
-			}
-		}
-	}
-
-	// --- layered wedge open-face chain breaking. Same geometry as Full
-	// wedges (W/S open at angle 0, verified 4x/8x): a wedge whose open
-	// side faces another wedge's open side is reset to a plain cube
-	// (wedge_angle -1). Layered neighbours are cubes or wedges only, and
-	// cubes terminate every entry ray, so only wedge/wedge facing pairs
-	// matter. Resets only clear wedges: single pass, any order.
-	if is_modter && !is_full && p.modter_wedges {
-		wrot_cw :: proc(x, y: int) -> (int, int) {
-			return y, -x
-		}
-		wopen_sides :: proc(angle: int, s1x, s1y, s2x, s2y: ^int) {
-			ax, ay := -1, 0 // W
-			bx, by := 0, -1 // S
-			for _ in 0 ..< angle {
-				ax, ay = wrot_cw(ax, ay)
-				bx, by = wrot_cw(bx, by)
-			}
-			s1x^, s1y^ = ax, ay
-			s2x^, s2y^ = bx, by
-		}
-		wfaces_open :: proc(angle, dx, dy: int) -> bool {
-			s1x, s1y, s2x, s2y := 0, 0, 0, 0
-			wopen_sides(angle, &s1x, &s1y, &s2x, &s2y)
-			return (dx == s1x && dy == s1y) || (dx == s2x && dy == s2y)
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				if wedge_angle[idx] < 0 {
-					continue
-				}
-				s1x, s1y, s2x, s2y := 0, 0, 0, 0
-				wopen_sides(wedge_angle[idx], &s1x, &s1y, &s2x, &s2y)
-				sides := [2][2]int{{s1x, s1y}, {s2x, s2y}}
-				for s in sides {
-					nc, nr := col + s[0], row + s[1]
-					// Open sides face in-bounds real drops by
-					// construction (real_drop gate).
-					if nc < 0 || nc >= w || nr < 0 || nr >= h {
-						continue
-					}
-					if na := wedge_angle[nr*w+nc]; na >= 0 &&
-						wfaces_open(na, -s[0], -s[1]) {
-						wedge_angle[idx] = -1
-						break
-					}
-				}
-			}
-		}
+		wa := modter_layered_wedges(heights, w, h)
+		copy(wedge_angle, wa)
+		delete(wa)
 	}
 
 	// --- ModTerFull autotile, pass 1: candidates as a pure function of the

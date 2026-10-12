@@ -127,6 +127,7 @@ App :: struct {
 	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
+	est_break:    string, // live "top T · fill F · back B" split (sums to ~N)
 	size_text:    string, // actual "name · X MiB" after Generate
 
 	// paint editor (heightmap strokes; see paint.odin)
