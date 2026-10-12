@@ -432,7 +432,13 @@ frame :: proc(app: ^App) {
 		draw_label("Generate time: --", row.x, row.y, col_text_dim)
 	}
 	row.y += ROW_INFO
-	draw_label(app.status, row.x, row.y, col_text_dim)
+	// Status is the attention line: orange, and truncated to the panel
+	// (long paths would otherwise overrun into the preview area).
+	st := app.status
+	if len(st) > 52 {
+		st = strings.concatenate({st[:49], "..."}, context.temp_allocator)
+	}
+	draw_label(st, row.x, row.y, col_warn)
 
 	// --- preview area: 2D pair on top, live 3D voxel pane below ----------
 	pad := 12
@@ -540,22 +546,26 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	}
 	// Validate BEFORE accepting: a wrong folder must never poison the
 	// paths (the preview worker would only fail later at Generate time).
+	// Validate BEFORE accepting: a wrong folder must never poison the
+	// paths. Messages echo the picked folder name so a navigation slip
+	// (e.g. picking saves/ or base/ instead of the root) is self-evident.
+	picked := filepath.base(root)
 	if target == .Colorset {
 		if !os.exists(cand) {
-			app.status = "no config/server/colorSet.txt under that folder"
+			app.status = strings.clone(fmt.tprintf("picked %s: no config/server/colorSet.txt", picked), context.allocator)
 			return
 		}
 		if cs, ok := hm.load_colorset(cand); ok {
 			hm.colorset_destroy(&cs)
 		} else {
-			app.status = "that colorSet.txt did not parse as a colorset"
+			app.status = strings.clone(fmt.tprintf("picked %s: colorSet.txt did not parse", picked), context.allocator)
 			return
 		}
 	} else {
 		saves_dir := filepath.dir(cand)
 		cfg_dir, _ := filepath.join({root, "config"}, context.temp_allocator)
 		if !os.exists(saves_dir) || !os.exists(cfg_dir) {
-			app.status = "that folder has no saves/ + config/ (not Blockland?)"
+			app.status = strings.clone(fmt.tprintf("picked %s: need saves/ + config/ inside", picked), context.allocator)
 			return
 		}
 	}
@@ -566,7 +576,7 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	} else {
 		app.out_path = strings.clone(cand, context.allocator)
 		app.out_cursor = len(app.out_path)
-		app.status = strings.clone(fmt.tprintf("output: %s", cand), context.allocator)
+		app.status = strings.clone(fmt.tprintf("output: %s/%s", filepath.base(filepath.dir(cand)), filepath.base(cand)), context.allocator)
 	}
 }
 

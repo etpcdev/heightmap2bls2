@@ -39,6 +39,7 @@ col_text_dim     :: rl.Color{120, 123, 132, 255}
 col_accent       :: rl.Color{60, 120, 220, 255}
 col_accent_hover :: rl.Color{80, 140, 240, 255}
 col_white        :: rl.Color{255, 255, 255, 255}
+col_warn         :: rl.Color{255, 170, 60, 255}
 
 // ---------------------------------------------------------------------------
 // Helpers
