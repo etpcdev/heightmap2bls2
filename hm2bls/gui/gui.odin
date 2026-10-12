@@ -89,6 +89,7 @@ App :: struct {
 	gen_secs: f64, // last generation wall time, -1 = never ran
 
 	status: string,
+	status_ok: bool, // green success vs orange error for the status line
 
 	// immediate-mode UI state that must survive across frames
 	ui_focus: int,
@@ -124,10 +125,10 @@ App :: struct {
 
 new_app :: proc() -> App {
 	app := App{
-		hm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/heightmap.png",
-		cm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/colormap.png",
-		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
-		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
+		hm_path  = "hm2bls/resources/heightmap_gradient.png",
+		cm_path  = "hm2bls/resources/white1x1.png",
+		cs_path  = "hm2bls/resources/colorset_default.txt",
+		out_path = "hm2bls/out/map.bls",
 		target_w   = DEFAULT_W,
 		target_l   = DEFAULT_L,
 		max_z      = DEFAULT_Z,
@@ -158,6 +159,18 @@ run :: proc() {
 	rl.InitWindow(1200, 900, "heightmap2bls")
 	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
+	// Software icon (user-supplied resources/icon.png). The pixel buffer
+	// must outlive SetWindowIcon, so it is freed after CloseWindow.
+	icon_img, icon_ok := hm.load_image_rgba("hm2bls/resources/icon.png", 0, 0)
+	if icon_ok {
+		rl.SetWindowIcon(rl.Image{
+			data = raw_data(icon_img.rgba),
+			width = c.int(icon_img.width),
+			height = c.int(icon_img.height),
+			mipmaps = 1,
+			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
+		})
+	}
 
 	for !rl.WindowShouldClose() {
 		free_all(context.temp_allocator)
@@ -170,6 +183,9 @@ run :: proc() {
 	// unload GPU resources BEFORE destroying the GL context
 	app_free(&app)
 	rl.CloseWindow()
+	if icon_ok {
+		delete(icon_img.rgba)
+	}
 }
 
 app_free :: proc(app: ^App) {
@@ -207,6 +223,7 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 	img, ok := hm.load_image_rgba(path, 0, 0)
 	if !ok {
 		app.status = strings.concatenate({"cannot load: ", path}, context.allocator)
+		app.status_ok = false
 		return false
 	}
 
@@ -286,14 +303,13 @@ frame :: proc(app: ^App) {
 	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
 	row.y = 72
-	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap")
+	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap")
+	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset")
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset", true, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
-
+	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
 	// --- parameters ----------------------------------------------------------
 	// Width/Length = brick counts on the horizontal plane (0 = native image
 	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
@@ -418,7 +434,13 @@ frame :: proc(app: ^App) {
 		draw_label("Generate time: --", row.x, row.y, col_text_dim)
 	}
 	row.y += ROW_INFO
-	draw_label(app.status, row.x, row.y, col_text_dim)
+	// Status is the attention line: orange, and truncated to the panel
+	// (long paths would otherwise overrun into the preview area).
+	st := app.status
+	if len(st) > 52 {
+		st = strings.concatenate({st[:49], "..."}, context.temp_allocator)
+	}
+	draw_label(st, row.x, row.y, col_ok if app.status_ok else col_warn)
 
 	// --- preview area: 2D pair on top, live 3D voxel pane below ----------
 	pad := 12
@@ -435,8 +457,8 @@ frame :: proc(app: ^App) {
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
-		draw_preview(&ui, left, "heightmap", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path)
-		draw_preview(&ui, right, "colormap", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path)
+		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
+		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad}
 		refresh_voxel(app)
 		voxel_draw(app, three_d)
@@ -498,18 +520,96 @@ refresh_voxel :: proc(app: ^App) {
 	voxel_launch(app, app.pv_key, full_w, full_h)
 }
 
-file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string) {
+Root_Target :: enum {
+	Colorset,
+	Saves,
+}
+
+// apply_blockland_root asks for the Blockland install folder, then derives
+// one path from it: config/server/colorSet.txt or saves/map.bls. Missing
+// files are reported in the status line; nothing is changed on cancel.
+apply_blockland_root :: proc(app: ^App, target: Root_Target) {
+	root, ok := browse_dir("Select Blockland root folder", "")
+	if !ok {
+		if dialog_tool() == .None {
+			app.status = "no system folder dialog found (install zenity)"
+			app.status_ok = false
+		} else {
+			app.status = "Blockland root not selected"
+			app.status_ok = false
+		}
+		return
+	}
+	cand := ""
+	if target == .Colorset {
+		c, _ := filepath.join({root, "config", "server", "colorSet.txt"}, context.temp_allocator)
+		cand = c
+	} else {
+		c, _ := filepath.join({root, "saves", "map.bls"}, context.temp_allocator)
+		cand = c
+	}
+	// Validate BEFORE accepting: a wrong folder must never poison the
+	// paths (the preview worker would only fail later at Generate time).
+	// Messages echo the picked folder name so a navigation slip
+	// (e.g. picking saves/ or base/ instead of the root) is self-evident.
+	picked := filepath.base(root)
+	if target == .Colorset {
+		if !os.exists(cand) {
+			app.status = strings.clone(fmt.tprintf("picked %s: no config/server/colorSet.txt", picked), context.allocator)
+			app.status_ok = false
+			return
+		}
+		if cs, ok := hm.load_colorset(cand); ok {
+			hm.colorset_destroy(&cs)
+		} else {
+			app.status = strings.clone(fmt.tprintf("picked %s: colorSet.txt did not parse", picked), context.allocator)
+			app.status_ok = false
+			return
+		}
+	} else {
+		saves_dir := filepath.dir(cand)
+		cfg_dir, _ := filepath.join({root, "config"}, context.temp_allocator)
+		if !os.exists(saves_dir) || !os.exists(cfg_dir) {
+			app.status = strings.clone(fmt.tprintf("picked %s: need saves/ + config/ inside", picked), context.allocator)
+			app.status_ok = false
+			return
+		}
+	}
+	if target == .Colorset {
+		app.cs_path = strings.clone(cand, context.allocator)
+		app.cs_cursor = len(app.cs_path)
+		app.status = strings.clone(fmt.tprintf("colorset: %s", filepath.base(cand)), context.allocator)
+		app.status_ok = true
+	} else {
+		app.out_path = strings.clone(cand, context.allocator)
+		app.out_cursor = len(app.out_path)
+		app.status = strings.clone(fmt.tprintf("output: %s/%s", filepath.base(filepath.dir(cand)), filepath.base(cand)), context.allocator)
+		app.status_ok = true
+	}
+}
+
+file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string, has_root: bool, root: Root_Target) {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	browse_w := 30
-	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4, h = row.h}
+	extra := 60 if has_root else 0
+	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4 - extra, h = row.h}
 	_ = text_box(ui, id, box, path, cursor)
-	btn := Rect{x = box.x + box.w + 4, y = row.y, w = browse_w, h = row.h}
+	bx := box.x + box.w + 4
+	if has_root {
+		rb := Rect{x = bx, y = row.y, w = 56, h = row.h}
+		if button(ui, rb, "Root", col_field_bg, col_text) {
+			apply_blockland_root(app, root)
+		}
+		bx += 56 + 4
+	}
+	btn := Rect{x = bx, y = row.y, w = browse_w, h = row.h}
 	if button(ui, btn, "...", col_field_bg, col_text) {
 		if sel, ok := browse_file(title, path^, is_save); ok {
 			path^ = sel
 			cursor^ = len(sel)
 		} else if dialog_tool() == .None {
 			app.status = "no system file dialog found (install zenity)"
+			app.status_ok = false
 		}
 	}
 }
@@ -521,6 +621,8 @@ num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
 }
 
 // draw_preview renders one preview slot (title + fitted image || placeholder).
+// Clicking the slot opens the file dialog for that image (extra shortcut
+// beside the manual path row + "..." button, which keep working as before).
 draw_preview :: proc(
 	ui: ^UI,
 	r: Rect,
@@ -529,8 +631,9 @@ draw_preview :: proc(
 	img: ^hm.ImageRGBA,
 	tex: ^rl.Texture2D,
 	path: ^string,
+	cursor: ^int,
+	dlg_title: string,
 ) {
-	_ = ui
 	draw_rect_outline(r, col_border)
 
 	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
@@ -558,7 +661,14 @@ draw_preview :: proc(
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 
 	// caption
-	draw_label(strings.concatenate({title, ": ", path^}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+		if sel, ok := browse_file(dlg_title, path^, false); ok {
+			path^ = sel
+			cursor^ = len(sel)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -568,6 +678,7 @@ draw_preview :: proc(
 generate_bls :: proc(app: ^App) {
 	if app.hm_path == "" {
 		app.status = "no heightmap selected"
+	app.status_ok = false
 		return
 	}
 	params := hm.Generate_Params{
@@ -596,6 +707,7 @@ generate_bls :: proc(app: ^App) {
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
 	app.status = strings.clone(short)
+	app.status_ok = ok
 	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).
 	delete(app.size_text)
 	if ok {

@@ -79,3 +79,34 @@ browse_file :: proc(title: string, current: string, save: bool) -> (string, bool
 	}
 	return strings.clone(sel), true
 }
+// browse_dir opens the native dialog to pick a folder (used for the
+// Blockland root). Returns (path, true) on selection, ("", false) on
+// cancel or when no dialog tool is installed (notably Windows, where
+// neither zenity nor kdialog exists -- callers must report gracefully).
+browse_dir :: proc(title: string, current: string) -> (string, bool) {
+	tool := dialog_tool()
+	if tool == .None {
+		return "", false
+	}
+	cmd := make([dynamic]string, context.temp_allocator)
+	if tool == .Zenity {
+		append(&cmd, "zenity", "--file-selection", "--directory")
+		append(&cmd, "--title", title)
+		if current != "" {
+			append(&cmd, "--filename", current)
+		}
+	} else {
+		start := current if current != "" else "."
+		append(&cmd, "kdialog", "--getexistingdirectory", start, "--title", title)
+	}
+	state, out, _, err := os.process_exec(os.Process_Desc{command = cmd[:]}, context.temp_allocator)
+	if err != nil || state.exit_code != 0 {
+		return "", false
+	}
+	sel := strings.trim_space(string(out))
+	if len(sel) == 0 {
+		return "", false
+	}
+	return strings.clone(sel), true
+}
+
