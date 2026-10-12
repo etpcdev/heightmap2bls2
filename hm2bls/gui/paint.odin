@@ -34,6 +34,7 @@ ID_PROC_SEED  :: 23
 ID_PROC_SCALE :: 24
 ID_PROC_OCT   :: 25
 ID_PROC_ER    :: 26
+ID_PROC_SEA   :: 27
 
 PROC_SIZE_MIN :: 16
 PROC_SIZE_MAX :: 1024
@@ -44,6 +45,9 @@ PROC_OCT_MIN  :: 1
 PROC_OCT_MAX  :: 8
 PROC_ER_MIN   :: 0
 PROC_ER_MAX   :: 60
+PROC_ER_DROPS :: 2000 // droplets per Erosion slider unit (max 120k)
+PROC_SEA_MIN  :: 0
+PROC_SEA_MAX  :: 100
 
 PAINT_FLAT_MIN :: 0
 PAINT_FLAT_MAX :: 255
@@ -504,17 +508,34 @@ paint_reload_texture :: proc(app: ^App) {
 	)
 }
 
-// procgen_apply builds a heightmap + colormap from scratch: seeded fBm
-// heights, talus erosion passes, then themed auto-biome colours. Both
-// grids are undoable (one snapshot per layer: Height-tab undo reverts
-// heights, Colour-tab undo reverts colours). Deterministic: the colour
-// scatter draws from the proc seed, so the same settings always yield
-// the same grids (byte-identical saves).
+// procgen_apply builds a heightmap + colormap from scratch: the selected
+// biome's recipe (landforms) drives seeded fBm/ridged heights, droplet
+// hydraulic erosion carves valleys, a talus finish stabilizes slopes,
+// then themed auto-biome colours scatter from the proc seed. Both grids
+// are undoable (one snapshot per layer). Deterministic: the same
+// settings always yield the same grids (byte-identical saves).
 procgen_apply :: proc(app: ^App) {
 	size := clamp(app.proc_size, PROC_SIZE_MIN, PROC_SIZE_MAX)
-	hs := hm.procgen_heights(size, app.proc_seed, app.proc_scale, app.proc_octaves)
+	recipe := hm.PROC_RECIPES[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)]
+	sea_user := (50 - f32(clamp(app.proc_sea, PROC_SEA_MIN, PROC_SEA_MAX))) / 50 * 0.2
+	hs := hm.procgen_heights2(size, app.proc_seed, recipe, app.proc_octaves,
+		f32(clamp(app.proc_scale, PROC_SCALE_MIN, PROC_SCALE_MAX)) / 3, sea_user)
 	defer delete(hs)
-	hm.proc_erode(hs, size, size, app.proc_erosion)
+	hm.proc_erode_droplets(hs, size, size,
+		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX) * PROC_ER_DROPS,
+		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
+	hm.proc_erode(hs, size, size, 5)
+	// Normalize only when peaks clip (keeps sea floors below 0 so
+	// islands/basins still read as waterlines).
+	mx := hs[0]
+	for v in hs {
+		mx = max(mx, v)
+	}
+	if mx > 1 {
+		for i in 0 ..< len(hs) {
+			hs[i] /= mx
+		}
+	}
 
 	// Heights: snapshot the old grid when one exists, then swap.
 	if app.hm_img.rgba != nil {
@@ -580,18 +601,51 @@ procgen_undo :: proc(app: ^App) -> bool {
 	return h_ok || c_ok
 }
 
-// make_tab draws the procedural generator tab: theme stepper, seed row
-// with Dice, size buttons, Scale/Octaves/Erosion sliders, Generate.
+// biome_menu_rect anchors the theme dropdown under its button (2-column
+// grid, 14 rows, clamped inside the window).
+biome_menu_rect :: proc(app: ^App) -> Rect {
+	b := app.biome_btn_rect
+	x := min(b.x, int(rl.GetScreenWidth()) - 2 * 160 - 8)
+	return Rect{x = x, y = b.y + b.h, w = 2 * 160, h = 14 * 26}
+}
+
+// biome_menu_draw renders the 28-biome theme list last (on top).
+// Selecting sets the shared theme (Colour tab grid mirrors it).
+biome_menu_draw :: proc(ui: ^UI, app: ^App) {
+	r := biome_menu_rect(app)
+	draw_rect(r, col_panel)
+	draw_rect_outline(r, col_border)
+	for i in 0 ..< hm.BIOME_COUNT {
+		row := i / 2
+		col := i % 2
+		b := Rect{x = r.x + col * 160, y = r.y + row * 26, w = 160, h = 26}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.biome_idx == i {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, hm.BIOME_TABLE[i].name, bg, fg) {
+			app.biome_idx = i
+			app.biome_menu_open = false
+		}
+		rl.DrawRectangle(c.int(b.x + 5), c.int(b.y + 7), 12, 12,
+			rl.Color{hm.BIOME_TABLE[i].sr, hm.BIOME_TABLE[i].sg, hm.BIOME_TABLE[i].sb, 255})
+	}
+}
+
+// make_tab draws the procedural generator tab: theme dropdown, seed row
+// with Dice, size buttons, Scale/Octaves/Erosion/Sea sliders, Generate.
 make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	y := y0
-	// Theme: step through the 28 biomes (shared with the Colour tab).
+	// Theme dropdown (modal list of all 28 biomes, drawn last).
 	draw_label("Theme", r.x + 8, y + 4, col_text_dim)
-	if button(ui, Rect{x = r.x + 72, y = y, w = 28, h = 24}, "<", col_field_bg, col_text) {
-		app.biome_idx = (app.biome_idx + hm.BIOME_COUNT - 1) % hm.BIOME_COUNT
-	}
-	draw_label(hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name, r.x + 108, y + 4, col_text)
-	if button(ui, Rect{x = r.x + r.w - 36, y = y, w = 28, h = 24}, ">", col_field_bg, col_text) {
-		app.biome_idx = (app.biome_idx + 1) % hm.BIOME_COUNT
+	cur := hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name
+	app.biome_btn_rect = Rect{x = r.x + 72, y = y, w = r.w - 72 - 8, h = 24}
+	if button(ui, app.biome_btn_rect, cur,
+		col_accent if app.biome_menu_open else col_field_bg,
+		col_white if app.biome_menu_open else col_text) {
+		app.biome_menu_open = !app.biome_menu_open
 	}
 	y += 30
 
@@ -625,6 +679,8 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	paint_slider_row(ui, "Octaves", &app.proc_octaves, ID_PROC_OCT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_OCT_MIN, PROC_OCT_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Erosion", &app.proc_erosion, ID_PROC_ER, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_ER_MIN, PROC_ER_MAX, 72)
+	y += 30
+	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
 	y += 30
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map", col_accent, col_white) {
