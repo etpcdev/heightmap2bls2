@@ -536,7 +536,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   open-face chain-breaking passes (Full CA/wedge + layered wedge,
   monotone single-pass) as insurance — census proves facing open pairs
   occur ZERO times at 4/8/16/32/64 Full and Layered, so dormant.
-  RESOLVED (branch feat/corner-edge-gapfill, merged to main, GAPMERGE):
+  RESOLVED (branch feat/corner-edge-gapfill, merged to main, eec13d1):
   user clarified: vertical slits beside HIGHER neighbours of corner
   pieces — tall neighbours must fill to the corner PIECE BOTTOM, not
   just its surface (corner tops are partial-footprint, so stopping at
