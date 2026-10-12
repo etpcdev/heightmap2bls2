@@ -523,7 +523,7 @@ pal_draw :: proc(app: ^App, inner: Rect) {
 	}
 	title := fmt.tprintf("Palette %d/%d", app.pal_used, len(g.colors))
 	c_title := strings.clone_to_cstring(title, context.temp_allocator)
-	tw := int(rl.MeasureText(c_title, 16)) + 16
+	tw := fmeasure(c_title) + 16
 	w := max(8 + ncols * (cell + gap) - gap + 8, tw)
 	h := 8 + 18 + rows * (cell + gap) - gap + 8
 	if w > inner.w - 16 || h > inner.h - 16 {
@@ -633,7 +633,7 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	eline := fmt.tprintf("%s%s", est, est_warn_suffix(app))
 	draw_label(eline, r.x + 8, r.y + 22, est_line_color(app))
 	c_eline := strings.clone_to_cstring(eline, context.temp_allocator)
-	ew := int(rl.MeasureText(c_eline, 16))
+	ew := fmeasure(c_eline)
 	draw_label(size, r.x + 8 + ew + 16, r.y + 22, col_text)
 	// Breakdown of the estimate (parts sum to ~N by construction).
 	brk := app.est_break if app.est_break != "" else "top -- · fill -- · back --"

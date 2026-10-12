@@ -137,6 +137,8 @@ App :: struct {
 	pv_cam_set:   bool,
 	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
 	pv_hint:      string, // shown in the 3D pane when no model is up
+	font:         rl.Font, // system monospace (see font.odin; ok=false = default)
+	font_ok:      bool,
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
 	est_break:    string, // live "top T · fill F · back B" split (sums to ~N)
 	stat_text:    string, // live "h min-max · mean · steep %" terrain stats
@@ -480,6 +482,9 @@ run :: proc() {
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
+	// System monospace for all UI text (fc-match / Fonts lookup with
+	// bundled-path fallbacks; helpers degrade to the default font).
+	app.font, app.font_ok = load_mono_font()
 	// Software icon (user-supplied resources/icon.png). The pixel buffer
 	// must outlive SetWindowIcon, so it is freed after CloseWindow.
 	icon_p := res_path(app.base_dir, "hm2bls", "resources", "icon.png", allocator = context.temp_allocator)
@@ -513,6 +518,10 @@ run :: proc() {
 }
 
 app_free :: proc(app: ^App) {
+	if app.font_ok {
+		rl.UnloadFont(app.font)
+		app.font_ok = false
+	}
 	if app.pv_busy {
 		// Join + commit while the GL context is alive; the unload below
 		// then frees everything through the normal path (leak-free exit).
@@ -679,6 +688,8 @@ frame :: proc(app: ^App) {
 	ui := new_ui()
 	// focus lives in App: a fresh UI each frame would otherwise drop it
 	ui.focus = app.ui_focus
+	// publish the frame font for every draw/measure helper below
+	ui_use_font(app.font, app.font_ok)
 	steal_focus(&ui)
 
 	screen_w := int(rl.GetScreenWidth())
@@ -891,7 +902,7 @@ frame :: proc(app: ^App) {
 			full := fmt.tprintf("Generate time: %.2f s (load %d · map %d · emit %d · write %d ms)",
 				app.gen_secs, ms[0], ms[1], ms[2], ms[3])
 			c_full := strings.clone_to_cstring(full, context.temp_allocator)
-			if int(rl.MeasureText(c_full, 16)) <= row.w {
+			if fmeasure(c_full) <= row.w {
 				draw_label(full, row.x, row.y, col_text_dim)
 			} else {
 				draw_label(fmt.tprintf("Gen %.2fs L%d M%d E%d W%dms",
@@ -1205,9 +1216,11 @@ num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
 // draw_preview renders one preview slot (title + fitted image || placeholder).
 // Clicking the slot opens the file dialog for that image (extra shortcut
 // beside the manual path row + "..." button, which keep working as before).
-// The corner Reset button restores the shipped default for that slot only
-// (presets/Reset never touch images otherwise); its press is swallowed so
-// the slot dialog doesn't fire underneath it.
+// The Reset button sits bottom-right (clear of the top-left caption) and
+// restores the shipped default for that slot only (presets/Reset never
+// touch images otherwise); its press is swallowed so the slot dialog
+// doesn't fire underneath it. It draws after the image so the fitted
+// bitmap never covers it.
 draw_preview :: proc(
 	ui: ^UI,
 	app: ^App,
@@ -1224,16 +1237,9 @@ draw_preview :: proc(
 ) {
 	draw_rect_outline(r, col_border)
 
-	reset_btn := Rect{x = r.x + r.w - 56, y = r.y + 3, w = 48, h = 18}
+	reset_btn := Rect{x = r.x + r.w - 56, y = r.y + r.h - 21, w = 48, h = 18}
 	if ui.mouse_clicked && point_in(ui.mouse_pos, reset_btn) {
 		ui.mouse_clicked = false
-	}
-	if button(ui, reset_btn, "Reset", col_field_bg, col_text_dim) {
-		delete(path^)
-		path^ = strings.clone(default_path)
-		cursor^ = len(path^)
-		app.status = strings.clone(strings.concatenate({reset_name, " reset to default"}, context.temp_allocator))
-		app.status_ok = true
 	}
 
 	// Clickable even when empty: a missing-resource launch still offers
@@ -1248,22 +1254,28 @@ draw_preview :: proc(
 	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
 	if loaded^ == "" {
 		draw_label("no file", inner.x + 8, inner.y + 8, col_text_dim)
-		return
-	}
-	if img == nil || img.rgba == nil || tex == nil || tex.id == 0 {
+	} else if img == nil || img.rgba == nil || tex == nil || tex.id == 0 {
 		draw_label("not loaded", inner.x + 8, inner.y + 8, col_text_dim)
-		return
+	} else {
+		// fit image into the slot, preserving aspect ratio
+		scale, ox, oy := preview_fit(img, inner)
+
+		rl.DrawTextureEx(tex^, rl.Vector2{ox, oy}, 0, scale, col_white)
+		// checkerboard-style base under the image is unnecessary: terrain images
+		// are opaque; just draw a subtle border around the fitted area
+		fw := int(math.floor(f32(img.width) * scale))
+		fh := int(math.floor(f32(img.height) * scale))
+		rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 	}
 
-	// fit image into the slot, preserving aspect ratio
-	scale, ox, oy := preview_fit(img, inner)
-
-	rl.DrawTextureEx(tex^, rl.Vector2{ox, oy}, 0, scale, col_white)
-	// checkerboard-style base under the image is unnecessary: terrain images
-	// are opaque; just draw a subtle border around the fitted area
-	fw := int(math.floor(f32(img.width) * scale))
-	fh := int(math.floor(f32(img.height) * scale))
-	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+	// Reset draws last: bottom-right, above the bitmap, clear of caption.
+	if button(ui, reset_btn, "Reset", col_field_bg, col_text_dim) {
+		delete(path^)
+		path^ = strings.clone(default_path)
+		cursor^ = len(path^)
+		app.status = strings.clone(strings.concatenate({reset_name, " reset to default"}, context.temp_allocator))
+		app.status_ok = true
+	}
 
 	// caption
 	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)

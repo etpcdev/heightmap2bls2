@@ -151,6 +151,10 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   not touch the loaded heightmap/colormap; per-preview reset buttons
   (corner of each 2D preview) restore the shipped defaults instead.
   Acceptance: preset hop keeps current images, each image resets alone.
+- [ ] **Flat layer brush** (S): paint a constant height — select Z and
+  the brush draws greyscale brightness Z/255 (e.g. Z = 25 draws
+  brightness 25). Acceptance: strokes lay a perfectly flat plateau at
+  the chosen level.
 
 ## Explicitly dropped (do not re-propose)
 
