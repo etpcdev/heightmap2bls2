@@ -679,7 +679,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean.
 
 - 2026-10-12 (37): estimate breakdown (branch feat/estimate-breakdown,
-  merged to main, ESTIMERGE): third 3D-header line "top T · fill F ·
+  merged to main, f0700c4): third 3D-header line "top T · fill F ·
   back B" (dimmer, viewport shifted 40→58), parts sum to ~N by
   construction; shared modter_layered_wedges census in bricks.odin
   (trigger is scale-free, transfers exactly to capped grids), pipeline
