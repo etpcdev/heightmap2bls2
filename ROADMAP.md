@@ -147,10 +147,15 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   never missed — re-propose only if it is.
 
 ### Queued next (own branches)
-- [ ] **Preset/image separation** (S): switching presets (or Reset) must
+- [x] **Preset/image separation** (S): switching presets (or Reset) must
   not touch the loaded heightmap/colormap; per-preview reset buttons
-  (corner of each 2D preview) restore the shipped defaults instead.
-  Acceptance: preset hop keeps current images, each image resets alone.
+  (bottom-right of each 2D preview) restore the shipped defaults
+  instead. Acceptance: preset hop keeps current images, each image
+  resets alone. Shipped 2026-10-12 on feat/preset-images: apply_settings
+  + Reset wrapper preserve hm/cm (proven headlessly), slot buttons via
+  the reload path with swallowed presses. Same branch: system-monospace
+  UI font (fc-match/%WINDIR% lookup, fallbacks, default-raylib last
+  resort; all 14 text sites). User approved in-app.
 - [ ] **Flat layer brush** (S): paint a constant height — select Z and
   the brush draws greyscale brightness Z/255 (e.g. Z = 25 draws
   brightness 25). Acceptance: strokes lay a perfectly flat plateau at
