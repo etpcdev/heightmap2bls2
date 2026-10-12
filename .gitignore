@@ -2,6 +2,10 @@
 hm2bls/out/
 example/heightmap2bls/out/
 
+# Named presets + last-session autosave (user-local, created at runtime
+# under hm2bls/presets/ by the preset strip; none ship with the repo)
+hm2bls/presets/
+
 # Python bytecode from the reference implementation
 __pycache__/
 *.pyc

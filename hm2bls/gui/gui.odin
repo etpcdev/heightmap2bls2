@@ -31,6 +31,7 @@ ID_Z        :: 12
 ID_STEP     :: 13
 ID_BLID     :: 14
 ID_PRINT    :: 15
+ID_PRESET   :: 22
 
 // Layout rhythm: labels occupy 18px above their box.
 ROW_LABEL_BOX   :: 48 // label (18) + box (24) + gap (6)
@@ -154,6 +155,15 @@ App :: struct {
 	cm_edited:      bool,
 	cm_undo:        [dynamic][]u8,
 	cm_redo:        [dynamic][]u8,
+
+	// named JSON presets + last-session autosave (see utils/presets.odin)
+	preset_name:   string, // name box text (heap clone, text_box mutates)
+	preset_cursor: int,
+	preset_names:  [dynamic]string, // cached stems (heap clones, no last.json)
+	preset_idx:    int, // position of the active preset in preset_names
+	preset_current: string, // last loaded/saved preset (heap clone, "" = none)
+	preset_menu_open: bool, // dropdown list expanded (drawn last = on top)
+	preset_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -201,14 +211,6 @@ res_path :: proc(base: string, parts: ..string, allocator := context.allocator) 
 new_app :: proc() -> App {
 	app := App{
 		base_dir = exe_base_dir(),
-		target_w   = DEFAULT_W,
-		target_l   = DEFAULT_L,
-		max_z      = DEFAULT_Z,
-		step     = 1,
-		bl_id    = 999999,
-		gapfill  = true,
-		modter_wedges = true,
-		modter_size = 8,
 		gen_secs = -1,
 		paint_mode = .Raise,
 		paint_size = 12,
@@ -218,6 +220,35 @@ new_app :: proc() -> App {
 		pv_pitch = 0.65,
 		pv_dist = 200,
 	}
+	apply_factory_defaults(&app)
+	// Last-session autosave: silent when absent, status note when applied.
+	if s, ok := hm.settings_load(app.base_dir, hm.PRESET_LAST, context.temp_allocator); ok {
+		apply_settings(&app, s)
+		app.status = "restored last session"
+		app.status_ok = true
+	}
+	preset_refresh_list(&app)
+	return app
+}
+
+// apply_factory_defaults (re)sets every persisted setting to the shipped
+// values. Used by new_app and the Reset button; old heap strings are freed
+// first (all four paths + print are always heap clones after this proc).
+apply_factory_defaults :: proc(app: ^App) {
+	settings_free_strings(app)
+	app.target_w = DEFAULT_W
+	app.target_l = DEFAULT_L
+	app.max_z = DEFAULT_Z
+	app.step = 1
+	app.bl_id = 999999
+	app.ground = false
+	app.gapfill = true
+	app.optimize = false
+	app.write_owner = false
+	app.preset = .Default
+	app.modter_wedges = true
+	app.modter_size = 8
+	app.pv_shade = true
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
@@ -226,7 +257,169 @@ new_app :: proc() -> App {
 	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
 	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")
-	return app
+}
+
+// settings_free_strings frees the heap-cloned setting strings (paths +
+// print) before they are replaced. Guards empty (never delete a literal).
+settings_free_strings :: proc(app: ^App) {
+	if len(app.hm_path) > 0 {
+		delete(app.hm_path)
+	}
+	if len(app.cm_path) > 0 {
+		delete(app.cm_path)
+	}
+	if len(app.cs_path) > 0 {
+		delete(app.cs_path)
+	}
+	if len(app.out_path) > 0 {
+		delete(app.out_path)
+	}
+	if len(app.print_name) > 0 {
+		delete(app.print_name)
+	}
+	app.hm_path = ""
+	app.cm_path = ""
+	app.cs_path = ""
+	app.out_path = ""
+	app.print_name = ""
+}
+
+// app_to_settings snapshots the persisted settings (no clones: marshal
+// copies everything to bytes immediately).
+app_to_settings :: proc(app: ^App) -> hm.Settings {
+	return hm.Settings{
+		version = hm.SETTINGS_VERSION,
+		hm_path = app.hm_path,
+		cm_path = app.cm_path,
+		cs_path = app.cs_path,
+		out_path = app.out_path,
+		target_w = app.target_w,
+		target_l = app.target_l,
+		max_z = app.max_z,
+		step = app.step,
+		bl_id = app.bl_id,
+		ground = app.ground,
+		gapfill = app.gapfill,
+		optimize = app.optimize,
+		write_owner = app.write_owner,
+		preset = int(app.preset),
+		modter_wedges = app.modter_wedges,
+		modter_size = app.modter_size,
+		print_name = app.print_name,
+		pv_shade = app.pv_shade,
+	}
+}
+
+// apply_settings installs a loaded preset (range-checked; strings cloned).
+// Paint strokes, undo stacks and camera are session state — untouched.
+apply_settings :: proc(app: ^App, s: hm.Settings) {
+	settings_free_strings(app)
+	app.hm_path = strings.clone(s.hm_path)
+	app.cm_path = strings.clone(s.cm_path)
+	app.cs_path = strings.clone(s.cs_path)
+	app.out_path = strings.clone(s.out_path)
+	app.hm_cursor = len(app.hm_path)
+	app.cm_cursor = len(app.cm_path)
+	app.cs_cursor = len(app.cs_path)
+	app.out_cursor = len(app.out_path)
+	app.target_w = s.target_w
+	app.target_l = s.target_l
+	app.max_z = s.max_z
+	app.step = s.step
+	app.bl_id = s.bl_id
+	app.ground = s.ground
+	app.gapfill = s.gapfill
+	app.optimize = s.optimize
+	app.write_owner = s.write_owner
+	if s.preset >= 0 && s.preset <= 4 {
+		app.preset = hm.Brick_Preset(s.preset)
+	}
+	app.modter_wedges = s.modter_wedges
+	app.modter_size = hm.modter_valid_size(s.modter_size)
+	app.print_name = strings.clone(s.print_name)
+	app.print_cursor = len(app.print_name)
+	app.pv_shade = s.pv_shade
+}
+
+// preset_refresh_list rebuilds the cached preset stems (sorted, no last).
+preset_refresh_list :: proc(app: ^App) {
+	for n in app.preset_names {
+		delete(n)
+	}
+	delete(app.preset_names)
+	app.preset_names = hm.settings_list(app.base_dir)
+	app.preset_idx = 0
+}
+
+// preset_save_last snapshots the session to the reserved autosave.
+// Best-effort (false only matters for status text at manual points).
+preset_save_last :: proc(app: ^App) -> bool {
+	return hm.settings_save(app.base_dir, hm.PRESET_LAST, app_to_settings(app))
+}
+
+// preset_use names the box entry and loads it (menu path).
+preset_use :: proc(app: ^App, name: string) {
+	if s, ok := hm.settings_load(app.base_dir, name, context.temp_allocator); ok {
+		apply_settings(app, s)
+		delete(app.preset_name)
+		app.preset_name = strings.clone(name)
+		app.preset_cursor = len(app.preset_name)
+		preset_set_current(app, name)
+		app.status = strings.clone(strings.concatenate({"preset loaded: ", name}, context.temp_allocator))
+		app.status_ok = true
+	} else {
+		app.status = strings.clone(strings.concatenate({"cannot load preset: ", name}, context.temp_allocator))
+		app.status_ok = false
+	}
+}
+
+// preset_set_current records the active preset label (dropdown display).
+preset_set_current :: proc(app: ^App, name: string) {
+	delete(app.preset_current)
+	app.preset_current = strings.clone(name)
+	for n, i in app.preset_names {
+		if n == name {
+			app.preset_idx = i
+		}
+	}
+}
+
+// preset_menu_rect computes the dropdown list rect from the stored button
+// rect and the current entry count (Default + saved presets).
+preset_menu_rect :: proc(app: ^App) -> Rect {
+	b := app.preset_btn_rect
+	return Rect{x = b.x, y = b.y + b.h, w = b.w, h = (len(app.preset_names) + 1) * 26}
+}
+
+// preset_menu_draw renders the dropdown list last (on top of previews).
+// Default restores factory settings; any other entry loads that preset.
+preset_menu_draw :: proc(ui: ^UI, app: ^App) {
+	r := preset_menu_rect(app)
+	draw_rect(r, col_panel)
+	draw_rect_outline(r, col_border)
+	entries := len(app.preset_names) + 1
+	for i in 0 ..< entries {
+		name := "Default" if i == 0 else app.preset_names[i-1]
+		b := Rect{x = r.x, y = r.y + i * 26, w = r.w, h = 26}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.preset_current == name {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, name, bg, fg) {
+			if i == 0 {
+				apply_factory_defaults(app)
+				preset_save_last(app)
+				preset_set_current(app, "Default")
+				app.status = "settings reset to defaults"
+				app.status_ok = true
+			} else {
+				preset_use(app, name)
+			}
+			app.preset_menu_open = false
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +457,8 @@ run :: proc() {
 	}
 
 	// unload GPU resources BEFORE destroying the GL context
+	// (and snapshot the session first so next launch restores it)
+	preset_save_last(&app)
 	app_free(&app)
 	rl.CloseWindow()
 	if icon_ok {
@@ -294,6 +489,12 @@ app_free :: proc(app: ^App) {
 	delete(app.paint_redo)
 	delete(app.cm_undo)
 	delete(app.cm_redo)
+	delete(app.preset_name)
+	delete(app.preset_current)
+	for n in app.preset_names {
+		delete(n)
+	}
+	delete(app.preset_names)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -417,9 +618,13 @@ frame :: proc(app: ^App) {
 
 	refresh_previews(app)
 
-	// Esc undocks the paint editor.
-	if app.paint_open && rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
-		paint_set_open(app, false)
+	// Esc closes the dropdown first, else undocks the paint editor.
+	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
+		if app.preset_menu_open {
+			app.preset_menu_open = false
+		} else if app.paint_open {
+			paint_set_open(app, false)
+		}
 	}
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
@@ -617,8 +822,10 @@ frame :: proc(app: ^App) {
 		preview.w = 0
 	}
 	if preview.w > 0 {
-		// slim entry bar for the editor (full tools live in the dock)
+		// slim entry bar for the editor (full tools live in the dock) +
+		// preset strip (wraps to a second row when the editor is docked)
 		paint_bar_h := 30
+		hdr_h := paint_bar_h
 		plabel := "Paint editor" if !app.paint_open else "Paint: ON"
 		pbg := col_field_bg if !app.paint_open else col_accent
 		pfg := col_text_dim if !app.paint_open else col_white
@@ -628,23 +835,102 @@ frame :: proc(app: ^App) {
 		if app.edited || app.cm_edited {
 			draw_label("*edited", preview.x + 128, preview.y + 7, col_warn)
 		}
+		bx := preview.x + 210
+		by := preview.y
+		if preview.w < 680 {
+			hdr_h = paint_bar_h + 30
+			by = preview.y + 30
+			bx = preview.x
+		}
+		draw_label("Preset", bx, by + 7, col_text_dim)
+		bx += 52
+		cur := app.preset_current if len(app.preset_current) > 0 else "Presets..."
+		if len(cur) > 20 {
+			cur = strings.concatenate({cur[:17], "..."}, context.temp_allocator)
+		}
+		app.preset_btn_rect = Rect{x = bx, y = by + 3, w = 140, h = 24}
+		if button(&ui, app.preset_btn_rect, cur,
+			col_accent if app.preset_menu_open else col_field_bg,
+			col_white if app.preset_menu_open else col_text) {
+			app.preset_menu_open = !app.preset_menu_open
+		}
+		bx += 144
+		_ = text_box(&ui, ID_PRESET, Rect{x = bx, y = by + 3, w = 110, h = 24}, &app.preset_name, &app.preset_cursor)
+		bx += 114
+		if button(&ui, Rect{x = bx, y = by + 3, w = 56, h = 24}, "Save", col_field_bg, col_text) {
+			name := strings.trim_space(app.preset_name)
+			if !hm.preset_name_ok(name) {
+				app.status = "bad preset name (a-z 0-9 - _ space)"
+				app.status_ok = false
+			} else if hm.settings_save(app.base_dir, name, app_to_settings(app)) {
+				preset_refresh_list(app)
+				preset_set_current(app, name)
+				app.status = strings.clone(strings.concatenate({"preset saved: ", name}, context.temp_allocator))
+				app.status_ok = true
+			} else {
+				app.status = "preset save failed"
+				app.status_ok = false
+			}
+		}
+		bx += 60
+		if button(&ui, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", col_field_bg, col_text) {
+			name := strings.trim_space(app.preset_name)
+			if hm.settings_delete(app.base_dir, name) {
+				preset_refresh_list(app)
+				app.status = strings.clone(strings.concatenate({"preset deleted: ", name}, context.temp_allocator))
+				app.status_ok = true
+			} else {
+				app.status = "cannot delete preset"
+				app.status_ok = false
+			}
+		}
+		bx += 48
+		if button(&ui, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", col_field_bg, col_text) {
+			apply_factory_defaults(app)
+			preset_save_last(app)
+			preset_set_current(app, "Default")
+			app.status = "settings reset to defaults"
+			app.status_ok = true
+		}
+		// Open dropdown is modal: presses never reach the panes below
+		// (their press-edge handlers would otherwise fire through the
+		// menu — e.g. opening a file dialog under the selected entry).
+		// Releases still pass so menu items activate; an outside press
+		// closes the menu and is eaten entirely.
+		if app.preset_menu_open {
+			mr := preset_menu_rect(app)
+			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.preset_btn_rect)
+			if ui.mouse_clicked {
+				if !inside {
+					app.preset_menu_open = false
+					ui.mouse_clicked = false
+					ui.mouse_released = false
+				} else {
+					ui.mouse_clicked = false
+				}
+			}
+		}
 		top_h := preview.h * 36 / 100
 		if preview.h < 420 {
 			top_h = 150
 		}
-		two_d := Rect{x = preview.x, y = preview.y + paint_bar_h + pad, w = preview.w, h = top_h}
+		two_d := Rect{x = preview.x, y = preview.y + hdr_h + pad, w = preview.w, h = top_h}
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
 		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
 		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
-		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - paint_bar_h - pad}
+		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
 		voxel_draw(&ui, app, three_d)
 	}
 	if app.paint_open {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
 		paint_editor_pane(&ui, app, ed)
+	}
+	// Dropdown list renders after everything clickable (always on top).
+	if app.preset_menu_open {
+		preset_menu_draw(&ui, app)
 	}
 
 	app.ui_focus = ui.focus
@@ -863,6 +1149,8 @@ generate_bls :: proc(app: ^App) {
 	app.status_ok = false
 		return
 	}
+	// Whatever runs now becomes the restored session next launch.
+	preset_save_last(app)
 	params := hm.Generate_Params{
 		hm_path     = app.hm_path,
 		cm_path     = app.cm_path,
