@@ -569,7 +569,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   (proven: 64x64 hm + 16x32 cm -> 64x64, and 32x16 target -> 32x16).
   2D preview panes still show native sizes (cosmetic only).
 - 2026-10-12 (31): QoL batch (branch feat/qol-finders, merged to main,
-  QOLMERGE): shipped resources (1x250 black->white heightmap_gradient.png,
+  f6028c4): shipped resources (1x250 black->white heightmap_gradient.png,
   white1x1.png, colorset_default.txt copied from the example set,
   user-supplied icon.png as the window icon via SetWindowIcon) with new
   defaults pointing at them (out hm2bls/out/map.bls, kept under gitignore).
