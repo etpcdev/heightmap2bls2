@@ -117,9 +117,14 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   guards, pipeline guards unchanged underneath. User approved in-app.
 
 ### Solo items (own branches: worker surgery / perf)
-- [ ] **Cancel preview rebuild** (S): generation counter lets stale
+- [x] **Cancel preview rebuild** (S): generation counter lets stale
   worker jobs abort early during slider flurries. Acceptance: rapid
-  drags never stack more than one live worker.
+  drags never stack more than one live worker. Shipped 2026-10-12 on
+  feat/preview-cancel: atomic cancel flag on Voxel_Job (main stores on
+  key change, worker polls at phase boundaries), abort points inside
+  preview_compute + before mesh/twin builds, cancelled jobs discarded
+  silently (no stale commit, buffers freed), abort-before-join on exit.
+  User approved in-app.
 - [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
   up); shrink the kernel/separable pass or dirty-region budget.
   Acceptance: large-brush smudge stays interactive on a 1024 canvas.
