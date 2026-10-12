@@ -36,7 +36,7 @@ ROW_INFO_LABEL  :: 38 // info text (16) + gap (4) + label (18)
 ROW_RADIO       :: 30 // 24px button row + gap (6)
 ROW_TO_LABEL    :: 44 // previous box (24) + label (18) + gap (2)
 ROW_BOX_NEXT    :: 32 // previous box (24) + gap (8), no label between
-ROW_BUTTON_INFO :: 48 // button (40) + gap (8)
+ROW_BUTTON_INFO :: 40 // button (32) + gap (8)
 
 // Slider ranges for the map size/scaling rows. The int_box stays
 // authoritative: typed values (even out of range) are kept, the thumb just
@@ -124,10 +124,11 @@ App :: struct {
 	size_text:    string, // actual "name · X MiB" after Generate
 }
 
-// exe_base_dir returns the folder containing the running binary (the dir
-// AGENTS.md lives in). All shipped resources resolve under it, so the app
-// finds its files no matter which working directory it is launched from.
-// Falls back to "" (bare relative paths, old behaviour) when odd.
+// exe_base_dir returns the project root (the dir AGENTS.md lives in) no
+// matter where the app is launched from: the binary may sit beside
+// AGENTS.md or one level down in hm2bls/, so the exe folder and its parent
+// are both probed for hm2bls/resources. Falls back to "" (bare relative
+// paths, old behaviour) when neither hits.
 exe_base_dir :: proc(allocator := context.allocator) -> string {
 	if len(os.args) == 0 {
 		return ""
@@ -136,7 +137,17 @@ exe_base_dir :: proc(allocator := context.allocator) -> string {
 	if err != nil {
 		return ""
 	}
-	return strings.clone(filepath.dir(abs), allocator)
+	exe_dir := filepath.dir(abs)
+	cand, _ := filepath.join({exe_dir, "hm2bls", "resources"}, context.temp_allocator)
+	if os.exists(cand) {
+		return strings.clone(exe_dir, allocator)
+	}
+	par := filepath.dir(exe_dir)
+	cand, _ = filepath.join({par, "hm2bls", "resources"}, context.temp_allocator)
+	if os.exists(cand) {
+		return strings.clone(par, allocator)
+	}
+	return strings.clone(exe_dir, allocator)
 }
 
 // res_path joins a shipped path under the binary's folder. Falls back to
@@ -293,12 +304,16 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 	return true
 }
 
+// A failed load still stamps loaded=path (draw_preview then shows
+// "not loaded" instead of retrying + spamming stb errors every frame;
+// changing the path retries naturally via the mismatch above).
 refresh_previews :: proc(app: ^App) {
 	if app.hm_path != app.hm_loaded {
 		if app.hm_path == "" {
 			app.hm_loaded = ""
 		} else {
 			load_texture(app, 0, app.hm_path)
+			app.hm_loaded = app.hm_path
 		}
 	}
 	if app.cm_path != app.cm_loaded {
@@ -306,6 +321,7 @@ refresh_previews :: proc(app: ^App) {
 			app.cm_loaded = ""
 		} else {
 			load_texture(app, 1, app.cm_path)
+			app.cm_loaded = app.cm_path
 		}
 	}
 }
@@ -421,8 +437,8 @@ frame :: proc(app: ^App) {
 	row.y += ROW_TO_LABEL
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	preset_btn_w := (preset_row.w - 8) / 3
-	draw_label("Default", row.x, row.y - 18, col_text_dim)
-	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w / 2 - 10, row.y - 18, col_text_dim)
+	draw_label("Default", row.x, row.y - 20, col_text_dim)
+	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w / 2 - 10, row.y - 20, col_text_dim)
 	preset_names := [3]string{"Default", "Mini", "MiniTall"}
 	for i in 0 ..< 3 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
@@ -436,7 +452,7 @@ frame :: proc(app: ^App) {
 			app.preset = hm.Brick_Preset(i)
 		}
 	}
-	row.y += ROW_RADIO
+	row.y += ROW_RADIO + 8 // extra breathing room for the ModTer label
 	draw_label("ModTer (Layered: stepped, Full: smooth)", row.x, row.y - 18, col_text_dim)
 	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	modter_btn_w := (modter_row.w - 4) / 2
@@ -457,7 +473,7 @@ frame :: proc(app: ^App) {
 
 	// --- generate ------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
-	generate := Rect{x = row.x, y = row.y, w = row.w, h = 40}
+	generate := Rect{x = row.x, y = row.y, w = row.w, h = 32}
 	if button(&ui, generate, "Generate .bls", col_accent, col_white) {
 		generate_bls(app)
 	}
