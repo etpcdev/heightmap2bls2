@@ -7,6 +7,7 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:time"
 import rl "vendor:raylib"
@@ -484,6 +485,10 @@ app_free :: proc(app: ^App) {
 	if app.pv_busy {
 		// Join + commit while the GL context is alive; the unload below
 		// then frees everything through the normal path (leak-free exit).
+		// Request abort first so a heavy rebuild doesn't delay the exit.
+		if app.pv_job != nil {
+			sync.atomic_store(&app.pv_job.cancel, true)
+		}
 		for !thread.is_done(app.pv_thread) {}
 		voxel_finish(app)
 	}
@@ -1024,6 +1029,13 @@ refresh_voxel :: proc(app: ^App) {
 		delete(app.pv_key)
 		app.pv_key = strings.clone(key)
 		app.pv_cooldown = 0.25
+		// A live worker is now stale: ask it to abort at its next phase
+		// boundary instead of running to completion. The existing 0.25 s
+		// cooldown already debounces the relaunch, so a slider flurry
+		// costs one aborted job + one fresh rebuild, never a chain.
+		if app.pv_busy && app.pv_job != nil {
+			sync.atomic_store(&app.pv_job.cancel, true)
+		}
 	}
 	app.pv_cooldown -= rl.GetFrameTime()
 	// Collect a finished worker first (commit stays on the main thread).

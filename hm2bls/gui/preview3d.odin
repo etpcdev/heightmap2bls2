@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
@@ -107,6 +108,8 @@ Voxel_Job :: struct {
 	cm_h:            int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
+	cancel:      bool, // GUI thread sets (atomically) when a newer key supersedes this job
+	cancelled:   bool, // worker sets when it aborted (main reads after join, never commits)
 	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
 	norms:       [^]f32,
 	tex:         [^]f32,
@@ -305,6 +308,12 @@ voxel_commit :: proc(
 	}
 }
 
+// job_cancelled reports the GUI thread's cancel request for a live job
+// (atomic load: the main thread stores while the worker polls).
+job_cancelled :: proc(job: ^Voxel_Job) -> bool {
+	return sync.atomic_load(&job.cancel)
+}
+
 // voxel_worker runs preview_compute + mesh building off the GUI thread. It
 // touches no App state and makes no raylib/GL calls: with the default
 // init_context it inherits the heap allocator plus a fresh per-thread temp
@@ -329,6 +338,7 @@ voxel_worker :: proc(data: rawptr) {
 		job.full_w, job.full_h,
 		ov, job.use_hm_override,
 		cmov, job.use_cm_override,
+		&job.cancel,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -340,8 +350,34 @@ voxel_worker :: proc(data: rawptr) {
 	}
 	job.pv = pv
 	job.ok = ok
+	// Abort superseded work before the mesh build: the snapshots are
+	// already freed above, the (possibly partial) grid frees here, and
+	// the main thread discards the job without committing. Covers both
+	// an abort inside preview_compute and a cancel that landed just
+	// after it returned.
+	if job_cancelled(job) {
+		hm.preview_free(&job.pv)
+		job.pv = {}
+		job.ok = false
+		job.cancelled = true
+		return
+	}
 	if ok {
 		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade, job.pv.colors)
+		// Same check before the raw twin: dropping a superseded twin
+		// build still needs the mapped buffers freed (they never reach
+		// UploadMesh/UnloadModel on the abort path).
+		if job_cancelled(job) {
+			rl.MemFree(rawptr(verts))
+			rl.MemFree(rawptr(norms))
+			rl.MemFree(rawptr(tex))
+			rl.MemFree(rawptr(cols))
+			hm.preview_free(&job.pv)
+			job.pv = {}
+			job.ok = false
+			job.cancelled = true
+			return
+		}
 		job.verts = verts
 		job.norms = norms
 		job.tex = tex
@@ -407,9 +443,12 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 
 // voxel_finish joins a completed worker and commits its result (GPU upload
 // + state swap + estimate text). Main thread only; call after is_done.
-// Whatever finished gets committed -- even a stale job -- so MemAlloc'd
-// buffers always reach UploadMesh/UnloadModel and never leak; the caller
-// relaunches when the key has moved on.
+// A cancelled job is discarded silently (no stale commit, no built_key
+// update, no failure hint): its buffers were already freed on the abort
+// path, so only the grid remnants + job strings free here. Anything else
+// commits whatever finished -- even a stale-but-complete job -- so
+// MemAlloc'd buffers always reach UploadMesh/UnloadModel and never leak;
+// the caller relaunches when the key has moved on.
 voxel_finish :: proc(app: ^App) {
 	thread.join(app.pv_thread)
 	thread.destroy(app.pv_thread)
@@ -417,30 +456,35 @@ voxel_finish :: proc(app: ^App) {
 	app.pv_busy = false
 	job := app.pv_job
 	app.pv_job = nil
-	delete(app.pv_built_key)
-	app.pv_built_key = job.key
-	job.key = "" // ownership moved to pv_built_key
-	if job.ok {
-		hm.preview_free(&app.pv)
-		app.pv = job.pv
-		voxel_commit(app, job.verts, job.norms, job.tex, job.cols,
-			job.verts_raw, job.norms_raw, job.tex_raw, job.cols_raw,
-			job.nverts, job.pitch)
-		app.pal_used = job.pv.used_slots
-		app.pal_dom = job.pv.dom
-		est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
-		delete(app.est_text)
-		app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
-			app.pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
-		delete(app.est_break)
-		app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
-			app.pv.est_top, app.pv.est_fill, app.pv.est_back))
-		delete(app.stat_text)
-		app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
-			app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop))
-	} else {
+	if job.cancelled {
 		hm.preview_free(&job.pv)
-		app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
+		delete(job.key)
+	} else {
+		delete(app.pv_built_key)
+		app.pv_built_key = job.key
+		job.key = "" // ownership moved to pv_built_key
+		if job.ok {
+			hm.preview_free(&app.pv)
+			app.pv = job.pv
+			voxel_commit(app, job.verts, job.norms, job.tex, job.cols,
+				job.verts_raw, job.norms_raw, job.tex_raw, job.cols_raw,
+				job.nverts, job.pitch)
+			app.pal_used = job.pv.used_slots
+			app.pal_dom = job.pv.dom
+			est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
+			delete(app.est_text)
+			app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
+				app.pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
+			delete(app.est_break)
+			app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
+				app.pv.est_top, app.pv.est_fill, app.pv.est_back))
+			delete(app.stat_text)
+			app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
+				app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop))
+		} else {
+			hm.preview_free(&job.pv)
+			app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
+		}
 	}
 	delete(job.hm_path)
 	delete(job.cm_path)
