@@ -168,6 +168,9 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   erosion passes as its own menu, generating heightmap + colormap from
   scratch (seeded, deterministic). Acceptance: one click yields a
   plausible natural map without any input files.
+- [ ] **Image editing tools** (L): lasso/box/circle selection with
+  copy/paste/cut (float, move, stamp down) on both paint layers.
+  Acceptance: a region can be selected, moved and stamped losslessly.
 
 ## Explicitly dropped (do not re-propose)
 
