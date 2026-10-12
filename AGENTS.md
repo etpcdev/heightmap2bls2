@@ -569,7 +569,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   (proven: 64x64 hm + 16x32 cm -> 64x64, and 32x16 target -> 32x16).
   2D preview panes still show native sizes (cosmetic only).
 - 2026-10-12 (32): exe-relative resources + preset labels (branch
-  feat/exe-relative-res, merged to main, EXEMERGE): launching from any
+  feat/exe-relative-res, merged to main, 57ff3ae): launching from any
   CWD broke all defaults (paths were CWD-relative). new_app now resolves
   the project root from os.args[0] (exe dir, else its parent — binary may
   sit beside AGENTS.md or in hm2bls/) and builds absolute resource paths;
