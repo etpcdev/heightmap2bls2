@@ -87,6 +87,10 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   (swatch strip), so exotic biome paints can be judged against what the
   save will actually map to. Acceptance: all loaded colorset slots
   visible in-app, updating on colorset change.
+- [ ] **Raw vs mapped 3D toggle** (S): switch the 3D voxel preview
+  between raw colormap colours (what it looks like) and colorset-mapped
+  colours (what it will look like in-game). Acceptance: one toggle
+  flips the preview between both colourings without a rebuild.
 
 ## Explicitly dropped (do not re-propose)
 
