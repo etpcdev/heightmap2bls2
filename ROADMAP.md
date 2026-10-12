@@ -45,9 +45,15 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   counts in-app. Shipped 2026-10-12 on feat/brick-limit: exclusive
   boundaries (350001 warns, 1000001 red), exact save size stays normal
   text beside it. User verified in-app.
-- [ ] **Estimate breakdown** (S): split the `~N` estimate into top bricks
+- [x] **Estimate breakdown** (S): split the `~N` estimate into top bricks
   vs. gapfill filler vs. backing cubes. Acceptance: three numbers sum to
-  the total on every preset.
+  the total on every preset. Shipped 2026-10-12 on
+  feat/estimate-breakdown: third 3D-header line (dimmer text), parts sum
+  by construction (20/20 headless configs); backing exact on classic
+  (0, no open pieces) via shared wedge census on Layered (pipeline
+  refactored to call it, 20-config A/B byte-identical), absorbed into
+  fill on Full. Layered totals now include backing (prior undercount
+  fixed). User verified in-app.
 - [x] **Auto-biome by altitude/slope** (M): gradient rules (e.g.
   sand→grass→rock→snow) generate a colormap from heights as an
   alternative to the colormap image. Acceptance: one click produces a
