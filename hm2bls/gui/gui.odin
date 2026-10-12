@@ -538,16 +538,25 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 		c, _ := filepath.join({root, "saves", "map.bls"}, context.temp_allocator)
 		cand = c
 	}
-	if !os.exists(cand) {
-		if target == .Colorset {
+	// Validate BEFORE accepting: a wrong folder must never poison the
+	// paths (the preview worker would only fail later at Generate time).
+	if target == .Colorset {
+		if !os.exists(cand) {
 			app.status = "no config/server/colorSet.txt under that folder"
+			return
+		}
+		if cs, ok := hm.load_colorset(cand); ok {
+			hm.colorset_destroy(&cs)
 		} else {
-			// Saves dir missing is fine (fresh install): still point the
-			// output there so Generate creates it.
-			if !os.exists(filepath.dir(cand)) {
-				app.status = "no saves/ dir under that folder"
-				return
-			}
+			app.status = "that colorSet.txt did not parse as a colorset"
+			return
+		}
+	} else {
+		saves_dir := filepath.dir(cand)
+		cfg_dir, _ := filepath.join({root, "config"}, context.temp_allocator)
+		if !os.exists(saves_dir) || !os.exists(cfg_dir) {
+			app.status = "that folder has no saves/ + config/ (not Blockland?)"
+			return
 		}
 	}
 	if target == .Colorset {
