@@ -469,7 +469,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   S1 regression test fails pre-fix (4 slits) passes post-fix; 250x250 Full
   8x: 74614 bricks, 0 defects, deterministic; 4x/16x clean; GUI smoke clean.
 - 2026-10-12 (20): live 3D voxel preview + save-size readout (branch
-  feat/voxel-preview, UNMERGED): right side keeps the heightmap/colormap
+  feat/voxel-preview, merged to main, 7b76327): right side keeps the heightmap/colormap
   pair on top with a 3D pane below. New `utils/preview.odin` recomputes a
   capped (128x128) height/colour grid with the real pipeline math
   (resize_z/clamp/ground/Full lift/colours) but no gapfill/autotile, so
@@ -486,7 +486,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   normal GUI smoke clean. Fixed own crash first: delete() on string-literal
   defaults (free of static memory) — fields now start empty with "--"
   fallbacks.
-- 2026-10-12 (21): empty 3D viewport (branch feat/voxel-preview, UNMERGED):
+- 2026-10-12 (21): empty 3D viewport (branch feat/voxel-preview, merged to main, 7b76327):
   user saw no voxels; screenshot probe showed the pane + labels but zero
   terrain pixels despite a 254k-vert model. Two bugs in `gui/preview3d`:
   (a) hand-filled Mesh was never UploadMesh'd (GenMesh* uploads
@@ -495,23 +495,20 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   (b) both X side-wall quads were wound backwards (cross-product check),
   culled from outside — reordered. Verified via screenshot harness (temp,
   since removed): terrain pixels present, camera framing correct.
-- 2026-10-12 (22): preview pan + vertical scale (branch feat/voxel-preview,
-  UNMERGED): right-drag vertical panning was inverted vs grab-the-world —
+- 2026-10-12 (22): preview pan + vertical scale (branch feat/voxel-preview, merged to main, 7b76327): right-drag vertical panning was inverted vs grab-the-world —
   flipped the sign of the d.y terms (horizontal untouched, was fine).
   Vertical world scale is now height * step / 3 via `voxel_y` (mesh tops,
   sides and camera framing all use it) instead of the true 0.2 plate pitch,
   which rendered wide maps nearly flat. Validated: check clean, GUI smoke
   silent.
-- 2026-10-12 (23): 3D far-plane clipping (branch feat/voxel-preview,
-  UNMERGED): large-cell maps (64x preview spans ~4096 units) were cut off
+- 2026-10-12 (23): 3D far-plane clipping (branch feat/voxel-preview, merged to main, 7b76327): large-cell maps (64x preview spans ~4096 units) were cut off
   in the distance — stock perspective far is 1000 units with no setter.
   `voxel_draw` now installs a custom projection (`rl.MatrixPerspective`
   via rlgl Get/SetMatrixProjection, restored before EndScissorMode) with
   far = dist*4 + span*2 (span stored as `pv_span` at upload) and adaptive
   near. Verified via temp screenshot harness at 64x Full: span 4096, dist
   4505, terrain bbox fills the pane, no cutoff.
-- 2026-10-12 (24): 3D framing follow-ups (branch feat/voxel-preview,
-  UNMERGED): (a) auto-fit had no margin (span*1.1 bled edge to edge at
+- 2026-10-12 (24): 3D framing follow-ups (branch feat/voxel-preview, merged to main, 7b76327): (a) auto-fit had no margin (span*1.1 bled edge to edge at
   64x) — now span*1.6 / maxh*2+span*0.6; (b) the map rendered shifted
   with dead space right: glViewport stays full-window under BeginMode3D,
   so the target landed at the window centre, not the pane — now
@@ -520,14 +517,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   the projection "restore" captured state AFTER BeginMode3D, reinstalling
   perspective into the 2D path — now captured before. Verified via
   screenshot: panel + 2D previews + centred 64x map with margin.
-- 2026-10-12 (25): classic preview too tall (branch feat/voxel-preview,
-  UNMERGED): at the shared height*step/3 scale the narrow classic cells
+- 2026-10-12 (25): classic preview too tall (branch feat/voxel-preview, merged to main, 7b76327): at the shared height*step/3 scale the narrow classic cells
   profiled like a wall next to modTer's panorama. `voxel_y` takes the
   preset now: classic renders another third (height*step/9), modTer keeps
   height*step/3. Verified via screenshot at Default: bbox centred within
   2% of pane centre.
 - 2026-10-12 (26): modTer preview ~30-50% too tall (branch
-  feat/voxel-preview, UNMERGED): modTer divisor 3 -> 4 (0.75x, inside the
+  feat/voxel-preview, merged to main, 7b76327): modTer divisor 3 -> 4 (0.75x, inside the
   estimated range), classic stays /9. Verified headless: voxel_y(300)
   gives 75 modTer / 33.3 classic-step-1 / 100 classic-step-3, zero-step
   guard holds.
