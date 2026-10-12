@@ -34,6 +34,18 @@ ID_PAINT_FLAT :: 22
 PAINT_FLAT_MIN :: 0
 PAINT_FLAT_MAX :: 255
 
+// Brush_Shape selects the dab footprint for the Height sculpt tools
+// (Raise/Lower/Noise): Disc is the classic soft airbrush, Blob unions
+// four per-stroke lobes, Ridge stretches along a per-stroke direction,
+// Cluster fires a seeded scatter subset (patchy). Smudge/Flat stay
+// circular (averaging kernel / plateau guarantee).
+Brush_Shape :: enum {
+	Disc,
+	Blob,
+	Ridge,
+	Cluster,
+}
+
 // Paint_Mode selects the brush behaviour: Raise/Lower sculpt, Smudge
 // smooths the terrain toward local averages, Noise roughens it with
 // per-pixel random variation (the opposite of smudge), Flat stamps a
@@ -523,6 +535,8 @@ paint_undo_depth :: proc(app: ^App) -> int {
 // paint_begin_stroke snapshots the grid for undo (stroke-coalesced: one
 // push per stroke, not per dab) and clears the redo stack. Dabs are
 // cumulative: every dab applies fully, even over just-painted pixels.
+// It also rolls the per-stroke shape dice (ridge angle, blob lobe
+// layout, cluster seed) so each stroke reads as fresh terrain.
 paint_begin_stroke :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		return
@@ -539,6 +553,64 @@ paint_begin_stroke :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.paint_redo)
+	app.paint_stroke_seed = rand.int_range(0, 1 << 30)
+	app.paint_ridge_ang = rand.float32() * math.PI
+	for k in 0 ..< 4 {
+		a := rand.float32() * 2 * math.PI
+		m := rand.float32() * 0.5
+		app.paint_blob_fx[k] = math.cos(a) * m
+		app.paint_blob_fy[k] = math.sin(a) * m
+	}
+}
+
+// brush_weight returns the 0..1 dab multiplier at offset (dx, dy) inside
+// radius r for the active shape. Disc is the cosine falloff; the others
+// reshape it (all bounded by the disc, so the cursor ring stays honest).
+brush_weight :: proc(app: ^App, dx, dy, r: int) -> f32 {
+	den := f32(r + 1)
+	dist := f32(math.sqrt(f64(dx * dx + dy * dy)))
+	base := 0.5 + 0.5 * math.cos(math.PI * dist / den)
+	switch app.brush_shape {
+	case .Disc:
+		return base
+	case .Blob:
+		best := f32(0)
+		lr := 0.55 * f32(r) + 1
+		for k in 0 ..< 4 {
+			lx := f32(dx) - app.paint_blob_fx[k] * f32(r)
+			ly := f32(dy) - app.paint_blob_fy[k] * f32(r)
+			d := math.sqrt(lx * lx + ly * ly) / lr
+			if d > 1 {
+				continue
+			}
+			w := 0.5 + 0.5 * math.cos(math.PI * d)
+			best = max(best, w)
+		}
+		return best
+	case .Ridge:
+		c := math.cos(app.paint_ridge_ang)
+		s := math.sin(app.paint_ridge_ang)
+		du := (f32(dx) * c + f32(dy) * s) / f32(r)
+		dv := (-f32(dx) * s + f32(dy) * c) / (0.35 * f32(r) + 1)
+		e := du * du + dv * dv
+		if e > 1 {
+			return 0
+		}
+		return 0.5 + 0.5 * math.cos(math.PI * math.sqrt(e))
+	case .Cluster:
+		if base <= 0 {
+			return 0
+		}
+		h := u32(dx * 374761393 + dy * 668265263 + app.paint_stroke_seed * 974711)
+		h = (h ~ (h >> 13)) * 1274126177
+		t := f32(h & 0xffff) / 65535.0
+		dens := 0.25 + 0.75 * f32(clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)) / 100.0
+		if t < base * dens {
+			return base
+		}
+		return 0
+	}
+	return base
 }
 
 // paint_dab stamps the soft brush once at pixel (cx, cy). Cosine falloff,
@@ -563,7 +635,6 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 		d = -d
 	}
 	r2 := r * r
-	den := f32(r + 1)
 	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
 		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
 			dx := x - cx
@@ -573,7 +644,10 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 				continue
 			}
 			idx := y * img.width + x
-			w := 0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)
+			w := brush_weight(app, dx, dy, r)
+			if w <= 0 {
+				continue
+			}
 			v := int(img.rgba[idx * 4]) + int(math.round(f32(d) * w))
 			v = clamp(v, 0, 255)
 			o := idx * 4
@@ -699,7 +773,6 @@ noise_dab :: proc(app: ^App, cx, cy: int) {
 	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 	d := clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)
 	r2 := r * r
-	den := f32(r + 1)
 	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
 		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
 			dx := x - cx
@@ -708,7 +781,10 @@ noise_dab :: proc(app: ^App, cx, cy: int) {
 			if dsq > r2 {
 				continue
 			}
-			w := 0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)
+			w := brush_weight(app, dx, dy, r)
+			if w <= 0 {
+				continue
+			}
 			off := int(math.round(f32(rand.int_range(-d, d + 1)) * w))
 			if off == 0 {
 				continue
@@ -1104,6 +1180,23 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			}
 			if button(ui, b, mode_names[i], bg, fg) {
 				app.paint_mode = Paint_Mode(i)
+			}
+		}
+		y += 30
+
+		// Footprint shapes for Raise/Lower/Noise (Smudge/Flat stay round).
+		shape_names := [4]string{"Disc", "Blob", "Ridge", "Clust"}
+		shape_w := (r.w - 16 - 12) / 4
+		for i in 0 ..< 4 {
+			b := Rect{x = r.x + 8 + i * (shape_w + 4), y = y, w = shape_w, h = 24}
+			bg := col_field_bg
+			fg := col_text_dim
+			if app.brush_shape == Brush_Shape(i) {
+				bg = col_accent
+				fg = col_white
+			}
+			if button(ui, b, shape_names[i], bg, fg) {
+				app.brush_shape = Brush_Shape(i)
 			}
 		}
 		y += 30

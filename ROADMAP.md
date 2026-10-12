@@ -164,10 +164,14 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   shared stroke undo/seam), Altitude slider row (type-in box, Alt+wheel
   adjust). Proven headlessly (edge-exact, overlap-flat, undo/redo);
   user approved in-app.
-- [ ] **Nature brushes + brush shapes** (M): textured brushes and
+- [x] **Nature brushes + brush shapes** (M): textured brushes and
   non-round footprints (soft blobs, ridges, scattered clusters) for
   natural-looking formations instead of smooth discs. Acceptance: a few
-  strokes read as terrain, not airbrush circles.
+  strokes read as terrain, not airbrush circles. Shipped 2026-10-12 on
+  feat/nature-brushes: Disc/Blob/Ridge/Clust shape row (Raise/Lower/
+  Noise; Smudge/Flat stay round), per-stroke dice (ridge angle, blob
+  lobes, cluster seed), all bounded by the disc. Proven headlessly
+  (bounded, distinct, deterministic); user approved in-app.
 - [ ] **Procedural map menu** (L): biome-specific Perlin noise with
   erosion passes as its own menu, generating heightmap + colormap from
   scratch (seeded, deterministic). Acceptance: one click yields a
