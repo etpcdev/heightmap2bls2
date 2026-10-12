@@ -18,9 +18,16 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Ctrl+Z/Y, stroke undo (30, scaled by image), PNG export, dirty-rect
   uploads, movement-only stamping, black 1024 canvas + white 1024
   defaults, face-shaded 3D preview with Shade toggle.
-- [ ] **Biome brush** (M, with the editor): paint colours directly onto
+- [x] **Biome brush** (M, with the editor): paint colours directly onto
   the colormap in the preview (same brush engine, colour pickup).
   Acceptance: painted colours survive to the save's colour indices.
+  Shipped 2026-10-12 on feat/biome-brush: Height/Colour tabs in the
+  docked editor, 28 real-RGB palettes (16 natural + 12 exotic) in a
+  2-column grid, Scatter (density) / Solid (base coat) modes sharing
+  Size/Str + wheel bindings, movement-only stamping, per-layer undo
+  (Ctrl+Z targets the active tab), colour Export PNG, cm_override seam
+  through Generate + preview worker (painted colours show mapped in
+  3D). User approved all 28 palettes in-app.
 
 ## P1 — next
 
@@ -34,10 +41,14 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Estimate breakdown** (S): split the `~N` estimate into top bricks
   vs. gapfill filler vs. backing cubes. Acceptance: three numbers sum to
   the total on every preset.
-- [ ] **Auto-biome by altitude/slope** (M): gradient rules (e.g.
+- [x] **Auto-biome by altitude/slope** (M): gradient rules (e.g.
   sand→grass→rock→snow) generate a colormap from heights as an
   alternative to the colormap image. Acceptance: one click produces a
-  plausible tinted preview without any colormap file.
+  plausible tinted preview without any colormap file. Shipped
+  2026-10-12 on feat/biome-brush: themed around the selected biome
+  (base + per-biome hi/steep/lo companions, 28x3 table), fixed-seed
+  deterministic scatter, one-Ctrl+Z revert, creates the colour grid
+  when none exists, status echoes the theme. User approved in-app.
 
 ## P2 — later
 
@@ -67,6 +78,10 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
   up); shrink the kernel/separable pass or dirty-region budget.
   Acceptance: large-brush smudge stays interactive on a 1024 canvas.
+- [ ] **Colorset preview** (S): render the colorset palette on screen
+  (swatch strip), so exotic biome paints can be judged against what the
+  save will actually map to. Acceptance: all loaded colorset slots
+  visible in-app, updating on colorset change.
 
 ## Explicitly dropped (do not re-propose)
 

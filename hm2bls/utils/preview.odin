@@ -83,6 +83,8 @@ preview_compute :: proc(
 	full_w, full_h: int,
 	hm_override := ImageRGBA{},
 	use_hm_override := false,
+	cm_override := ImageRGBA{},
+	use_cm_override := false,
 	allocator := context.allocator,
 ) -> (
 	pv: Preview,
@@ -164,9 +166,15 @@ preview_compute :: proc(
 	if !cs_ok {
 		return {}, false
 	}
-	cm_img, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
-	if !cm_ok {
-		return {}, false
+	cm_img: ImageRGBA
+	if use_cm_override && cm_override.rgba != nil {
+		cm_img = resize_image_rgba(cm_override, pw, ph)
+	} else {
+		loaded, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
+		if !cm_ok {
+			return {}, false
+		}
+		cm_img = loaded
 	}
 	defer delete(cm_img.rgba)
 	indices, map_ok := map_colors(cm_img, cs, context.temp_allocator)
