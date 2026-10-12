@@ -704,7 +704,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   in-app. Branch deleted; main clean.
 
 - 2026-10-12 (39): colour insight batch (branch feat/colour-insight,
-  merged to main, COLOURMERGE): grouped colorset parser (DIV columns,
+  merged to main, 786d6d0): grouped colorset parser (DIV columns,
   mirrors flat loader, proven headlessly 5 groups/36 slots); palette
   overlay bottom-left of the 3D viewport (Pal toggle default on, empty
   groups skipped, too-small pane hides it); coverage + top-3 dominants
