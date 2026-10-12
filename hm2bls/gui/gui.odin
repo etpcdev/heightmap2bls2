@@ -892,15 +892,22 @@ frame :: proc(app: ^App) {
 			app.status = "settings reset to defaults"
 			app.status_ok = true
 		}
-		// Open dropdown is modal for this click: a press outside the
-		// button + menu closes it and never reaches the panes below
-		// (their click handlers would otherwise fire through the menu).
+		// Open dropdown is modal: presses never reach the panes below
+		// (their press-edge handlers would otherwise fire through the
+		// menu — e.g. opening a file dialog under the selected entry).
+		// Releases still pass so menu items activate; an outside press
+		// closes the menu and is eaten entirely.
 		if app.preset_menu_open {
 			mr := preset_menu_rect(app)
-			if ui.mouse_clicked && !point_in(ui.mouse_pos, mr) && !point_in(ui.mouse_pos, app.preset_btn_rect) {
-				app.preset_menu_open = false
-				ui.mouse_clicked = false
-				ui.mouse_released = false
+			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.preset_btn_rect)
+			if ui.mouse_clicked {
+				if !inside {
+					app.preset_menu_open = false
+					ui.mouse_clicked = false
+					ui.mouse_released = false
+				} else {
+					ui.mouse_clicked = false
+				}
 			}
 		}
 		top_h := preview.h * 36 / 100
