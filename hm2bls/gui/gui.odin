@@ -124,10 +124,10 @@ App :: struct {
 
 new_app :: proc() -> App {
 	app := App{
-		hm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/heightmap.png",
-		cm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/colormap.png",
-		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
-		out_path = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/saves/map1.bls",
+		hm_path  = "hm2bls/resources/heightmap_gradient.png",
+		cm_path  = "hm2bls/resources/white1x1.png",
+		cs_path  = "hm2bls/resources/colorset_default.txt",
+		out_path = "hm2bls/out/map.bls",
 		target_w   = DEFAULT_W,
 		target_l   = DEFAULT_L,
 		max_z      = DEFAULT_Z,
@@ -286,14 +286,13 @@ frame :: proc(app: ^App) {
 	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
 	row.y = 72
-	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap")
+	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap")
+	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset")
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset", true, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls")
-
+	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
 	// --- parameters ----------------------------------------------------------
 	// Width/Length = brick counts on the horizontal plane (0 = native image
 	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
@@ -435,8 +434,8 @@ frame :: proc(app: ^App) {
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
-		draw_preview(&ui, left, "heightmap", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path)
-		draw_preview(&ui, right, "colormap", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path)
+		draw_preview(&ui, left, "heightmap", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
+		draw_preview(&ui, right, "colormap", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad}
 		refresh_voxel(app)
 		voxel_draw(app, three_d)
@@ -498,12 +497,64 @@ refresh_voxel :: proc(app: ^App) {
 	voxel_launch(app, app.pv_key, full_w, full_h)
 }
 
-file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string) {
+Root_Target :: enum {
+	Colorset,
+	Saves,
+}
+
+// apply_blockland_root asks for the Blockland install folder, then derives
+// one path from it: config/server/colorSet.txt or saves/map.bls. Missing
+// files are reported in the status line; nothing is changed on cancel.
+apply_blockland_root :: proc(app: ^App, target: Root_Target) {
+	root, ok := browse_dir("Select Blockland root folder", "")
+	if !ok {
+		if dialog_tool() == .None {
+			app.status = "no system folder dialog found (install zenity)"
+		} else {
+			app.status = "Blockland root not selected"
+		}
+		return
+	}
+	rel := []string{"config", "server", "colorSet.txt"} if target == .Colorset else []string{"saves", "map.bls"}
+	cand, _ := filepath.join({root, rel[0], rel[1], rel[2]}, context.temp_allocator)
+	if !os.exists(cand) {
+		if target == .Colorset {
+			app.status = "no config/server/colorSet.txt under that folder"
+		} else {
+			// Saves dir missing is fine (fresh install): still point the
+			// output there so Generate creates it.
+			if !os.exists(filepath.dir(cand)) {
+				app.status = "no saves/ dir under that folder"
+				return
+			}
+		}
+	}
+	if target == .Colorset {
+		app.cs_path = strings.clone(cand, context.allocator)
+		app.cs_cursor = len(app.cs_path)
+		app.status = strings.clone(fmt.tprintf("colorset: %s", filepath.base(cand)), context.allocator)
+	} else {
+		app.out_path = strings.clone(cand, context.allocator)
+		app.out_cursor = len(app.out_path)
+		app.status = strings.clone(fmt.tprintf("output: %s", cand), context.allocator)
+	}
+}
+
+file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string, has_root: bool, root: Root_Target) {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	browse_w := 30
-	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4, h = row.h}
+	extra := 60 if has_root else 0
+	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4 - extra, h = row.h}
 	_ = text_box(ui, id, box, path, cursor)
-	btn := Rect{x = box.x + box.w + 4, y = row.y, w = browse_w, h = row.h}
+	bx := box.x + box.w + 4
+	if has_root {
+		rb := Rect{x = bx, y = row.y, w = 56, h = row.h}
+		if button(ui, rb, "Root", col_field_bg, col_text) {
+			apply_blockland_root(app, root)
+		}
+		bx += 56 + 4
+	}
+	btn := Rect{x = bx, y = row.y, w = browse_w, h = row.h}
 	if button(ui, btn, "...", col_field_bg, col_text) {
 		if sel, ok := browse_file(title, path^, is_save); ok {
 			path^ = sel
@@ -521,6 +572,8 @@ num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
 }
 
 // draw_preview renders one preview slot (title + fitted image || placeholder).
+// Clicking the slot opens the file dialog for that image (extra shortcut
+// beside the manual path row + "..." button, which keep working as before).
 draw_preview :: proc(
 	ui: ^UI,
 	r: Rect,
@@ -529,8 +582,9 @@ draw_preview :: proc(
 	img: ^hm.ImageRGBA,
 	tex: ^rl.Texture2D,
 	path: ^string,
+	cursor: ^int,
+	dlg_title: string,
 ) {
-	_ = ui
 	draw_rect_outline(r, col_border)
 
 	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
@@ -559,6 +613,13 @@ draw_preview :: proc(
 
 	// caption
 	draw_label(strings.concatenate({title, ": ", path^}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+		if sel, ok := browse_file(dlg_title, path^, false); ok {
+			path^ = sel
+			cursor^ = len(sel)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
