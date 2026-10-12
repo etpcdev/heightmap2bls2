@@ -146,9 +146,10 @@ App :: struct {
 
 	// paint editor (heightmap strokes; see paint.odin)
 	paint_open:     bool, // editor column docked (window widened to fit it)
-	paint_mode:     Paint_Mode, // Raise / Lower / Smudge
+	paint_mode:     Paint_Mode, // Raise / Lower / Smudge / Noise / Flat
 	paint_size:     int, // brush radius in px
-	paint_strength: int, // plates per dab at the centre
+	paint_strength: int, // plates per dab at the centre (Flat ignores it)
+	paint_flat:     int, // Flat-tool target brightness 0..255 (Z/255 plateau)
 	painting:       bool, // stroke in progress
 	paint_last_x:   int,
 	paint_last_y:   int,
@@ -230,6 +231,7 @@ new_app :: proc() -> App {
 		paint_mode = .Raise,
 		paint_size = 12,
 		paint_strength = 10,
+		paint_flat = 128,
 		pv_shade = true,
 		pv_show_pal = true,
 		pal_dom = {-1, -1, -1},

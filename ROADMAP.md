@@ -156,10 +156,14 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   the reload path with swallowed presses. Same branch: system-monospace
   UI font (fc-match/%WINDIR% lookup, fallbacks, default-raylib last
   resort; all 14 text sites). User approved in-app.
-- [ ] **Flat layer brush** (S): paint a constant height — select Z and
+- [x] **Flat layer brush** (S): paint a constant height — select Z and
   the brush draws greyscale brightness Z/255 (e.g. Z = 25 draws
   brightness 25). Acceptance: strokes lay a perfectly flat plateau at
-  the chosen level.
+  the chosen level. Shipped 2026-10-12 on feat/flat-brush: fifth Height
+  tool (hard-edged disc, no falloff, strength ignored, 0..255 clamped,
+  shared stroke undo/seam), Altitude slider row (type-in box, Alt+wheel
+  adjust). Proven headlessly (edge-exact, overlap-flat, undo/redo);
+  user approved in-app.
 - [ ] **Nature brushes + brush shapes** (M): textured brushes and
   non-round footprints (soft blobs, ridges, scattered clusters) for
   natural-looking formations instead of smooth discs. Acceptance: a few
