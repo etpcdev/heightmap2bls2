@@ -618,7 +618,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   Needs: user in-game confirm, then merge.
 
 - 2026-10-12 (33): paintable heightmap editor (branch feat/paint-editor,
-  merged to main, PAINTMERGE): docked editor column right of the preview
+  merged to main, 87a7e33): docked editor column right of the preview
   area (window widens to fit, X/Esc undocks); tools Raise/Lower/Smudge/
   Noise with ring cursor, Size/Str slider+int-box rows, wheel = size,
   ctrl+wheel = strength, movement-only stamping (no hold-still buildup),
