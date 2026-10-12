@@ -527,7 +527,17 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   estimated range), classic stays /9. Verified headless: voxel_y(300)
   gives 75 modTer / 33.3 classic-step-1 / 100 classic-step-3, zero-step
   guard holds.
-- 2026-10-12 (28): corner-seam hunt (branch feat/corner-seams, UNMERGED):
+- 2026-10-12 (28): corner-seam hunt (branch feat/corner-seams, merged
+  to main, SEAMMERGE): user screenshot shows white triangular slits at
+  slope corners; user confirms print-unrelated (geometry holes). Ruled
+  out: plantability (all uiNames ship), volumes (seal 0 defects, incl.
+  user's 64x map), shape table (0 mismatches all packs), topology
+  variants (decoder sweep: identical every size/class). Landed:
+  open-face chain-breaking passes (Full CA/wedge + layered wedge,
+  monotone single-pass) as insurance — census proves facing open pairs
+  occur ZERO times at 4/8/16/32/64 Full and Layered, so dormant.
+  NEXT: toe/rim-on-bevel partial-contact rules from the user-map census
+  (3.2k toe->CB bevel, 182 CA-open->slope, etc.).
   user screenshot shows white triangular slits at slope corners. Ruled
   out: plantability (all uiNames ship), volumes (seal checker 0 defects),
   topology variants (decoder sweep: CA/wedge open W/S, ramp open toe,
