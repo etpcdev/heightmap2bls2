@@ -92,6 +92,8 @@ App :: struct {
 	print_name:  string, // ModTer bricks print (default Letters/-space = blank)
 	print_cursor: int,
 	gen_secs: f64, // last generation wall time, -1 = never ran
+	gen_ok:   bool, // last generation succeeded (gates the stage breakdown)
+	gen_times: hm.Gen_Times, // load/map/emit/write seconds of the last run
 
 	status: string,
 	status_ok: bool, // green success vs orange error for the status line
@@ -656,6 +658,20 @@ frame :: proc(app: ^App) {
 			paint_set_open(app, false)
 		}
 	}
+	// Global shortcuts (listed on the Generate button + Heightmap row):
+	// Ctrl+G generates, Ctrl+O picks the heightmap. Control combos never
+	// reach text boxes (GetCharPressed yields nothing for them).
+	if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
+		if rl.IsKeyPressed(rl.KeyboardKey.G) {
+			generate_bls(app)
+		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
+			if sel, ok := browse_file("Select heightmap", app.hm_path, false); ok {
+				delete(app.hm_path)
+				app.hm_path = sel
+				app.hm_cursor = len(sel)
+			}
+		}
+	}
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
@@ -696,7 +712,7 @@ frame :: proc(app: ^App) {
 	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
 	row.y = 72
-	file_row(&ui, app, "Heightmap", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
+	file_row(&ui, app, "Heightmap (Ctrl+O)", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
@@ -820,14 +836,34 @@ frame :: proc(app: ^App) {
 	// --- generate ------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
 	generate := Rect{x = row.x, y = row.y, w = row.w, h = 28}
-	if button(&ui, generate, "Generate .bls", col_accent, col_white) {
+	if button(&ui, generate, "Generate .bls (Ctrl+G)", col_accent, col_white) {
 		generate_bls(app)
 	}
 
-	// timer (own field) + status
+	// timer (own field) + stage split, measured to fit the panel: verbose
+	// when it fits, compact L/M/E/W milliseconds otherwise. Breakdown only
+	// shows for successful runs (a failed run's partial timings mislead).
 	row.y += ROW_BUTTON_INFO
 	if app.gen_secs >= 0 {
-		draw_label(fmt.tprintf("Generate time: %.2f s", app.gen_secs), row.x, row.y, col_text_dim)
+		if app.gen_ok {
+			ms := [4]int{
+				int(app.gen_times.load * 1000),
+				int(app.gen_times.mapping * 1000),
+				int(app.gen_times.emit * 1000),
+				int(app.gen_times.write * 1000),
+			}
+			full := fmt.tprintf("Generate time: %.2f s (load %d · map %d · emit %d · write %d ms)",
+				app.gen_secs, ms[0], ms[1], ms[2], ms[3])
+			c_full := strings.clone_to_cstring(full, context.temp_allocator)
+			if int(rl.MeasureText(c_full, 16)) <= row.w {
+				draw_label(full, row.x, row.y, col_text_dim)
+			} else {
+				draw_label(fmt.tprintf("Gen %.2fs L%d M%d E%d W%dms",
+					app.gen_secs, ms[0], ms[1], ms[2], ms[3]), row.x, row.y, col_text_dim)
+			}
+		} else {
+			draw_label(fmt.tprintf("Generate time: %.2f s (failed)", app.gen_secs), row.x, row.y, col_text_dim)
+		}
 	} else {
 		draw_label("Generate time: --", row.x, row.y, col_text_dim)
 	}
@@ -1173,10 +1209,56 @@ draw_preview :: proc(
 // Generation (placeholder until the pipeline lands)
 // ---------------------------------------------------------------------------
 
-generate_bls :: proc(app: ^App) {
+// preflight fails fast on bad setups with one status reason — missing
+// paths/files, unloaded or empty heightmap, pixel/brick guards — instead
+// of dying mid-pipeline after seconds of work. Heap-cloned message (the
+// caller assigns it straight to app.status).
+preflight :: proc(app: ^App) -> (string, bool) {
 	if app.hm_path == "" {
-		app.status = "no heightmap selected"
-	app.status_ok = false
+		return "no heightmap selected", false
+	}
+	if !os.exists(app.hm_path) {
+		return "heightmap file missing", false
+	}
+	if app.cm_path == "" && app.cm_seq == 0 {
+		return "no colormap selected", false
+	}
+	if app.cm_path != "" && !os.exists(app.cm_path) {
+		return "colormap file missing", false
+	}
+	if app.cs_path == "" {
+		return "no colorset selected", false
+	}
+	if !os.exists(app.cs_path) {
+		return "colorset file missing", false
+	}
+	if app.hm_img.rgba == nil {
+		return "heightmap not loaded", false
+	}
+	w := app.target_w if app.target_w > 0 else app.hm_img.width
+	h := app.target_l if app.target_l > 0 else app.hm_img.height
+	if w <= 0 || h <= 0 {
+		return "heightmap is empty", false
+	}
+	if w * h > hm.MAX_PIXELS {
+		return strings.clone(fmt.tprintf("too big: %dx%d columns (limit %d), downscale first",
+			w, h, hm.MAX_PIXELS)), false
+	}
+	// Fresh preview estimate only (stale/absent skips: the pipeline
+	// guard still refuses mid-run, same as before).
+	if !app.pv_busy && app.pv_built_key == app.pv_key && app.pv.est_bricks > hm.MAX_BRICKS {
+		return strings.clone(fmt.tprintf("too many bricks (est. %d, limit %d): shrink Width/Height",
+			app.pv.est_bricks, hm.MAX_BRICKS)), false
+	}
+	return "", true
+}
+
+generate_bls :: proc(app: ^App) {
+	// Preflight first: bad setups fail fast with one reason line instead
+	// of dying mid-pipeline after seconds of work.
+	if msg, ok := preflight(app); !ok {
+		app.status = msg
+		app.status_ok = false
 		return
 	}
 	// Whatever runs now becomes the restored session next launch.
@@ -1212,10 +1294,16 @@ generate_bls :: proc(app: ^App) {
 		params.use_cm_override = true
 		params.cm_override = app.cm_img
 	}
+	// Stage timings ride a local (pointer params can't take field
+	// addresses, so the sink stages here and copies back after).
+	times := hm.Gen_Times{}
+	params.times = &times
 	start := time.now()
 	status, ok := hm.generate(params)
 	secs := time.duration_seconds(time.since(start))
 	app.gen_secs = secs
+	app.gen_ok = ok
+	app.gen_times = times
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
 	if params.use_hm_override || params.use_cm_override {
