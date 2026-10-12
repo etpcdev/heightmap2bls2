@@ -16,6 +16,10 @@ import hm "../utils"
 // App state
 // ---------------------------------------------------------------------------
 
+// Main window width (the paint editor docks EDITOR_W to its right).
+WIN_W    :: 1200
+EDITOR_W :: 480
+
 // widget focus ids
 ID_HM_PATH  :: 1
 ID_CM_PATH  :: 2
@@ -124,7 +128,7 @@ App :: struct {
 	size_text:    string, // actual "name · X MiB" after Generate
 
 	// paint editor (heightmap strokes; see paint.odin)
-	paint_tool:     bool, // paint mode (suppresses picker clicks on the pane)
+	paint_open:     bool, // editor column docked (window widened to fit it)
 	paint_raise:    bool, // brush direction (false = lower)
 	paint_size:     int, // brush radius in px
 	paint_strength: int, // plates per dab at the centre
@@ -136,6 +140,7 @@ App :: struct {
 	edited:         bool,
 	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
 	paint_redo:     [dynamic][]u8,
+	paint_touched:  []bool, // per-stroke painted mask (nil outside a stroke)
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -217,7 +222,7 @@ new_app :: proc() -> App {
 run :: proc() {
 	app := new_app()
 
-	rl.InitWindow(1200, 900, "heightmap2bls")
+	rl.InitWindow(WIN_W, 900, "heightmap2bls")
 	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
 	// Software icon (user-supplied resources/icon.png). The pixel buffer
@@ -378,6 +383,11 @@ frame :: proc(app: ^App) {
 
 	refresh_previews(app)
 
+	// Esc undocks the paint editor.
+	if app.paint_open && rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
+		paint_set_open(app, false)
+	}
+
 	panel_w := 380
 	panel := Rect{x = 0, y = 0, w = panel_w, h = screen_h}
 	draw_rect(panel, col_panel)
@@ -534,17 +544,29 @@ frame :: proc(app: ^App) {
 	}
 	draw_label(st, row.x, row.y, col_ok if app.status_ok else col_warn)
 
-	// --- preview area: 2D pair on top, live 3D voxel pane below ----------
+	// --- preview area: slim paint bar, 2D pair, live 3D voxel pane below --
+	// (the paint editor itself docks to the window's right when open) ----
 	pad := 12
-	preview := Rect{x = panel_w + pad, y = pad, w = screen_w - panel_w - 2 * pad, h = screen_h - 2 * pad}
+	ed_w := 0
+	if app.paint_open {
+		ed_w = EDITOR_W
+	}
+	preview := Rect{x = panel_w + pad, y = pad, w = screen_w - panel_w - 2 * pad - ed_w, h = screen_h - 2 * pad}
 	if preview.w < 200 {
 		preview.w = 0
 	}
 	if preview.w > 0 {
-		// paint editor bar (one row) above the 2D pair; the 3D pane
-		// below shrinks by the same height.
+		// slim entry bar for the editor (full tools live in the dock)
 		paint_bar_h := 30
-		paint_toolbar(&ui, app, Rect{x = preview.x, y = preview.y, w = preview.w, h = paint_bar_h})
+		plabel := "Paint editor" if !app.paint_open else "Paint: ON"
+		pbg := col_field_bg if !app.paint_open else col_accent
+		pfg := col_text_dim if !app.paint_open else col_white
+		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg) {
+			paint_set_open(app, !app.paint_open)
+		}
+		if app.edited {
+			draw_label("*edited", preview.x + 128, preview.y + 7, col_warn)
+		}
 		top_h := preview.h * 36 / 100
 		if preview.h < 420 {
 			top_h = 150
@@ -553,12 +575,15 @@ frame :: proc(app: ^App) {
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
-		paint_handle(&ui, app, left)
-		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap", app.paint_tool)
+		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
 		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - paint_bar_h - pad}
 		refresh_voxel(app)
 		voxel_draw(app, three_d)
+	}
+	if app.paint_open {
+		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
+		paint_editor_pane(&ui, app, ed)
 	}
 
 	app.ui_focus = ui.focus
@@ -730,14 +755,12 @@ draw_preview :: proc(
 	path: ^string,
 	cursor: ^int,
 	dlg_title: string,
-	paint_on := false,
 ) {
 	draw_rect_outline(r, col_border)
 
 	// Clickable even when empty: a missing-resource launch still offers
-	// the picker instead of a dead slot. Suppressed while painting: a
-	// stroke starts with a click, which must never pop the file dialog.
-	if !paint_on && ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+	// the picker instead of a dead slot.
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
 		if sel, ok := browse_file(dlg_title, path^, false); ok {
 			path^ = sel
 			cursor^ = len(sel)
@@ -765,8 +788,7 @@ draw_preview :: proc(
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 
 	// caption
-	hint := "click to change" if !paint_on else "drag to paint"
-	draw_label(strings.concatenate({title, "  —  ", hint}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
 
 }
 

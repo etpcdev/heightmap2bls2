@@ -1,5 +1,6 @@
 package gui
 
+import "core:c"
 import "core:math"
 import "core:strings"
 import rl "vendor:raylib"
@@ -31,6 +32,10 @@ paint_clear :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.paint_redo)
+	if app.paint_touched != nil {
+		delete(app.paint_touched)
+		app.paint_touched = nil
+	}
 	app.paint_seq = 0
 	app.edited = false
 	app.painting = false
@@ -93,7 +98,8 @@ paint_brush_span :: proc(app: ^App) -> int {
 }
 
 // paint_begin_stroke snapshots the grid for undo (stroke-coalesced: one
-// push per stroke, not per dab) and clears the redo stack.
+// push per stroke, not per dab), clears redo, and opens a fresh touched
+// mask so each pixel paints at most once until the mouse is released.
 paint_begin_stroke :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		return
@@ -110,11 +116,16 @@ paint_begin_stroke :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.paint_redo)
+	if app.paint_touched != nil {
+		delete(app.paint_touched)
+	}
+	app.paint_touched = make([]bool, app.hm_img.width * app.hm_img.height)
 }
 
 // paint_dab stamps the soft brush once at pixel (cx, cy). Cosine falloff,
 // clamped to 0..255, RGB kept equal (grey) so height reads stay exact.
-paint_dab :: proc(app: ^App, cx, cy: int) {
+// Touched pixels (already painted this stroke) are skipped, never repainted.
+paint_dab :: proc(app: ^App, cx, cy: int, touched: []bool) {
 	img := &app.hm_img
 	if img.rgba == nil {
 		return
@@ -127,11 +138,8 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 		r = PAINT_SIZE_MAX
 	}
 	d := app.paint_strength
-	if d < PAINT_STR_MIN {
-		d = PAINT_STR_MIN
-	}
-	if d > PAINT_STR_MAX {
-		d = PAINT_STR_MAX
+	if d < PAINT_STR_MIN || d > PAINT_STR_MAX {
+		return
 	}
 	if !app.paint_raise {
 		d = -d
@@ -146,10 +154,17 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 			if dsq > r2 {
 				continue
 			}
+			idx := y * img.width + x
+			if touched != nil {
+				if touched[idx] {
+					continue
+				}
+				touched[idx] = true
+			}
 			w := 0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)
-			v := int(img.rgba[(y * img.width + x) * 4]) + int(math.round(f32(d) * w))
+			v := int(img.rgba[idx * 4]) + int(math.round(f32(d) * w))
 			v = clamp(v, 0, 255)
-			o := (y * img.width + x) * 4
+			o := idx * 4
 			img.rgba[o] = u8(v)
 			img.rgba[o + 1] = u8(v)
 			img.rgba[o + 2] = u8(v)
@@ -159,7 +174,7 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 
 // paint_segment stamps along the drag vector so fast moves draw solid
 // lines instead of dotted dabs.
-paint_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
+paint_segment :: proc(app: ^App, x0, y0, x1, y1: int, touched: []bool) {
 	dx := x1 - x0
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
@@ -167,7 +182,7 @@ paint_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	n := max(1, int(dist / f64(step)))
 	for i in 0 ..= n {
 		t := f64(i) / f64(n)
-		paint_dab(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
+		paint_dab(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)), touched)
 	}
 }
 
@@ -236,14 +251,23 @@ paint_export :: proc(app: ^App) {
 	}
 }
 
-// paint_handle runs the stroke state machine over the heightmap pane.
-// Call with the same rect passed to draw_preview; picker clicks are
-// suppressed while the tool is on, so strokes never pop dialogs.
+// paint_canvas_inner is the drawable area inside a canvas rect (shared by
+// the canvas painter, the stroke handler and the cursor overlay so all
+// three agree on the mapping).
+paint_canvas_inner :: proc(r: Rect) -> Rect {
+	return Rect{x = r.x + 2, y = r.y + 2, w = r.w - 4, h = r.h - 4}
+}
+
+// paint_handle runs the stroke state machine over a canvas rect.
+// Invalid brush values (cleared int_box while typing) simply don't paint.
 paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
-	if !app.paint_tool || app.hm_img.rgba == nil {
+	if app.hm_img.rgba == nil {
 		return
 	}
-	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
+	if app.paint_size < PAINT_SIZE_MIN || app.paint_strength < PAINT_STR_MIN {
+		return
+	}
+	inner := paint_canvas_inner(r)
 	scale, ox, oy := preview_fit(&app.hm_img, inner)
 	mx := ui.mouse_pos.x
 	my := ui.mouse_pos.y
@@ -257,15 +281,15 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.paint_last_x = px
 		app.paint_last_y = py
 		app.paint_last_ok = true
-		paint_dab(app, px, py)
+		paint_dab(app, px, py, app.paint_touched)
 		sp := paint_brush_span(app)
 		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
 	} else if ui.mouse_down && app.painting && valid {
 		lx, ly := app.paint_last_x, app.paint_last_y
 		if app.paint_last_ok {
-			paint_segment(app, lx, ly, px, py)
+			paint_segment(app, lx, ly, px, py, app.paint_touched)
 		} else {
-			paint_dab(app, px, py)
+			paint_dab(app, px, py, app.paint_touched)
 		}
 		app.paint_last_x = px
 		app.paint_last_y = py
@@ -278,6 +302,10 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	if !ui.mouse_down && app.painting {
 		app.painting = false
+		if app.paint_touched != nil {
+			delete(app.paint_touched)
+			app.paint_touched = nil
+		}
 		app.paint_seq += 1
 		app.edited = true
 		app.status = "painted - Generate uses edited heights"
@@ -285,60 +313,126 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 }
 
-// paint_toolbar draws the one-row editor bar across the preview area.
-paint_toolbar :: proc(ui: ^UI, app: ^App, r: Rect) {
-	x := r.x
-	paint_label := "Paint: off" if !app.paint_tool else "Paint: ON"
-	paint_bg := col_field_bg if !app.paint_tool else col_accent
-	paint_fg := col_text_dim if !app.paint_tool else col_white
-	if button(ui, Rect{x = x, y = r.y, w = 80, h = r.h}, paint_label, paint_bg, paint_fg) {
-		app.paint_tool = !app.paint_tool
+// paint_set_open docks/undocks the editor column, growing the window to
+// fit it (raylib is single-window: the editor lives in-process).
+paint_set_open :: proc(app: ^App, open: bool) {
+	if app.paint_open == open {
+		return
 	}
-	x += 84
+	app.paint_open = open
+	h := int(rl.GetScreenHeight())
+	if open {
+		rl.SetWindowSize(WIN_W + EDITOR_W, c.int(h))
+		rl.SetWindowMinSize(WIN_W, 780)
+	} else {
+		app.painting = false
+		rl.SetWindowSize(WIN_W, c.int(h))
+		rl.SetWindowMinSize(960, 780)
+	}
+}
+
+// paint_slider_row: compact label + slider + int_box row for the editor
+// column. The box stays authoritative (free typing, even transient 0);
+// the slider thumb just clamps for display, like the map-dimension rows.
+paint_slider_row :: proc(ui: ^UI, label: string, value: ^int, id: int, r: Rect, lo, hi: int) {
+	draw_label(label, r.x, r.y + (r.h - 16) / 2, col_text_dim)
+	box_w := 56
+	slider := Rect{x = r.x + 48, y = r.y, w = r.w - 48 - 4 - box_w, h = r.h}
+	box := Rect{x = slider.x + slider.w + 4, y = r.y, w = box_w, h = r.h}
+	slider_int(ui, id, slider, value, lo, hi, false)
+	int_box(ui, id, box, value)
+}
+
+// paint_canvas draws the editable heightmap fitted into the canvas rect.
+paint_canvas :: proc(app: ^App, r: Rect) {
+	draw_rect_outline(r, col_border)
+	if app.hm_img.rgba == nil {
+		draw_label("no heightmap", r.x + 8, r.y + 8, col_text_dim)
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(&app.hm_img, inner)
+	rl.DrawTextureEx(app.hm_tex, rl.Vector2{ox, oy}, 0, scale, col_white)
+	fw := int(math.floor(f32(app.hm_img.width) * scale))
+	fh := int(math.floor(f32(app.hm_img.height) * scale))
+	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+}
+
+// paint_cursor_overlay draws the brush ring around the mouse when it hovers
+// the canvas (radius = brush size in image px, scaled to screen).
+paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
+	if app.hm_img.rgba == nil {
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(&app.hm_img, inner)
+	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
+	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
+	if px < 0 || py < 0 || px >= app.hm_img.width || py >= app.hm_img.height {
+		return
+	}
+	cx := ox + (f32(px) + 0.5) * scale
+	cy := oy + (f32(py) + 0.5) * scale
+	rad := f32(max(1, app.paint_size)) * scale
+	if rad < 3 {
+		rad = 3
+	}
+	rl.DrawCircleLines(c.int(cx), c.int(cy), rad, col_accent_hover)
+	rl.DrawCircle(c.int(cx), c.int(cy), 2, col_accent_hover)
+}
+
+// paint_editor_pane draws the docked editor column: header, tool rows,
+// and the canvas (strokes + ring on top).
+paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
+	draw_rect(r, col_panel)
+	draw_rect_outline(r, col_border)
+
+	draw_label("Paint editor", r.x + 8, r.y + 6, col_white)
+	close_r := Rect{x = r.x + r.w - 36, y = r.y + 4, w = 28, h = 22}
+	if button(ui, close_r, "X", col_field_bg, col_text) {
+		paint_set_open(app, false)
+		return
+	}
+
+	y := r.y + 34
+	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	y += 30
+	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX)
+	y += 30
+
 	mode_label := "Lower" if !app.paint_raise else "Raise"
-	if button(ui, Rect{x = x, y = r.y, w = 80, h = r.h}, mode_label, col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, mode_label, col_field_bg, col_text) {
 		app.paint_raise = !app.paint_raise
 	}
-	x += 84
-	draw_label("Size", x, r.y + (r.h - 16) / 2, col_text_dim)
-	x += 40
-	if app.paint_size < PAINT_SIZE_MIN {
-		app.paint_size = PAINT_SIZE_MIN
-	}
-	if app.paint_size > PAINT_SIZE_MAX {
-		app.paint_size = PAINT_SIZE_MAX
-	}
-	_ = int_box(ui, ID_PAINT_SIZE, Rect{x = x, y = r.y, w = 48, h = r.h}, &app.paint_size)
-	x += 52
-	draw_label("Str", x, r.y + (r.h - 16) / 2, col_text_dim)
-	x += 28
-	if app.paint_strength < PAINT_STR_MIN {
-		app.paint_strength = PAINT_STR_MIN
-	}
-	if app.paint_strength > PAINT_STR_MAX {
-		app.paint_strength = PAINT_STR_MAX
-	}
-	_ = int_box(ui, ID_PAINT_STR, Rect{x = x, y = r.y, w = 44, h = r.h}, &app.paint_strength)
-	x += 48
-	if button(ui, Rect{x = x, y = r.y, w = 60, h = r.h}, "Undo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 122, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !paint_undo_op(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
 	}
-	x += 64
-	if button(ui, Rect{x = x, y = r.y, w = 60, h = r.h}, "Redo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 206, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
 		if !paint_redo_op(app) {
 			app.status = "nothing to redo"
 			app.status_ok = false
 		}
 	}
-	x += 64
-	if button(ui, Rect{x = x, y = r.y, w = 76, h = r.h}, "Export", col_field_bg, col_text) {
+	y += 30
+
+	if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
 		paint_export(app)
 	}
-	x += 80
 	if app.edited {
-		draw_label("*edited", x, r.y + (r.h - 16) / 2, col_warn)
+		draw_label("*edited", r.x + 126, y + 4, col_warn)
 	}
+	y += 30
+	draw_label("drag to paint - one touch per stroke", r.x + 8, y, col_text_dim)
+	y += 20
+
+	canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
+	if canvas.h < 100 {
+		return
+	}
+	paint_canvas(app, canvas)
+	paint_handle(ui, app, canvas)
+	paint_cursor_overlay(ui, app, canvas)
 }
