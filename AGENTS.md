@@ -669,7 +669,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   select in-app. Branch deleted; main clean.
 
 - 2026-10-12 (36): brick-limit indicator (branch feat/brick-limit,
-  merged to main, BRICKMERGE): estimate line orange past 350k (+ "may
+  merged to main, 225d346): estimate line orange past 350k (+ "may
   be unstable on non-dedicated servers"), red past 1M (+ "exceeds the
   game brick limit"), exclusive boundaries headless-proven (350001 /
   1000001 flip), exact save size stays normal text via two-label draw
