@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -95,6 +96,23 @@ App :: struct {
 	cm_img:    hm.ImageRGBA,
 	hm_tex:    rl.Texture2D,
 	cm_tex:    rl.Texture2D,
+
+	// live voxel preview (capped grid) + save-size readout
+	pv:           hm.Preview,
+	pv_key:       string, // params key awaiting build
+	pv_built_key: string, // params key the model was built from
+	pv_cooldown:  f32, // throttle between key change and rebuild
+	pv_model:     rl.Model,
+	pv_has_model: bool,
+	pv_target:    rl.Vector3,
+	pv_yaw:       f32,
+	pv_pitch:     f32,
+	pv_dist:      f32,
+	pv_span:      f32, // max horizontal world extent (drives custom far plane)
+	pv_cam_set:   bool,
+	pv_hint:      string, // shown in the 3D pane when no model is up
+	est_text:     string, // live "~N bricks · ~X MiB" estimate
+	size_text:    string, // actual "name · X MiB" after Generate
 }
 
 new_app :: proc() -> App {
@@ -112,6 +130,9 @@ new_app :: proc() -> App {
 		modter_wedges = true,
 		modter_size = 8,
 		gen_secs = -1,
+		pv_yaw = -0.8,
+		pv_pitch = 0.65,
+		pv_dist = 200,
 	}
 }
 
@@ -146,6 +167,11 @@ app_free :: proc(app: ^App) {
 	if app.cm_tex.id != 0 {
 		rl.UnloadTexture(app.cm_tex)
 	}
+	if app.pv_has_model {
+		rl.UnloadModel(app.pv_model)
+		app.pv_has_model = false
+	}
+	hm.preview_free(&app.pv)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -372,21 +398,92 @@ frame :: proc(app: ^App) {
 	row.y += ROW_INFO
 	draw_label(app.status, row.x, row.y, col_text_dim)
 
-	// --- preview area --------------------------------------------------------
+	// --- preview area: 2D pair on top, live 3D voxel pane below ----------
 	pad := 12
 	preview := Rect{x = panel_w + pad, y = pad, w = screen_w - panel_w - 2 * pad, h = screen_h - 2 * pad}
 	if preview.w < 200 {
 		preview.w = 0
 	}
 	if preview.w > 0 {
-		half := preview.w / 2
-		left := Rect{x = preview.x, y = preview.y, w = half - pad, h = preview.h}
-		right := Rect{x = left.x + left.w + 2 * pad, y = preview.y, w = half - pad, h = preview.h}
+		top_h := preview.h * 36 / 100
+		if preview.h < 420 {
+			top_h = 150
+		}
+		two_d := Rect{x = preview.x, y = preview.y, w = preview.w, h = top_h}
+		half := two_d.w / 2
+		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
+		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
 		draw_preview(&ui, left, "heightmap", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path)
 		draw_preview(&ui, right, "colormap", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path)
+		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad}
+		refresh_voxel(app)
+		voxel_draw(app, three_d)
 	}
 
 	app.ui_focus = ui.focus
+}
+
+// preview_key snapshots every setting that affects the voxel preview or the
+// size estimate, so any slider/setting change schedules a rebuild.
+preview_key :: proc(app: ^App) -> string {
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t",
+		app.hm_path, app.cm_path, app.cs_path,
+		app.target_w, app.target_l, app.max_z, app.step,
+		app.bl_id, int(app.preset), app.modter_size,
+		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner)
+}
+
+// refresh_voxel rebuilds the capped preview grid + estimate at most ~4x/s:
+// param edits set a new key and a short cooldown instead of rebuilding
+// synchronously (a rebuild does two stb loads + colour mapping).
+refresh_voxel :: proc(app: ^App) {
+	key := preview_key(app)
+	if key != app.pv_key {
+		delete(app.pv_key)
+		app.pv_key = strings.clone(key)
+		app.pv_cooldown = 0.25
+	}
+	app.pv_cooldown -= rl.GetFrameTime()
+	if app.pv_key == app.pv_built_key || app.pv_cooldown > 0 {
+		return
+	}
+	delete(app.pv_built_key)
+	app.pv_built_key = strings.clone(app.pv_key)
+
+	if app.hm_path == "" {
+		app.pv_hint = "no heightmap selected"
+		return
+	}
+	full_w := app.target_w
+	if full_w == 0 {
+		full_w = app.hm_img.width
+	}
+	full_h := app.target_l
+	if full_h == 0 {
+		full_h = app.hm_img.height
+	}
+	if full_w <= 0 || full_h <= 0 {
+		app.pv_hint = "loading images…"
+		return
+	}
+	pv, ok := hm.preview_compute(
+		app.hm_path, app.cm_path, app.cs_path,
+		app.target_w, app.target_l, app.max_z, app.step,
+		app.preset, app.modter_size, app.bl_id,
+		app.ground, app.gapfill, app.optimize, app.write_owner,
+		full_w, full_h,
+	)
+	if !ok {
+		app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
+		return
+	}
+	hm.preview_free(&app.pv)
+	app.pv = pv
+	voxel_upload(app)
+	est_bytes := pv.est_bricks * pv.line_bytes + pv.header_bytes
+	delete(app.est_text)
+	app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
+		pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
 }
 
 file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string) {
@@ -486,5 +583,19 @@ generate_bls :: proc(app: ^App) {
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
 	app.status = strings.clone(short)
+	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).
+	delete(app.size_text)
+	if ok {
+		if fi, err := os.stat(app.out_path, context.temp_allocator); err == nil {
+			parts := strings.split(status, " ", context.temp_allocator)
+			nbricks := parts[0] if len(parts) > 0 else "?"
+			app.size_text = strings.clone(fmt.tprintf("Save: %s · %s (%s bricks)",
+				filepath.base(app.out_path), hm.format_bytes(int(fi.size), context.temp_allocator), nbricks))
+		} else {
+			app.size_text = strings.clone("Save: wrote, size unknown")
+		}
+	} else {
+		app.size_text = strings.clone("Save: failed")
+	}
 	log.infof("generate: ok=%v %s (%.2fs)", ok, status, secs)
 }
