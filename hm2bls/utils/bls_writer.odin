@@ -28,8 +28,10 @@ escape_description :: proc(s: string, allocator := context.allocator) -> string 
 }
 
 // brick_line assembles one brick line plus an optional OWNER line,
-// CRLF terminated. Empty print yields the visible double space
-// (parity with real saves). Real saves (e.g. Apartment.bls) ship zero
+// CRLF terminated. An empty print yields the visible double space
+// (parity with real saves); a named print (e.g. "Letters/-space",
+// "ModTer/ground") sits between single spaces, as in real saves.
+// Real saves (e.g. Apartment.bls) ship zero
 // OWNER lines: ownerless bricks load as public, so ownership is opt-in.
 brick_line :: proc(
 	b: ^strings.Builder,
@@ -40,9 +42,16 @@ brick_line :: proc(
 	color_index: int,
 	bl_id: int,
 	write_owner: bool,
+	print_name := "",
 ) {
-	// <uiName>" <x:.2f> <y:.2f> <z:.1f> <angle> 0 <color> <empty print> 0 0 1 1 1
-	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f %d 0 %d  0 0 1 1 1\r\n", ui_name, x, y, z, angle, color_index)
+	// <uiName>" <x:.2f> <y:.2f> <z:.1f> <angle> 0 <color> <print> 0 0 1 1 1
+	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f %d 0 %d ", ui_name, x, y, z, angle, color_index)
+	if print_name != "" {
+		fmt.sbprintf(b, "%s ", print_name)
+	} else {
+		fmt.sbprintf(b, " ")
+	}
+	fmt.sbprintf(b, "0 0 1 1 1\r\n")
 	if write_owner {
 		fmt.sbprintf(b, "+-OWNER %d\r\n", bl_id)
 	}
