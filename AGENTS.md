@@ -2,7 +2,7 @@
 
 ## 1. Goal
 
-A fast, lightweight **GUI program written in Odin** that converts:
+A fast, lightweight **terrain-authoring GUI program written in Odin** that converts:
 
 1. a **2D heightmap** (greyscale image, R channel = height),
 2. a corresponding **terrain colour image** (RGB(A)),
@@ -10,6 +10,10 @@ A fast, lightweight **GUI program written in Odin** that converts:
 
 into a **valid Blockland `.bls` save file**, where the terrain is represented **as bricks in
 game** (Blockland saves can only store bricks, not terrain meshes).
+
+Beyond converting, it is a paintable editor: height/biome brushes sculpt
+both images in-app with a live 3D voxel preview, named JSON presets
+persist setups, and Generate consumes the edited grids directly.
 
 The colour of every terrain pixel is mapped to the **closest colour in the colourset**
 (nearest-neighbour), and the save file's embedded 64-colour palette is written from the
@@ -22,26 +26,44 @@ colourset so brick `color_index` values are valid.
 - Vendored and available (verified): `vendor:stb/image`, `vendor:raylib`,
   `vendor:microui`, `vendor:nanovg`, `vendor:glfw`, `vendor:sdl2/sdl3`, `vendor:zlib`, …
 - System X11/GL headers exist (`/usr/include/X11/Xlib.h`, `/usr/include/GL/gl.h`).
-- **GUI choice: raylib (recommended) or microui** — both vendored. Verified:
-  a minimal `vendor:raylib` program builds in ~0.3 s and links (74 KB binary).
-  - raylib: window + input + GL + image loading + text in one package; widgets must be
-    hand-rolled (small immediate-mode helpers: label, button, textbox, checkbox, number
-    field, dropdown, simple in-app file browser via `os.read_dir`).
-  - microui: full widget set (incl. textbox) but needs a window/GL backend
-    (vendor:glfw + GL) and ~150–200 lines of renderer glue.
+- **GUI: raylib, hand-rolled immediate-mode widgets** (label, button,
+  textbox, checkbox, number field, slider, dropdown, checkbox rows).
+- File picking uses **NATIVE system dialogs** (zenity, kdialog fallback,
+  via `os.process_exec`; NOT an in-app browser).
+- UI text uses the **system monospace font** (`fc-match monospace` on
+  Linux, `%WINDIR%\Fonts` candidates on Windows, hardcoded fallbacks;
+  raylib default font as last resort), loaded once at startup.
 - No network access, no non-vendor packages, no Python runtime dependencies.
 
 ## 3. Project layout
 
 ```
 slopdev/heightmap2bls/            ← project root
-├── hm2bls/                       ← existing Odin package (working dir for builds)
-│   ├── main.odin                 ← current state: tiny CLI test harness (loads images)
+├── hm2bls/                       ← Odin package (working dir for builds)
+│   ├── main.odin                 ← GUI entry point (run())
+│   ├── gui/
+│   │   ├── gui.odin              ← App state, panel/header layout, presets UI, Generate
+│   │   ├── widgets.odin          ← immediate-mode widgets + theme + font helpers
+│   │   ├── paint.odin            ← height/biome brush engine, editor pane, undo
+│   │   ├── preview3d.odin        ← voxel worker, twin meshes, stats/overlay header
+│   │   ├── dialog.odin           ← native file/folder dialogs (zenity/kdialog)
+│   │   └── font.odin             ← system monospace lookup + load
 │   ├── utils/
-│   │   ├── image_utils.odin      ← load_image_rgba(path, resize_w, resize_h) via vendor:stb/image
-│   │   ├── heightmap.odin        ← heightmap_from_image_rgba() → HeightMap{data: []f32 0..1 (R/255)}
-│   │   └── flat_idx.odin         ← flat_idx(y, x, width)
-│   └── res/                      ← test images: 1.gif (500×211), 2.jpg (1280×733), 3.png (4033×4033)
+│   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
+│   │   ├── preview.odin          ← capped grid, estimates, stats, coverage, raw
+│   │   ├── colorset.odin         ← flat + grouped (DIV columns) parsing
+│   │   ├── colormap.odin         ← cached nearest-RGBA mapping
+│   │   ├── heights.odin          ← resize_z / clamp_step / ground
+│   │   ├── heightmap.odin        ← heightmap_from_image_rgba (R/255)
+│   │   ├── image_utils.odin      ← load_image_rgba via vendor:stb/image
+│   │   ├── flat_idx.odin         ← flat_idx(y, x, width)
+│   │   ├── bricks.odin           ← presets + shared wedge census
+│   │   ├── bls_writer.odin       ← CRLF writer, 64-line palette, positions
+│   │   ├── biome.odin            ← 28 palettes + companions + classify + RNG
+│   │   └── presets.odin          ← JSON Settings save/load/list/delete
+│   ├── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
+│   ├── presets/                  ← gitignored user-local state (last.json + named)
+│   └── out/                      ← gitignored default output dir (map.bls)
 ├── example/                      ← reference material (read-only reference!)
 │   ├── heightmap2bls/            ← the author's 2-years-old Python reference implementation
 │   │   ├── hm2bls.py             ← CLI (argparse) — feature list & flags
@@ -54,6 +76,7 @@ slopdev/heightmap2bls/            ← project root
 │       ├── brickparams.bls       ← 2.6 KB, tiny hand-made parameter test save
 │       ├── Blockland Sign.bls    ← 5.4 KB, real save, empty description
 │       └── Apartment/Cottage/…   ← real saves, non-empty descriptions
+├── slopdev/res/                  ← large test maps (4033² etc., outside the repo)
 └── AGENTS.md                     ← this file
 ```
 
@@ -224,17 +247,18 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
   (Goldtits `Brick_4n8brickH.zip`, in `example/.../res/`). `shape` = [studsX, studsY,
   platesZ]; studs = pixel footprint.
 
-## 9. Existing Odin code (start from this)
+## 9. Code map (current state — the §3 tree is authoritative)
 
-- `utils.load_image_rgba(path, resize_width: i32, resize_height: i32) -> (ImageRGBA, bool)`
-  — stb_image load forced to 4 channels + optional `stbi.resize_uint8`. `0, 0` = keep size.
-  Leaks a cloned cstring path (minor; can fix). `ImageRGBA{width, height, pixel_bytes=4, rgba: []u8}`.
-- `utils.heightmap_from_image_rgba(img) -> (HeightMap, bool)` — R channel / 255 → `[]f32`
-  0..1, plus `x = height, y = width` (⚠ swapped-looking field names — verify/normalise),
-  `z_product` field is unused.
-- `main.odin` is throwaway test code; replace with the GUI entry point.
-- Build: `odin build hm2bls -out:<path>` from the project root; `odin check hm2bls` for
-  fast type-checking. No `odin.mod` required (package directory is enough).
+- Conversion logic is GUI-independent pure `utils` procs (pipeline,
+  preview, colorset, colormap, heights, bricks, bls_writer, biome,
+  presets), so it is smoke-tested headlessly via temp harnesses.
+- GUI state lives in `gui.App`; settings round-trip through
+  `hm.Settings` JSON (`presets.odin`, version-tagged, v1 files still load).
+- Text: every draw/measure goes through `ftext`/`fmeasure`
+  (`widgets.odin`), which use the frame font from `font.odin`.
+- Build: `odin build hm2bls -out:<path>` from the project root;
+  `odin check hm2bls` for fast type-checking. No `odin.mod` required
+  (package directory is enough).
 
 ## 10. Reference implementation notes (and its known bugs)
 
@@ -267,37 +291,44 @@ Reference usage docs: `example/heightmap2bls/README.md`.
   header + `Linecount` + buffer in one pass (count is known after the buffer is built).
 - Colour mapping with a cache (§7) makes even 16 M-pixel maps fast.
 
-## 12. GUI sketch (raylib)
+## 12. GUI layout (raylib, as built)
 
-Layout (single resizable window, e.g. 1280×800):
+Single window (1200×900, widened when the paint editor docks):
 
-- **Left panel — inputs:** file rows for [heightmap, colourmap, colourset, output] each =
-  text field + `...` button opening the NATIVE system file dialog (zenity, kdialog
-  fallback, via `os.process_exec`; NOT an in-app browser). Brick-set radio row
-  (Default / Mini 4x4 / Mini Tall),  BL_ID field, W/H fields (0 = native), Z plates, step (1/2/3), checkboxes:
-  ground / gapfill / optimize. **Generate** button, brick-count + file-size estimate,
-  status/log line (progress during generation).
-- **Center — previews (toggle tabs):** heightmap (greyscale), colourmap, **mapped
-  colours** (colourmap quantised to the colourset — shows what the save will look like).
-  Textures from `ImageRGBA` via `LoadTextureFromImage`; pan/zoom optional (nice-to-have).
-- Immediate-mode helper widgets hand-rolled on raylib (`rl.DrawText`, mouse, keyboard);
-  clipboard paste for paths (`GetClipboardText`).
-- Keep the conversion logic GUI-independent (pure `utils` procs) so it can also be
-  smoke-tested headlessly.
+- **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
+  text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
+  Brick preset radios (Default / Mini / MiniTall / ModTer Layered / ModTer Full),
+  modTer cell/wedge/print controls, BL_ID, Width/Length/Max-height sliders with
+  Auto + int-box override, Step, checkboxes: ground / gapfill / optimize / owner.
+  **Generate** button, brick-count estimate + size, stage timings, status line.
+  Preset strip above the previews: dropdown (modal, Default + saved), name box,
+  Save/Del/Reset (Reset keeps loaded images).
+- **Right — previews:** heightmap + colourmap slots on top (click to change,
+  per-slot Reset restores the shipped default), live 3D voxel pane below
+  (orbit/wheel/pan, Shade/Raw/Pal toggles, estimate + breakdown + terrain-stats
+  header lines, palette overlay, cancellable worker rebuilds).
+- **Paint editor column (docks right):** Height/Colour tabs sharing Size/Str
+  rows; Height tools Raise/Lower/Smudge/Noise (brushes to 3000px, wheel sizes,
+  stroke undo, PNG export); Colour palettes (28) with Scatter/Solid + auto-biome.
+- Shortcuts: Ctrl+G generate, Ctrl+O heightmap picker, Ctrl+Z/Y paint undo/redo,
+  Esc closes dropdown, else undocks the editor (never quits).
 
-## 13. Testing / validation
+## 13. Testing / validation (glass-box pattern)
 
 1. `odin check hm2bls` fast; `odin build hm2bls` for full build.
-2. Generate a small save (e.g. resize `res/3.png` to 64×64 or 128×128) with defaults.
-3. Structural checks (shell): line 1 exact header; line 2 = desc count; 64 colour lines;
-   `Linecount N`; `wc -l` = 67 + 2·N (+desc); every brick line has 12 fields after `"`
-   and is followed by `+-OWNER`; file reports CRLF (`file` → "with CRLF line terminators").
+2. Headless `odin run .tmp_*` harnesses (removed after): determinism,
+   override seams, byte/parity proofs, guard boundaries, preset round-trips.
+3. Structural checks on generated saves (shell): line 1 exact header; line 2 =
+   desc count; 64 colour lines; `Linecount N`; every brick line has 12 fields
+   after `"`; file reports CRLF (`file` → "with CRLF line terminators").
 4. Compare structure against `example/default_saves/brickparams.bls` (tiny) and
    `Blockland Sign.bls`.
 5. In-game smoke test (from reference README): write the output directly into the game's
    `saves/` folder (e.g. `.../Blockland/saves/map.bls`) while the game is running, then
    reload the save to hot-swap without restarting.
-6. Determinism: same inputs → byte-identical output (helps regression testing).
+6. GUI smoke: window runs and exits clean (scan the raylib log for errors),
+   then user verifies in-app before merge.
+7. Determinism: same inputs → byte-identical output (helps regression testing).
 
 ## 15. Local toolchain notes (Odin dev-2026-09 — syntax differs from older Odin!)
 
