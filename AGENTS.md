@@ -547,6 +547,27 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   Layered/Default untouched. Tops selected before gapfill, so only
   filler cubes added: 64x 62574->63206, 8x 74614->80085, Linecount
   exact, deterministic. User confirmed sealed in game.
+- 2026-10-12 (29): async voxel preview worker (branch
+  feat/async-voxel-worker, merged to main, ASYNCMERGE): GUI hung on
+  every setting change (preview rebuild did stb loads + colour mapping
+  + mesh build synchronously). Split voxel_upload into worker-side
+  voxel_build_buffers (pure CPU: preview_compute + MemAlloc-filled
+  vertex arrays, no GL calls) and main-side voxel_commit (UploadMesh +
+  model swap + camera framing). Voxel_Job carries cloned param
+  snapshots one way, grid + buffers back; default init_context gives
+  the worker the heap allocator + a fresh auto-cleaned temp allocator.
+  Max one worker (pv_busy gate); finish commits whatever lands (even
+  stale, so buffers never leak) and relaunches when the key moved on;
+  app_free joins + commits while GL is alive; 3D pane shows
+  "rebuilding preview…" while busy. Validated: headless worker test on
+  a real thread (32x32, 15246 verts), full-app run clean, ASan run with
+  zero errors in our code (only system dbus exit-leaks), user confirms
+  the hang is gone.
+- 2026-10-12 (30): default colormap findings (no code change) +
+  hm2bls/resources/white1x1.png (committed to main, 9094501): the
+  pipeline already force-fits any-size colormap to the heightmap
+  (proven: 64x64 hm + 16x32 cm -> 64x64, and 32x16 target -> 32x16).
+  2D preview panes still show native sizes (cosmetic only).
   user screenshot shows white triangular slits at slope corners. Ruled
   out: plantability (all uiNames ship), volumes (seal checker 0 defects),
   topology variants (decoder sweep: CA/wedge open W/S, ramp open toe,
