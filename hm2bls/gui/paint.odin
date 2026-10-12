@@ -29,15 +29,21 @@ paint_wheel_step :: proc(size: int) -> int {
 
 ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
+ID_PAINT_FLAT :: 22
+
+PAINT_FLAT_MIN :: 0
+PAINT_FLAT_MAX :: 255
 
 // Paint_Mode selects the brush behaviour: Raise/Lower sculpt, Smudge
 // smooths the terrain toward local averages, Noise roughens it with
-// per-pixel random variation (the opposite of smudge).
+// per-pixel random variation (the opposite of smudge), Flat stamps a
+// constant brightness (Z/255 plateau, strength ignored).
 Paint_Mode :: enum {
 	Raise,
 	Lower,
 	Smudge,
 	Noise,
+	Flat,
 }
 
 // Paint_Target selects which layer the editor canvas paints: Height edits
@@ -717,6 +723,32 @@ noise_dab :: proc(app: ^App, cx, cy: int) {
 	}
 }
 
+// flat_dab stamps a constant-brightness disc (Z/255 plateau): every
+// pixel in the brush disc is set to the Flat value, no falloff, so
+// overlapping dabs stay perfectly flat. RGB kept equal (grey).
+flat_dab :: proc(app: ^App, cx, cy: int) {
+	img := &app.hm_img
+	if img.rgba == nil {
+		return
+	}
+	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	v := u8(clamp(app.paint_flat, PAINT_FLAT_MIN, PAINT_FLAT_MAX))
+	r2 := r * r
+	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
+		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
+			dx := x - cx
+			dy := y - cy
+			if dx * dx + dy * dy > r2 {
+				continue
+			}
+			o := (y * img.width + x) * 4
+			img.rgba[o] = v
+			img.rgba[o + 1] = v
+			img.rgba[o + 2] = v
+		}
+	}
+}
+
 // paint_stamp applies one dab of the active tool; paint_stamp_segment
 // interpolates along a drag vector for solid lines at speed.
 paint_stamp :: proc(app: ^App, px, py: int) {
@@ -724,6 +756,8 @@ paint_stamp :: proc(app: ^App, px, py: int) {
 		smudge_dab(app, px, py)
 	} else if app.paint_mode == .Noise {
 		noise_dab(app, px, py)
+	} else if app.paint_mode == .Flat {
+		flat_dab(app, px, py)
 	} else {
 		paint_dab(app, px, py)
 	}
@@ -819,7 +853,11 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.hm_img.rgba == nil {
 		return
 	}
-	if app.paint_size < PAINT_SIZE_MIN || app.paint_strength < PAINT_STR_MIN {
+	// Flat ignores strength (cleared Str box must not block it).
+	if app.paint_size < PAINT_SIZE_MIN {
+		return
+	}
+	if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
 		return
 	}
 	inner := paint_canvas_inner(r)
@@ -1048,9 +1086,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	y += 30
 
 	if app.paint_target == .Height {
-		mode_names := [4]string{"Raise", "Lower", "Smudge", "Noise"}
-		mode_w := (r.w - 16 - 12) / 4
-		for i in 0 ..< 4 {
+		mode_names := [5]string{"Raise", "Lower", "Smudge", "Noise", "Flat"}
+		mode_w := (r.w - 16 - 16) / 5
+		for i in 0 ..< 5 {
 			b := Rect{x = r.x + 8 + i * (mode_w + 4), y = y, w = mode_w, h = 24}
 			bg := col_field_bg
 			fg := col_text_dim
@@ -1063,6 +1101,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			}
 		}
 		y += 30
+
+		if app.paint_mode == .Flat {
+			paint_slider_row(ui, "Flat", &app.paint_flat, ID_PAINT_FLAT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_FLAT_MIN, PAINT_FLAT_MAX)
+			y += 30
+		}
 
 		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 			if !paint_undo_op(app) {
