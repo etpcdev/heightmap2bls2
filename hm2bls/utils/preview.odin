@@ -3,6 +3,7 @@ package utils
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
 
 // Live 3D voxel preview + save-size estimate. This is deliberately NOT the
 // full pipeline: it reproduces the height/colour math (resize_z, clamp,
@@ -84,6 +85,15 @@ header_bytes_for :: proc(brick_count: int) -> int {
 	return len(BLS_HEADER) + 2 + 3 + len(BLS_DESCRIPTION) + 2 + 64 * 43 + len("Linecount ") + digits + 2
 }
 
+// preview_cancelled reports a worker cancel flag (atomic: the GUI thread
+// sets it while preview_compute runs on the worker). Nil = never cancel.
+preview_cancelled :: proc(cancel: ^bool) -> bool {
+	if cancel == nil {
+		return false
+	}
+	return sync.atomic_load(cancel)
+}
+
 // preview_compute builds the capped preview grid plus a full-resolution
 // brick/file estimate. full_w/full_h are the real generation dims (target
 // or native); the estimate scales preview-grid stacks up to them.
@@ -101,6 +111,7 @@ preview_compute :: proc(
 	use_hm_override := false,
 	cm_override := ImageRGBA{},
 	use_cm_override := false,
+	cancel: ^bool = nil,
 	allocator := context.allocator,
 ) -> (
 	pv: Preview,
@@ -177,6 +188,9 @@ preview_compute :: proc(
 			heights[i] = v + brick_h
 		}
 	}
+	if preview_cancelled(cancel) {
+		return {}, false
+	}
 
 	// Terrain stats on the final preview-grid heights (single pass +
 	// histogram). Steep = any neighbour drop over one small-brick height
@@ -235,6 +249,9 @@ preview_compute :: proc(
 		}
 		hist[b] += 1
 	}
+	if preview_cancelled(cancel) {
+		return {}, false
+	}
 
 	cs, cs_ok := load_colorset(cs_path, context.temp_allocator)
 	if !cs_ok {
@@ -253,6 +270,9 @@ preview_compute :: proc(
 	defer delete(cm_img.rgba)
 	indices, map_ok := map_colors(cm_img, cs, context.temp_allocator)
 	if !map_ok || len(indices) != pw * ph {
+		return {}, false
+	}
+	if preview_cancelled(cancel) {
 		return {}, false
 	}
 
