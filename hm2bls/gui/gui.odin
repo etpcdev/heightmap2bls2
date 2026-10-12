@@ -16,6 +16,10 @@ import hm "../utils"
 // App state
 // ---------------------------------------------------------------------------
 
+// Main window width (the paint editor docks EDITOR_W to its right).
+WIN_W    :: 1200
+EDITOR_W :: 480
+
 // widget focus ids
 ID_HM_PATH  :: 1
 ID_CM_PATH  :: 2
@@ -119,9 +123,24 @@ App :: struct {
 	pv_dist:      f32,
 	pv_span:      f32, // max horizontal world extent (drives custom far plane)
 	pv_cam_set:   bool,
+	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
 	size_text:    string, // actual "name · X MiB" after Generate
+
+	// paint editor (heightmap strokes; see paint.odin)
+	paint_open:     bool, // editor column docked (window widened to fit it)
+	paint_mode:     Paint_Mode, // Raise / Lower / Smudge
+	paint_size:     int, // brush radius in px
+	paint_strength: int, // plates per dab at the centre
+	painting:       bool, // stroke in progress
+	paint_last_x:   int,
+	paint_last_y:   int,
+	paint_last_ok:  bool,
+	paint_seq:      int, // stroke+undo count; >0 = edited grid feeds Generate/preview
+	edited:         bool,
+	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
+	paint_redo:     [dynamic][]u8,
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -178,6 +197,10 @@ new_app :: proc() -> App {
 		modter_wedges = true,
 		modter_size = 8,
 		gen_secs = -1,
+		paint_mode = .Raise,
+		paint_size = 12,
+		paint_strength = 10,
+		pv_shade = true,
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
 		pv_dist = 200,
@@ -186,8 +209,8 @@ new_app :: proc() -> App {
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
-	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "heightmap_gradient.png")
-	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1x1.png")
+	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
+	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
 	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")
 	return app
@@ -200,7 +223,9 @@ new_app :: proc() -> App {
 run :: proc() {
 	app := new_app()
 
-	rl.InitWindow(1200, 900, "heightmap2bls")
+	rl.InitWindow(WIN_W, 900, "heightmap2bls")
+	// Esc is the editor's undock key (see frame): never let it kill the app.
+	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
 	// Software icon (user-supplied resources/icon.png). The pixel buffer
@@ -251,6 +276,9 @@ app_free :: proc(app: ^App) {
 		app.pv_has_model = false
 	}
 	hm.preview_free(&app.pv)
+	paint_clear(app)
+	delete(app.paint_undo)
+	delete(app.paint_redo)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -310,8 +338,25 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 refresh_previews :: proc(app: ^App) {
 	if app.hm_path != app.hm_loaded {
 		if app.hm_path == "" {
+			// Image gone: drop edits too (undo of a stale grid must
+			// never resurrect under a future load).
+			paint_clear(app)
+			if app.hm_img.rgba != nil {
+				delete(app.hm_img.rgba)
+				app.hm_img = {}
+			}
+			if app.hm_tex.id != 0 {
+				rl.UnloadTexture(app.hm_tex)
+				app.hm_tex = {}
+			}
 			app.hm_loaded = ""
 		} else {
+			// New heightmap: edits belong to the old grid.
+			paint_clear(app)
+			if app.hm_img.rgba != nil {
+				delete(app.hm_img.rgba)
+				app.hm_img = {}
+			}
 			load_texture(app, 0, app.hm_path)
 			app.hm_loaded = app.hm_path
 		}
@@ -340,6 +385,35 @@ frame :: proc(app: ^App) {
 	screen_h := int(rl.GetScreenHeight())
 
 	refresh_previews(app)
+
+	// Esc undocks the paint editor.
+	if app.paint_open && rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
+		paint_set_open(app, false)
+	}
+	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
+	// the editor is open. Text boxes never see these (GetCharPressed
+	// yields nothing for control combos).
+	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
+			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
+			if shift {
+				if !paint_redo_op(app) {
+					app.status = "nothing to redo"
+					app.status_ok = false
+				}
+			} else {
+				if !paint_undo_op(app) {
+					app.status = "nothing to undo"
+					app.status_ok = false
+				}
+			}
+		} else if rl.IsKeyPressed(rl.KeyboardKey.Y) {
+			if !paint_redo_op(app) {
+				app.status = "nothing to redo"
+				app.status_ok = false
+			}
+		}
+	}
 
 	panel_w := 380
 	panel := Rect{x = 0, y = 0, w = panel_w, h = screen_h}
@@ -497,26 +571,46 @@ frame :: proc(app: ^App) {
 	}
 	draw_label(st, row.x, row.y, col_ok if app.status_ok else col_warn)
 
-	// --- preview area: 2D pair on top, live 3D voxel pane below ----------
+	// --- preview area: slim paint bar, 2D pair, live 3D voxel pane below --
+	// (the paint editor itself docks to the window's right when open) ----
 	pad := 12
-	preview := Rect{x = panel_w + pad, y = pad, w = screen_w - panel_w - 2 * pad, h = screen_h - 2 * pad}
+	ed_w := 0
+	if app.paint_open {
+		ed_w = EDITOR_W
+	}
+	preview := Rect{x = panel_w + pad, y = pad, w = screen_w - panel_w - 2 * pad - ed_w, h = screen_h - 2 * pad}
 	if preview.w < 200 {
 		preview.w = 0
 	}
 	if preview.w > 0 {
+		// slim entry bar for the editor (full tools live in the dock)
+		paint_bar_h := 30
+		plabel := "Paint editor" if !app.paint_open else "Paint: ON"
+		pbg := col_field_bg if !app.paint_open else col_accent
+		pfg := col_text_dim if !app.paint_open else col_white
+		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg) {
+			paint_set_open(app, !app.paint_open)
+		}
+		if app.edited {
+			draw_label("*edited", preview.x + 128, preview.y + 7, col_warn)
+		}
 		top_h := preview.h * 36 / 100
 		if preview.h < 420 {
 			top_h = 150
 		}
-		two_d := Rect{x = preview.x, y = preview.y, w = preview.w, h = top_h}
+		two_d := Rect{x = preview.x, y = preview.y + paint_bar_h + pad, w = preview.w, h = top_h}
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
 		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
 		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
-		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad}
+		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - paint_bar_h - pad}
 		refresh_voxel(app)
-		voxel_draw(app, three_d)
+		voxel_draw(&ui, app, three_d)
+	}
+	if app.paint_open {
+		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
+		paint_editor_pane(&ui, app, ed)
 	}
 
 	app.ui_focus = ui.focus
@@ -525,12 +619,12 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%t",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name)
+		app.print_name, app.paint_seq, app.pv_shade)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -711,11 +805,7 @@ draw_preview :: proc(
 	}
 
 	// fit image into the slot, preserving aspect ratio
-	fit_w := f32(inner.w) / f32(img.width)
-	fit_h := f32(inner.h) / f32(img.height)
-	scale := math.min(fit_w, fit_h)
-	ox := f32(inner.x) + (f32(inner.w) - f32(img.width) * scale) / 2
-	oy := f32(inner.y) + (f32(inner.h) - f32(img.height) * scale) / 2
+	scale, ox, oy := preview_fit(img, inner)
 
 	rl.DrawTextureEx(tex^, rl.Vector2{ox, oy}, 0, scale, col_white)
 	// checkerboard-style base under the image is unnecessary: terrain images
@@ -758,12 +848,22 @@ generate_bls :: proc(app: ^App) {
 		modter_size = app.modter_size,
 		print_name = app.print_name,
 	}
+	// Painted edits feed generation directly (resampled to target dims
+	// inside generate); the source file on disk is never touched.
+	if app.paint_seq > 0 && app.hm_img.rgba != nil {
+		params.use_hm_override = true
+		params.hm_override = app.hm_img
+	}
 	start := time.now()
 	status, ok := hm.generate(params)
 	secs := time.duration_seconds(time.since(start))
 	app.gen_secs = secs
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
+	if params.use_hm_override {
+		// Visible proof the painted grid (not the disk file) was used.
+		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
+	}
 	app.status = strings.clone(short)
 	app.status_ok = ok
 	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).

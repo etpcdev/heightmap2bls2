@@ -27,6 +27,10 @@ Generate_Params :: struct {
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size:   int, // ModTer cell size in studs: 4/8/16/32/64 (px per cell)
 	print_name:    string, // ModTer bricks: print texture ("" = none, default "Letters/-space")
+	// Paint-editor override: when set, heights come from this in-memory
+	// grid (resampled to target dims) instead of reloading hm_path.
+	hm_override:     ImageRGBA,
+	use_hm_override: bool,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -34,10 +38,18 @@ estimate_bricks :: proc(width, height: int) -> int {
 }
 
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
-	// --- load heightmap ---
-	hm_img, hm_ok := load_image_rgba(p.hm_path, i32(p.target_w), i32(p.target_l))
-	if !hm_ok {
-		return fmt.tprintf("cannot load heightmap: %s", p.hm_path), false
+	// --- load heightmap (or take the paint-editor override) ---
+	hm_img: ImageRGBA
+	if p.use_hm_override && p.hm_override.rgba != nil {
+		tw := p.target_w if p.target_w > 0 else p.hm_override.width
+		th := p.target_l if p.target_l > 0 else p.hm_override.height
+		hm_img = resize_image_rgba(p.hm_override, tw, th)
+	} else {
+		loaded, hm_ok := load_image_rgba(p.hm_path, i32(p.target_w), i32(p.target_l))
+		if !hm_ok {
+			return fmt.tprintf("cannot load heightmap: %s", p.hm_path), false
+		}
+		hm_img = loaded
 	}
 	defer delete(hm_img.rgba)
 	w, h := hm_img.width, hm_img.height

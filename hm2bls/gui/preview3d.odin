@@ -92,6 +92,13 @@ Voxel_Job :: struct {
 	write_owner: bool,
 	full_w:      int,
 	full_h:      int,
+	shade:       bool, // bake face shading into vertex colours (depth cue)
+	// Paint-editor snapshot: heap clone of the edited heightmap RGBA
+	// (worker resizes it, then frees it; never touches App memory).
+	use_hm_override: bool,
+	ov_rgba:         []u8,
+	ov_w:            int,
+	ov_h:            int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
@@ -104,12 +111,15 @@ Voxel_Job :: struct {
 
 // voxel_build_buffers counts quads and fills MemAlloc'd vertex arrays from a
 // preview grid. Pure CPU work (MemAlloc is malloc-based, no GL calls), so the
-// worker thread runs it and the main thread uploads the result.
+// worker thread runs it and the main thread uploads the result. When shade
+// is on, side faces are darkened per orientation (fixed light direction),
+// so white maps still read with depth; tops stay full bright.
 voxel_build_buffers :: proc(
 	pv: ^hm.Preview,
 	preset: hm.Brick_Preset,
 	step: int,
 	modter_size: int,
+	shade: bool,
 ) -> (
 	verts: [^]f32,
 	norms: [^]f32,
@@ -172,6 +182,14 @@ voxel_build_buffers :: proc(
 			z0 := oz + f32(row) * pitch
 			z1 := z0 + pitch
 			r, g, b := col_of(pv.colors[row*w+col])
+			// Fixed light from front-left-top: tops full bright, sides
+			// darkened per orientation (lambert-ish). No-op when shade off.
+			sh :: proc(r, g, b: u8, f: f32, on: bool) -> (u8, u8, u8) {
+				if !on || f >= 1 {
+					return r, g, b
+				}
+				return u8(f32(r) * f), u8(f32(g) * f), u8(f32(b) * f)
+			}
 			// top (note: y-up, counter-clockwise seen from above)
 			voxel_push_quad(verts, norms, tex, cols, &vi,
 				x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0,
@@ -179,27 +197,31 @@ voxel_build_buffers :: proc(
 			// sides where a neighbour is lower (OOB counts as 0: skirt)
 			if nh := at(pv.heights, w, h, col+1, row); hv > nh {
 				ny := voxel_y(nh, step, is_mod)
+				sr, sg, sb := sh(r, g, b, 0.78, shade)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z1, x1, ny, z0, x1, y, z0, x1, y, z1,
-					1, 0, 0, r, g, b)
+					1, 0, 0, sr, sg, sb)
 			}
 			if nh := at(pv.heights, w, h, col-1, row); hv > nh {
 				ny := voxel_y(nh, step, is_mod)
+				sr, sg, sb := sh(r, g, b, 0.62, shade)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z0, x0, ny, z1, x0, y, z1, x0, y, z0,
-					-1, 0, 0, r, g, b)
+					-1, 0, 0, sr, sg, sb)
 			}
 			if nh := at(pv.heights, w, h, col, row+1); hv > nh {
 				ny := voxel_y(nh, step, is_mod)
+				sr, sg, sb := sh(r, g, b, 0.86, shade)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x0, ny, z1, x1, ny, z1, x1, y, z1, x0, y, z1,
-					0, 0, 1, r, g, b)
+					0, 0, 1, sr, sg, sb)
 			}
 			if nh := at(pv.heights, w, h, col, row-1); hv > nh {
 				ny := voxel_y(nh, step, is_mod)
+				sr, sg, sb := sh(r, g, b, 0.55, shade)
 				voxel_push_quad(verts, norms, tex, cols, &vi,
 					x1, ny, z0, x0, ny, z0, x0, y, z0, x1, y, z0,
-					0, 0, -1, r, g, b)
+					0, 0, -1, sr, sg, sb)
 			}
 		}
 	}
@@ -262,6 +284,10 @@ voxel_commit :: proc(
 // allocator (auto-cleaned on thread death), so all utils procs are safe.
 voxel_worker :: proc(data: rawptr) {
 	job := (^Voxel_Job)(data)
+	ov := hm.ImageRGBA{}
+	if job.use_hm_override && job.ov_rgba != nil {
+		ov = hm.ImageRGBA{width = job.ov_w, height = job.ov_h, pixel_bytes = 4, rgba = job.ov_rgba}
+	}
 	pv, ok := hm.preview_compute(
 		job.hm_path, job.cm_path, job.cs_path,
 		job.target_w, job.target_l, job.max_z, job.step,
@@ -269,11 +295,16 @@ voxel_worker :: proc(data: rawptr) {
 		job.ground, job.gapfill, job.optimize, job.write_owner,
 		job.print_name,
 		job.full_w, job.full_h,
+		ov, job.use_hm_override,
 	)
+	if job.ov_rgba != nil {
+		delete(job.ov_rgba)
+		job.ov_rgba = nil
+	}
 	job.pv = pv
 	job.ok = ok
 	if ok {
-		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size)
+		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade)
 		job.verts = verts
 		job.norms = norms
 		job.tex = tex
@@ -305,6 +336,17 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.write_owner = app.write_owner
 	job.full_w = full_w
 	job.full_h = full_h
+	job.shade = app.pv_shade
+	// Paint-editor snapshot: clone the live-edited pixels so the worker
+	// never touches App memory. Freed by the worker after compute (with a
+	// nil-guarded delete here in case it never ran).
+	if app.paint_seq > 0 && app.hm_img.rgba != nil {
+		job.use_hm_override = true
+		job.ov_w = app.hm_img.width
+		job.ov_h = app.hm_img.height
+		job.ov_rgba = make([]u8, len(app.hm_img.rgba))
+		copy(job.ov_rgba, app.hm_img.rgba)
+	}
 	app.pv_job = job
 	app.pv_thread = thread.create_and_start_with_data(job, voxel_worker)
 	app.pv_busy = true
@@ -341,6 +383,9 @@ voxel_finish :: proc(app: ^App) {
 	delete(job.cm_path)
 	delete(job.cs_path)
 	delete(job.print_name)
+	if job.ov_rgba != nil {
+		delete(job.ov_rgba)
+	}
 	free(job)
 }
 
@@ -355,13 +400,14 @@ size_line :: proc(app: ^App) -> string {
 
 // voxel_draw renders the 3D pane: orbit camera + model, clipped to r.
 // Left-drag orbits, wheel zooms, right-drag pans on the ground plane.
-voxel_draw :: proc(app: ^App, r: Rect) {
+voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
 	inner := Rect{x = r.x + 1, y = r.y + 40, w = r.w - 2, h = r.h - 41}
 	if inner.w < 50 || inner.h < 50 {
 		return
 	}
-	draw_label("3D voxel preview — drag: orbit, wheel: zoom, right-drag: pan (steps, not slopes)", r.x + 8, r.y + 4, col_text_dim)
+	draw_label("3D voxel preview (steps, not slopes)", r.x + 8, r.y + 4, col_text_dim)
+	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade)
 	draw_label(size_line(app), r.x + 8, r.y + 22, col_text)
 
 	mp := rl.GetMousePosition()

@@ -8,11 +8,16 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 
 ## P0 — top of the list
 
-- [ ] **Paintable heightmap editor** (L): click-drag on the 2D heightmap
+- [x] **Paintable heightmap editor** (L): click-drag on the 2D heightmap
   preview raises/lowers terrain with a soft brush (size + strength
   controls); edits feed Generate directly. Turns the tool from converter
   into terrain authoring. Acceptance: paint strokes visibly reshape the
-  3D voxel preview and the generated save.
+  3D voxel preview and the generated save. Shipped 2026-10-12 on
+  feat/paint-editor: docked editor column (Raise/Lower/Smudge/Noise),
+  ring cursor, slider+override rows, wheel size / ctrl+wheel strength,
+  Ctrl+Z/Y, stroke undo (30, scaled by image), PNG export, dirty-rect
+  uploads, movement-only stamping, black 1024 canvas + white 1024
+  defaults, face-shaded 3D preview with Shade toggle.
 - [ ] **Biome brush** (M, with the editor): paint colours directly onto
   the colormap in the preview (same brush engine, colour pickup).
   Acceptance: painted colours survive to the save's colour indices.
@@ -59,6 +64,9 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Recent files / last dirs** (S): per-row dialog start dirs
   remembered (and/or a small recents list). Acceptance: second pick
   starts where the last one ended.
+- [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
+  up); shrink the kernel/separable pass or dirty-region budget.
+  Acceptance: large-brush smudge stays interactive on a 1024 canvas.
 
 ## Explicitly dropped (do not re-propose)
 

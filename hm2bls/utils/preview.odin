@@ -81,6 +81,8 @@ preview_compute :: proc(
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
 	print_name: string,
 	full_w, full_h: int,
+	hm_override := ImageRGBA{},
+	use_hm_override := false,
 	allocator := context.allocator,
 ) -> (
 	pv: Preview,
@@ -123,9 +125,15 @@ preview_compute :: proc(
 		ph = max(1, int(f64(ph) * s))
 	}
 
-	hm_img, hm_ok := load_image_rgba(hm_path, i32(pw), i32(ph))
-	if !hm_ok {
-		return {}, false
+	hm_img: ImageRGBA
+	if use_hm_override && hm_override.rgba != nil {
+		hm_img = resize_image_rgba(hm_override, pw, ph)
+	} else {
+		loaded, hm_ok := load_image_rgba(hm_path, i32(pw), i32(ph))
+		if !hm_ok {
+			return {}, false
+		}
+		hm_img = loaded
 	}
 	defer delete(hm_img.rgba)
 	pw, ph = hm_img.width, hm_img.height

@@ -73,3 +73,36 @@ load_image_rgba :: proc(
 	}
 	return res, true
 }
+
+// resize_image_rgba resamples an in-memory RGBA image to dst dims (stbir).
+// Same-size input is copied exactly (the resampler blurs even at 1:1).
+// Caller owns the returned buffer.
+resize_image_rgba :: proc(src: ImageRGBA, dst_w, dst_h: int, allocator := context.allocator) -> ImageRGBA {
+	out := make([]u8, dst_w*dst_h*4, allocator)
+	if dst_w == src.width && dst_h == src.height {
+		copy(out, src.rgba)
+	} else {
+		stbi.resize_uint8(
+			([^]u8)(raw_data(src.rgba)),
+			c.int(src.width),
+			c.int(src.height),
+			c.int(src.width * 4),
+			([^]u8)(raw_data(out)),
+			c.int(dst_w),
+			c.int(dst_h),
+			c.int(dst_w * 4),
+			4,
+		)
+	}
+	return ImageRGBA{width = dst_w, height = dst_h, pixel_bytes = 4, rgba = out}
+}
+
+// save_image_png writes an RGBA image to disk (used for heightmap export).
+save_image_png :: proc(path: string, img: ImageRGBA) -> bool {
+	if img.rgba == nil || img.width <= 0 || img.height <= 0 {
+		return false
+	}
+	c_path := strings.clone_to_cstring(path, context.temp_allocator)
+	rc := stbi.write_png(c_path, c.int(img.width), c.int(img.height), 4, raw_data(img.rgba), c.int(img.width * 4))
+	return rc != 0
+}
