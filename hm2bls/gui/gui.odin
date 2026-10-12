@@ -165,7 +165,7 @@ App :: struct {
 	paint_redo:     [dynamic][]u8,
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
-	paint_target:   Paint_Target, // Height or Colour canvas in the editor
+	paint_target:   Paint_Target, // Height / Colour / Make tab in the editor
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
 	cm_painting:    bool, // colour stroke in progress
@@ -176,6 +176,14 @@ App :: struct {
 	cm_edited:      bool,
 	cm_undo:        [dynamic][]u8,
 	cm_redo:        [dynamic][]u8,
+
+	// procedural map generator (Make tab; see utils/procgen.odin).
+	// Session-local like brush settings (never persisted to presets).
+	proc_seed:    int, // noise + colour seed (Dice randomizes)
+	proc_size:    int, // map edge in px (256 / 512 / 1024 buttons)
+	proc_scale:   int, // feature scale 1..8 (1 = ~4 features across)
+	proc_octaves: int, // fBm octaves 1..8
+	proc_erosion: int, // talus passes 0..60
 
 	// named JSON presets + last-session autosave (see utils/presets.odin)
 	preset_name:   string, // name box text (heap clone, text_box mutates)
@@ -238,6 +246,11 @@ new_app :: proc() -> App {
 		paint_strength = 10,
 		paint_flat = 128,
 		brush_shape = .Disc,
+		proc_seed = 1234,
+		proc_size = 512,
+		proc_scale = 3,
+		proc_octaves = 4,
+		proc_erosion = 12,
 		pv_shade = true,
 		pv_show_pal = true,
 		pal_dom = {-1, -1, -1},
@@ -731,9 +744,9 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height or Colour).
-		undo_op := paint_undo_op if app.paint_target == .Height else biome_undo_op
-		redo_op := paint_redo_op if app.paint_target == .Height else biome_redo_op
+		// Undo targets the active tab's layer (Height/Make = heights, Colour).
+		undo_op := paint_undo_op if app.paint_target != .Colour else biome_undo_op
+		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
 			if shift {
