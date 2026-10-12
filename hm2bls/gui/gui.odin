@@ -7,6 +7,7 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:thread"
 import "core:time"
 import rl "vendor:raylib"
 import hm "../utils"
@@ -105,6 +106,9 @@ App :: struct {
 	pv_key:       string, // params key awaiting build
 	pv_built_key: string, // params key the model was built from
 	pv_cooldown:  f32, // throttle between key change and rebuild
+	pv_thread:    ^thread.Thread, // live voxel worker (nil when idle)
+	pv_job:       ^Voxel_Job, // worker input/output (owned until finish)
+	pv_busy:      bool, // worker running; GUI stays interactive
 	pv_model:     rl.Model,
 	pv_has_model: bool,
 	pv_target:    rl.Vector3,
@@ -169,6 +173,12 @@ run :: proc() {
 }
 
 app_free :: proc(app: ^App) {
+	if app.pv_busy {
+		// Join + commit while the GL context is alive; the unload below
+		// then frees everything through the normal path (leak-free exit).
+		for !thread.is_done(app.pv_thread) {}
+		voxel_finish(app)
+	}
 	if app.hm_tex.id != 0 {
 		rl.UnloadTexture(app.hm_tex)
 	}
@@ -446,9 +456,11 @@ preview_key :: proc(app: ^App) -> string {
 		app.print_name)
 }
 
-// refresh_voxel rebuilds the capped preview grid + estimate at most ~4x/s:
-// param edits set a new key and a short cooldown instead of rebuilding
-// synchronously (a rebuild does two stb loads + colour mapping).
+// refresh_voxel schedules capped preview rebuilds on a worker thread at
+// most ~4x/s: param edits set a new key + short cooldown, a worker does the
+// stb loads + colour mapping + mesh build off-thread, and the main thread
+// only collects (GPU upload + swap). The GUI never blocks; voxel_draw shows
+// a "rebuilding" tag while a worker is live.
 refresh_voxel :: proc(app: ^App) {
 	key := preview_key(app)
 	if key != app.pv_key {
@@ -457,12 +469,16 @@ refresh_voxel :: proc(app: ^App) {
 		app.pv_cooldown = 0.25
 	}
 	app.pv_cooldown -= rl.GetFrameTime()
+	// Collect a finished worker first (commit stays on the main thread).
+	if app.pv_busy {
+		if !thread.is_done(app.pv_thread) {
+			return
+		}
+		voxel_finish(app)
+	}
 	if app.pv_key == app.pv_built_key || app.pv_cooldown > 0 {
 		return
 	}
-	delete(app.pv_built_key)
-	app.pv_built_key = strings.clone(app.pv_key)
-
 	if app.hm_path == "" {
 		app.pv_hint = "no heightmap selected"
 		return
@@ -479,25 +495,7 @@ refresh_voxel :: proc(app: ^App) {
 		app.pv_hint = "loading images…"
 		return
 	}
-	pv, ok := hm.preview_compute(
-		app.hm_path, app.cm_path, app.cs_path,
-		app.target_w, app.target_l, app.max_z, app.step,
-		app.preset, app.modter_size, app.bl_id,
-		app.ground, app.gapfill, app.optimize, app.write_owner,
-		app.print_name,
-		full_w, full_h,
-	)
-	if !ok {
-		app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
-		return
-	}
-	hm.preview_free(&app.pv)
-	app.pv = pv
-	voxel_upload(app)
-	est_bytes := pv.est_bricks * pv.line_bytes + pv.header_bytes
-	delete(app.est_text)
-	app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
-		pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
+	voxel_launch(app, app.pv_key, full_w, full_h)
 }
 
 file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string) {
