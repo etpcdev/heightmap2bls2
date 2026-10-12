@@ -31,8 +31,13 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 
 ## P1 — next
 
-- [ ] **Settings persistence** (S): paths/sliders/preset saved beside the
+- [x] **Settings persistence** (S): paths/sliders/preset saved beside the
   binary, restored on launch. Acceptance: restart keeps yesterday's setup.
+  Shipped 2026-10-12 on feat/presets (extended per user): named JSON
+  presets in hm2bls/presets/ (Save/Del + name box), dropdown menu with
+  Default + saved entries (modal, Esc closes first), Reset to factory
+  defaults, last.json autosave on Generate + exit with silent restore
+  ("restored last session"). Presets dir gitignored (user-local).
 - [ ] **Brick-limit indicator** (S): estimate readout gains thresholds —
   over 350k bricks orange ("may cause instability on non-dedicated
   servers"), over 1M red ("exceeds the game's brick limit"). Never blocks
