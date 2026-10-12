@@ -639,6 +639,14 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   never commit a red tree. Commit the AGENTS.md progress-log update
   together with the change it describes.
 
+## 18. Product roadmap
+
+The prioritized feature checklist lives in `ROADMAP.md` (project root,
+next to this file): paintable heightmap/biome editor (P0), settings
+persistence, brick-limit indicator, estimate breakdown, auto-biome (P1),
+and the P2 batch. Check items off there as they land; dropped ideas are
+recorded at the bottom so they aren't re-proposed.
+
 ## 14. Out of scope / non-goals
 
 - No terrain mesh output, no Brickadia `.brs`, no parsing of arbitrary existing saves

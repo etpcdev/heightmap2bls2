@@ -1,0 +1,68 @@
+# Roadmap — heightmap2bls
+
+Prioritized feature checklist, agreed with the user 2026-10-12. Dropped
+ideas are recorded at the bottom so they aren't re-proposed.
+
+Conventions: `- [ ]` = not started. Each item states acceptance in one
+line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
+
+## P0 — top of the list
+
+- [ ] **Paintable heightmap editor** (L): click-drag on the 2D heightmap
+  preview raises/lowers terrain with a soft brush (size + strength
+  controls); edits feed Generate directly. Turns the tool from converter
+  into terrain authoring. Acceptance: paint strokes visibly reshape the
+  3D voxel preview and the generated save.
+- [ ] **Biome brush** (M, with the editor): paint colours directly onto
+  the colormap in the preview (same brush engine, colour pickup).
+  Acceptance: painted colours survive to the save's colour indices.
+
+## P1 — next
+
+- [ ] **Settings persistence** (S): paths/sliders/preset saved beside the
+  binary, restored on launch. Acceptance: restart keeps yesterday's setup.
+- [ ] **Brick-limit indicator** (S): estimate readout gains thresholds —
+  over 350k bricks orange ("may cause instability on non-dedicated
+  servers"), over 1M red ("exceeds the game's brick limit"). Never blocks
+  generation; user's choice. Acceptance: colours + texts trigger at exact
+  counts in-app.
+- [ ] **Estimate breakdown** (S): split the `~N` estimate into top bricks
+  vs. gapfill filler vs. backing cubes. Acceptance: three numbers sum to
+  the total on every preset.
+- [ ] **Auto-biome by altitude/slope** (M): gradient rules (e.g.
+  sand→grass→rock→snow) generate a colormap from heights as an
+  alternative to the colormap image. Acceptance: one click produces a
+  plausible tinted preview without any colormap file.
+
+## P2 — later
+
+- [ ] **Batch export profiles** (M): named setting profiles to flip
+  between and queue ("64x Full island", "8x test"). Acceptance: two
+  profiles generate correct distinct saves in one session.
+- [ ] **Height histogram + min/max/mean** (S): tiny sparkline in the
+  panel. Acceptance: flat-pancake and spike maps are obvious pre-generate.
+- [ ] **Slope/grade map** (M): % of cells over steepness threshold,
+  predicts ramps vs. cliffs + filler volume. Acceptance: numbers track
+  actual gapfill bricks within ~10%.
+- [ ] **Colour coverage** (S): used/total colorset slots + dominant
+  colours. Acceptance: "everything mapped to 3 greys" is visible early.
+- [ ] **Generation time breakdown** (S): load/map/emit/write timings in
+  the status area. Acceptance: stages timed on every Generate.
+- [ ] **Keyboard shortcuts** (S): Ctrl+G generate, Ctrl+O heightmap
+  picker at minimum. Acceptance: both work, listed in-app.
+- [ ] **Preflight validate-then-generate** (S): one status line (missing
+  files, 0-size, >1M bricks) before the expensive run. Acceptance: bad
+  setups fail fast with a reason, not mid-pipeline.
+- [ ] **Cancel preview rebuild** (S): generation counter lets stale
+  worker jobs abort early during slider flurries. Acceptance: rapid
+  drags never stack more than one live worker.
+- [ ] **Recent files / last dirs** (S): per-row dialog start dirs
+  remembered (and/or a small recents list). Acceptance: second pick
+  starts where the last one ended.
+
+## Explicitly dropped (do not re-propose)
+
+- **Autosuggest/increment map names**: hotloading in-game requires
+  overwriting an existing save — game limitation, user's call.
+- **Roads mode**: parked, separate system.
+- **Water plane**: trivial to add in-game, not the tool's job.
