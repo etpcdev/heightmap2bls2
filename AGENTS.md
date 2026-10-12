@@ -704,7 +704,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   in-app. Branch deleted; main clean.
 
 - 2026-10-12 (40): generate UX batch (branch feat/generate-ux, merged
-  to main, GENUXMERGE): Gen_Times stage sink (load/mapping/emit/write,
+  to main, 6397948): Gen_Times stage sink (load/mapping/emit/write,
   nil-safe) with timer-line breakdown + measured compact fallback;
   Ctrl+G generate / Ctrl+O heightmap picker with button/row labels;
   preflight fail-fast (paths, existence, loaded, empty, pixel + fresh
