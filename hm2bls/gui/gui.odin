@@ -515,8 +515,14 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 		}
 		return
 	}
-	rel := []string{"config", "server", "colorSet.txt"} if target == .Colorset else []string{"saves", "map.bls"}
-	cand, _ := filepath.join({root, rel[0], rel[1], rel[2]}, context.temp_allocator)
+	cand := ""
+	if target == .Colorset {
+		c, _ := filepath.join({root, "config", "server", "colorSet.txt"}, context.temp_allocator)
+		cand = c
+	} else {
+		c, _ := filepath.join({root, "saves", "map.bls"}, context.temp_allocator)
+		cand = c
+	}
 	if !os.exists(cand) {
 		if target == .Colorset {
 			app.status = "no config/server/colorSet.txt under that folder"
