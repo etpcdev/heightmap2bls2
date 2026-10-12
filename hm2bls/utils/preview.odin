@@ -51,10 +51,10 @@ format_bytes :: proc(n: int, allocator := context.allocator) -> string {
 // sample_line_bytes measures one real brick line (+ OWNER when enabled) so
 // the live estimate uses exact per-setting line lengths instead of a magic
 // constant. uiName length dominates the variance between presets.
-sample_line_bytes :: proc(ui_name: string, bl_id: int, write_owner: bool) -> int {
+sample_line_bytes :: proc(ui_name: string, bl_id: int, write_owner: bool, print_name := "") -> int {
 	b := strings.builder_make(context.temp_allocator)
 	defer strings.builder_destroy(&b)
-	brick_line(&b, ui_name, 12.5, 8.0, 28.3, 0, 0, bl_id, write_owner)
+	brick_line(&b, ui_name, 12.5, 8.0, 28.3, 0, 0, bl_id, write_owner, print_name)
 	return len(b.buf)
 }
 
@@ -79,6 +79,7 @@ preview_compute :: proc(
 	modter_size: int,
 	bl_id: int,
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
+	print_name: string,
 	full_w, full_h: int,
 	allocator := context.allocator,
 ) -> (
@@ -242,7 +243,7 @@ preview_compute :: proc(
 	if pw * ph > 0 && full_cells > 0 {
 		est = total * full_cells / (pw * ph)
 	}
-	lb := sample_line_bytes(small.ui_name, bl_id, write_owner)
+	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
 	return Preview{
 		w = pw, h = ph,

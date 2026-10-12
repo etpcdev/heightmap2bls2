@@ -26,6 +26,7 @@ Generate_Params :: struct {
 	write_owner:   bool, // emit +-OWNER lines; off = public bricks like real saves
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size:   int, // ModTer cell size in studs: 4/8/16/32/64 (px per cell)
+	print_name:    string, // ModTer bricks: print texture ("" = none, default "Letters/-space")
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -744,6 +745,12 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	bb := strings.builder_make(context.temp_allocator)
 	brick_count := 0
 	kx, ky := merge_ratio(small, large)
+	// Prints live on ModTer bricks only (hasPrint = 1 in the packs):
+	// classic bricks keep the empty print, byte-identical to before.
+	prt := ""
+	if is_modter {
+		prt = p.print_name
+	}
 	for row in 0 ..< h {
 		for col in 0 ..< w {
 			idx := row * w + col
@@ -786,15 +793,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				if (kind == MT_WEDGE ||
 					(kind == MT_CORNER && top_variant[idx] == MT_CA)) && count < 2 {
 					bbottom := pbottom - step
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, step), 0, ci, p.bl_id, p.write_owner)
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, step), 0, ci, p.bl_id, p.write_owner, prt)
 					brick_count += 1
 				}
 				for s in 0 ..< count - 1 {
 					bottom := pbottom - (count - 1 - s) * step
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, step), 0, ci, p.bl_id, p.write_owner)
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, step), 0, ci, p.bl_id, p.write_owner, prt)
 					brick_count += 1
 				}
-				brick_line(&bb, def.ui_name, bx, by, brick_z(pbottom, def.shape_z), angle, ci, p.bl_id, p.write_owner)
+				brick_line(&bb, def.ui_name, bx, by, brick_z(pbottom, def.shape_z), angle, ci, p.bl_id, p.write_owner, prt)
 				brick_count += 1
 			} else if wedge_angle[idx] >= 0 {
 				// Wedge replaces the top band. Its open half-bottom (and the
@@ -805,15 +812,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				// it sits exactly on the ground — never below it).
 				if count < 2 {
 					bbottom := top - small.shape_z
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, small.shape_z), 0, ci, p.bl_id, p.write_owner, prt)
 					brick_count += 1
 				}
 				for s in 0 ..< count - 1 {
 					bottom := top - (count - 1 - s) * small.shape_z
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner)
+					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, small.shape_z), 0, ci, p.bl_id, p.write_owner, prt)
 					brick_count += 1
 				}
-				brick_line(&bb, wedge.ui_name, bx, by, brick_z(top, wedge.shape_z), wedge_angle[idx], ci, p.bl_id, p.write_owner)
+				brick_line(&bb, wedge.ui_name, bx, by, brick_z(top, wedge.shape_z), wedge_angle[idx], ci, p.bl_id, p.write_owner, prt)
 				brick_count += 1
 			} else {
 				// Plain tower (merged large brick for optimized blocks).
@@ -825,7 +832,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				}
 				for s in 0 ..< count {
 					bottom := top - (count - 1 - s) * small.shape_z
-					brick_line(&bb, def.ui_name, bx, by, brick_z(bottom, def.shape_z), 0, ci, p.bl_id, p.write_owner)
+					brick_line(&bb, def.ui_name, bx, by, brick_z(bottom, def.shape_z), 0, ci, p.bl_id, p.write_owner, prt)
 					brick_count += 1
 				}
 			}

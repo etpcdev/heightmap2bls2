@@ -25,6 +25,7 @@ ID_L        :: 11
 ID_Z        :: 12
 ID_STEP     :: 13
 ID_BLID     :: 14
+ID_PRINT    :: 15
 
 // Layout rhythm: labels occupy 18px above their box.
 ROW_LABEL_BOX   :: 48 // label (18) + box (24) + gap (6)
@@ -82,6 +83,8 @@ App :: struct {
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
+	print_name:  string, // ModTer bricks print (default Letters/-space = blank)
+	print_cursor: int,
 	gen_secs: f64, // last generation wall time, -1 = never ran
 
 	status: string,
@@ -116,7 +119,7 @@ App :: struct {
 }
 
 new_app :: proc() -> App {
-	return App{
+	app := App{
 		hm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/heightmap.png",
 		cm_path  = "/home/etpc/code/blockland/hm2bls/slopdev/res/colormap.png",
 		cs_path  = "/mnt/ssd1/SteamLibrary/steamapps/common/Blockland/config/server/colorSet.txt",
@@ -134,6 +137,11 @@ new_app :: proc() -> App {
 		pv_pitch = 0.65,
 		pv_dist = 200,
 	}
+	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
+	// deleting a string literal would free static memory (crashed once).
+	app.print_name = strings.clone("Letters/-space")
+	app.print_cursor = len(app.print_name)
+	return app
 }
 
 // ---------------------------------------------------------------------------
@@ -307,9 +315,6 @@ frame :: proc(app: ^App) {
 	// --- toggles -------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
 	if is_modter {
-		sz := hm.modter_valid_size(app.modter_size)
-		draw_label(fmt.tprintf("%dx brick, step %d plates", sz, hm.modter_step(sz)), row.x, row.y, col_text_dim)
-		row.y += ROW_INFO
 		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 		size_btn_w := (size_row.w - 16) / 5
 		sizes := hm.ModTer_Sizes
@@ -327,14 +332,21 @@ frame :: proc(app: ^App) {
 			}
 		}
 		row.y += ROW_RADIO
-		if is_full {
-			draw_label("Full autotile: cubes + ramps + wedges", row.x, row.y, col_text_dim)
-			row.y += ROW_CHECK
-		} else {
+		// (Full needs no extra row: the preset label above already says
+		// Full = smooth. Layered keeps its wedge toggle.)
+		if !is_full {
 			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
 			row.y += ROW_CHECK
 		}
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		row.y += ROW_CHECK
+		// Print texture on every ModTer brick (default blank). Free text
+		// so future per-biome prints need no new plumbing.
+		draw_label("Print (blank = Letters/-space)", row.x, row.y, col_text_dim)
+		row.y += 18
+		print_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
+		_ = text_box(&ui, ID_PRINT, print_box, &app.print_name, &app.print_cursor)
+		row.y += ROW_BOX_NEXT
 	} else {
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
 		row.y += ROW_CHECK
@@ -426,11 +438,12 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
-		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner)
+		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
+		app.print_name)
 }
 
 // refresh_voxel rebuilds the capped preview grid + estimate at most ~4x/s:
@@ -471,6 +484,7 @@ refresh_voxel :: proc(app: ^App) {
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.preset, app.modter_size, app.bl_id,
 		app.ground, app.gapfill, app.optimize, app.write_owner,
+		app.print_name,
 		full_w, full_h,
 	)
 	if !ok {
@@ -575,6 +589,7 @@ generate_bls :: proc(app: ^App) {
 		write_owner = app.write_owner,
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
+		print_name = app.print_name,
 	}
 	start := time.now()
 	status, ok := hm.generate(params)
