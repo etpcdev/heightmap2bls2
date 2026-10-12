@@ -752,6 +752,16 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   fallback to defaults). Validated: check clean, build ok, GUI smoke
   clean, user approved the box in-app. Branch deleted; main clean.
 
+- 2026-10-12 (44): preset images + UI font (branch feat/preset-images,
+  merged to main, PRESETMERGE): presets/Reset preserve hm/cm paths,
+  grids and edits (proven headlessly); per-slot Reset buttons
+  bottom-right through the reload path (press swallowed, modal-safe);
+  system-monospace UI font via fc-match/Windows-Fonts lookup with
+  fallbacks (all text sites, glyph check clean save soft-hyphen);
+  flat-brush, nature-brush and procedural-menu roadmap items added per
+  user. Validated: check clean, build ok, GUI smokes clean, user
+  approved font + behavior in-app. Branch deleted; main clean.
+
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
 - The repo tracks everything (code, `res/` test maps, `example/` reference).

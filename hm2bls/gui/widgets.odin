@@ -25,6 +25,42 @@ UI :: struct {
 	mouse_down:     bool,
 	mouse_clicked:  bool,
 	mouse_released: bool,
+	font:           rl.Font, // system monospace (loaded once; see font.odin)
+	font_ok:        bool, // false = fall back to raylib's default font
+}
+
+// UI text metrics: everything draws at one size with one spacing so
+// widgets, centring and truncation all agree. The per-frame font is
+// published here (file scope, like _slider_drag_id): frame() sets it
+// from the loaded system monospace, and every draw/measure helper reads
+// it, so no call site needs threading. Unset = raylib default font.
+_label_font:    rl.Font
+_label_font_ok: bool
+
+FT_SIZE    :: 16
+FT_SPACING :: 1
+
+ui_use_font :: proc(font: rl.Font, ok: bool) {
+	_label_font = font
+	_label_font_ok = ok
+}
+
+// ftext draws one line with the frame font (default-font fallback).
+ftext :: proc(ctext: cstring, x, y: int, color: rl.Color) {
+	if _label_font_ok {
+		rl.DrawTextEx(_label_font, ctext, rl.Vector2{f32(x), f32(y)}, f32(FT_SIZE), f32(FT_SPACING), color)
+	} else {
+		rl.DrawText(ctext, c.int(x), c.int(y), FT_SIZE, color)
+	}
+}
+
+// fmeasure is the matching width in px (layouts must use this, never
+// raw MeasureText, or centring/truncation disagree with the draw).
+fmeasure :: proc(ctext: cstring) -> int {
+	if _label_font_ok {
+		return int(rl.MeasureTextEx(_label_font, ctext, f32(FT_SIZE), f32(FT_SPACING)).x)
+	}
+	return int(rl.MeasureText(ctext, FT_SIZE))
 }
 
 // Theme --------------------------------------------------------------------
@@ -81,14 +117,14 @@ draw_rect_outline :: proc(r: Rect, color: rl.Color) {
 
 draw_label :: proc(text: string, x, y: int, color := col_text) {
 	c_text := strings.clone_to_cstring(text, context.temp_allocator)
-	rl.DrawText(c_text, c.int(x), c.int(y), 16, color)
+	ftext(c_text, x, y, color)
 }
 
 // draw_text_centred draws text vertically+horizontally centered inside r.
 draw_text_centred :: proc(r: Rect, text: string, color: rl.Color) {
 	c_text := strings.clone_to_cstring(text, context.temp_allocator)
-	w := int(rl.MeasureText(c_text, 16))
-	rl.DrawText(c_text, c.int(r.x + (r.w - w) / 2), c.int(r.y + (r.h - 16) / 2), 16, color)
+	w := fmeasure(c_text)
+	ftext(c_text, r.x + (r.w - w) / 2, r.y + (r.h - 16) / 2, color)
 }
 
 // ---------------------------------------------------------------------------
@@ -223,7 +259,7 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 	start := 0
 	for len(text^[start:]) > 0 {
 		vis := strings.clone_to_cstring(text^[start:], context.temp_allocator)
-		if int(rl.MeasureText(vis, 16)) <= inner_w {
+		if fmeasure(vis) <= inner_w {
 			break
 		}
 		start += 1
@@ -236,12 +272,12 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 	// Clip text (and caret) to the box: long paths must not overdraw the
 	// browse button or neighbouring rows.
 	rl.BeginScissorMode(c.int(r.x + 1), c.int(r.y + 1), c.int(r.w - 2), c.int(r.h - 2))
-	rl.DrawText(vis_all, c.int(r.x + pad_x), c.int(r.y + (r.h - 16) / 2), 16, col_text)
+	ftext(vis_all, r.x + pad_x, r.y + (r.h - 16) / 2, col_text)
 
 	// blinking caret
 	if ui.focus == id && int(rl.GetTime() * 4) % 2 == 0 {
 		caret_part := strings.clone_to_cstring(text^[start:cursor^], context.temp_allocator)
-		caret_x := r.x + pad_x + int(rl.MeasureText(caret_part, 16))
+		caret_x := r.x + pad_x + fmeasure(caret_part)
 		rl.DrawRectangle(c.int(caret_x), c.int(r.y + 4), 1, c.int(r.h - 8), col_field_focus)
 	}
 	rl.EndScissorMode()
@@ -285,14 +321,14 @@ int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int) -> bool {
 	text := fmt.tprintf("%d", value^)
 	if len(text) > 0 {
 		c_text := strings.clone_to_cstring(text, context.temp_allocator)
-		if int(rl.MeasureText(c_text, 16)) > inner_w {
+		if fmeasure(c_text) > inner_w {
 			if len(text) > 3 {
 				text = strings.concatenate({"…", text[len(text)-3:]}, context.temp_allocator)
 			}
 		}
 	}
 	c_final := strings.clone_to_cstring(text, context.temp_allocator)
-	rl.DrawText(c_final, c.int(r.x + pad_x), c.int(r.y + (r.h - 16) / 2), 16, col_text)
+	ftext(c_final, r.x + pad_x, r.y + (r.h - 16) / 2, col_text)
 
 	return changed
 }
