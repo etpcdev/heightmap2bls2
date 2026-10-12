@@ -125,9 +125,14 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   preview_compute + before mesh/twin builds, cancelled jobs discarded
   silently (no stale commit, buffers freed), abort-before-join on exit.
   User approved in-app.
-- [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
+- [x] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
   up); shrink the kernel/separable pass or dirty-region budget.
   Acceptance: large-brush smudge stays interactive on a 1024 canvas.
+  Shipped 2026-10-12 on feat/smudge-opt: separable two-pass box blur
+  (sliding horizontal + vertical combine, analytic counts), byte-identical
+  output, ~10x faster (r=500: 587ms→64ms/dab). Dual-kawase tried on the
+  branch (toggle default-on, v2 presets) and dropped per user: 4x slower
+  than the box for no feel win. User approved the box in-app.
 - [x] **Large brushes** (S): brush size caps at 200, inadequate for huge
   images (4033+). Raise the cap to ~3000+ or scale it to the image.
   Acceptance: a 1000px brush paints a 4033 canvas in broad strokes.
