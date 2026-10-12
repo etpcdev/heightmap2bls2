@@ -179,6 +179,17 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Image editing tools** (L): lasso/box/circle selection with
   copy/paste/cut (float, move, stamp down) on both paint layers.
   Acceptance: a region can be selected, moved and stamped losslessly.
+- [ ] **Exotic world-gen environments** (L): planets, gas giants,
+  fantasy-style worlds — new biome entries each with a unique
+  generation recipe (not just a repaint: e.g. banded gas-giant flow,
+  floating-island fantasy, cratered moon). Acceptance: each new
+  environment reads as its own world type in the 3D preview.
+- [ ] **Flora & rocks generator** (L): trees, rocks, foliage and
+  similar structures built from default bricks only (new post-process
+  step over already-generated maps, seeded + deterministic); default
+  tree bricks as their own separate toggle, plus an on/off option in
+  the biome world generator. Acceptance: a generated map gains trees
+  and rocks placeable with the base game, toggleable per run.
 
 ## Explicitly dropped (do not re-propose)
 
