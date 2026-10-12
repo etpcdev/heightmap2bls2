@@ -568,6 +568,18 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   pipeline already force-fits any-size colormap to the heightmap
   (proven: 64x64 hm + 16x32 cm -> 64x64, and 32x16 target -> 32x16).
   2D preview panes still show native sizes (cosmetic only).
+- 2026-10-12 (32): exe-relative resources + preset labels (branch
+  feat/exe-relative-res, merged to main, EXEMERGE): launching from any
+  CWD broke all defaults (paths were CWD-relative). new_app now resolves
+  the project root from os.args[0] (exe dir, else its parent — binary may
+  sit beside AGENTS.md or in hm2bls/) and builds absolute resource paths;
+  proven from / and hm2bls/. Preview clicks moved above the empty-slot
+  early return (dead slots still open the picker). Root buttons relabelled
+  BL Root (wider). Preset rows got real label bands (Default + 4n8 over
+  Mini/MiniTall, ModTer line; in-gap labels overlapped at 16px font —
+  measured, then banded with 4px clear, funded by slimmer Generate/timer).
+  Load failures stamp loaded=path (no more per-frame stb error spam).
+  Validated: multi-CWD launches, GUI smoke, user confirmed in app.
 - 2026-10-12 (31): QoL batch (branch feat/qol-finders, merged to main,
   f6028c4): shipped resources (1x250 black->white heightmap_gradient.png,
   white1x1.png, colorset_default.txt copied from the example set,
