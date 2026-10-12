@@ -1,6 +1,7 @@
 package gui
 
 import "core:c"
+import "core:fmt"
 import "core:math"
 import "core:math/rand"
 import "core:strings"
@@ -413,6 +414,7 @@ autobiome_apply :: proc(app: ^App) {
 		return f32(rgba[(cy*w+cx)*4]) / 255.0
 	}
 	rng := hm.BIOME_AUTO_SEED
+	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
 	for y in 0 ..< h {
 		for x in 0 ..< w {
 			h01 := at(app.hm_img.rgba, w, h, x, y)
@@ -422,7 +424,7 @@ autobiome_apply :: proc(app: ^App) {
 			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x-1, y)))
 			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x, y+1)))
 			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x, y-1)))
-			bi := hm.biome_auto_classify(h01, slope)
+			bi := hm.biome_auto_classify(h01, slope, base)
 			roll := int(hm.biome_rng_next(&rng) % 100)
 			pr, pg, pb := hm.biome_pick(bi, roll)
 			o := (y * w + x) * 4
@@ -434,7 +436,8 @@ autobiome_apply :: proc(app: ^App) {
 	biome_reload_texture(app)
 	app.cm_seq += 1
 	app.cm_edited = true
-	app.status = "auto-biome applied - Generate uses edited colours"
+	app.status = strings.clone(fmt.tprintf("auto-biome applied (%s) - Generate uses edited colours",
+		hm.BIOME_TABLE[base].name))
 	app.status_ok = true
 }
 
