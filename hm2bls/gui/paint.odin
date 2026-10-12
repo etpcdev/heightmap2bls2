@@ -2,6 +2,7 @@ package gui
 
 import "core:c"
 import "core:math"
+import "core:math/rand"
 import "core:strings"
 import rl "vendor:raylib"
 import hm "../utils"
@@ -22,11 +23,13 @@ ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
 
 // Paint_Mode selects the brush behaviour: Raise/Lower sculpt, Smudge
-// smooths the terrain toward local averages.
+// smooths the terrain toward local averages, Noise roughens it with
+// per-pixel random variation (the opposite of smudge).
 Paint_Mode :: enum {
 	Raise,
 	Lower,
 	Smudge,
+	Noise,
 }
 
 // paint_clear drops all edit state. Called when a new heightmap loads and
@@ -234,11 +237,48 @@ smudge_dab :: proc(app: ^App, cx, cy: int) {
 	}
 }
 
+// noise_dab roughens the terrain: every pixel in the brush disc gets an
+// independent uniform offset in [-strength, +strength], scaled by the
+// cosine falloff. The opposite of smudge (which pulls toward the average).
+noise_dab :: proc(app: ^App, cx, cy: int) {
+	img := &app.hm_img
+	if img.rgba == nil {
+		return
+	}
+	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	d := clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)
+	r2 := r * r
+	den := f32(r + 1)
+	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
+		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
+			dx := x - cx
+			dy := y - cy
+			dsq := dx * dx + dy * dy
+			if dsq > r2 {
+				continue
+			}
+			w := 0.5 + 0.5 * math.cos(math.PI * f32(math.sqrt(f64(dsq))) / den)
+			off := int(math.round(f32(rand.int_range(-d, d + 1)) * w))
+			if off == 0 {
+				continue
+			}
+			idx := y * img.width + x
+			v := clamp(int(img.rgba[idx * 4]) + off, 0, 255)
+			o := idx * 4
+			img.rgba[o] = u8(v)
+			img.rgba[o + 1] = u8(v)
+			img.rgba[o + 2] = u8(v)
+		}
+	}
+}
+
 // paint_stamp applies one dab of the active tool; paint_stamp_segment
 // interpolates along a drag vector for solid lines at speed.
 paint_stamp :: proc(app: ^App, px, py: int) {
 	if app.paint_mode == .Smudge {
 		smudge_dab(app, px, py)
+	} else if app.paint_mode == .Noise {
+		noise_dab(app, px, py)
 	} else {
 		paint_dab(app, px, py)
 	}
@@ -480,9 +520,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX)
 	y += 30
 
-	mode_names := [3]string{"Raise", "Lower", "Smudge"}
-	mode_w := (r.w - 16 - 8) / 3
-	for i in 0 ..< 3 {
+	mode_names := [4]string{"Raise", "Lower", "Smudge", "Noise"}
+	mode_w := (r.w - 16 - 12) / 4
+	for i in 0 ..< 4 {
 		b := Rect{x = r.x + 8 + i * (mode_w + 4), y = y, w = mode_w, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
