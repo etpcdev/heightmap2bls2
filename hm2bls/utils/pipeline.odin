@@ -5,9 +5,20 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 
 MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns
 MAX_BRICKS :: 1000000 // refuse above ~1M emitted bricks (~64MB file)
+
+// Gen_Times splits a run into stage seconds (load/map/emit/write) for the
+// panel breakdown. generate fills it when Generate_Params.times != nil;
+// untouched fields stay 0 on early-failure returns.
+Gen_Times :: struct {
+	load:  f64, // heightmap + colormap + colorset loads
+	mapping: f64, // colour mapping + heights + rescale/clamp/ground/setup
+	emit:  f64, // gapfill + optimize + autotile + guard + emit loop
+	write: f64, // .bls file write
+}
 
 Generate_Params :: struct {
 	hm_path:       string,
@@ -34,6 +45,8 @@ Generate_Params :: struct {
 	// Biome-brush override: same idea for colours (resampled to WxH).
 	cm_override:     ImageRGBA,
 	use_cm_override: bool,
+	// Stage timing sink for the panel breakdown (nil = skip timing).
+	times:           ^Gen_Times,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -41,6 +54,8 @@ estimate_bricks :: proc(width, height: int) -> int {
 }
 
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
+	// gen_stamp records one stage duration into the optional timing sink.
+	t0 := time.now()
 	// --- load heightmap (or take the paint-editor override) ---
 	hm_img: ImageRGBA
 	if p.use_hm_override && p.hm_override.rgba != nil {
@@ -97,6 +112,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		return fmt.tprintf("cannot load colorset: %s", p.cs_path), false
 	}
 	defer colorset_destroy(&cs)
+	if p.times != nil {
+		p.times.load = time.duration_seconds(time.since(t0))
+	}
+	t1 := time.now()
 
 	// --- map colours (per pixel; modTer samples the cell centre later) ---
 	indices_px, map_ok := map_colors(cm_img, cs)
@@ -173,6 +192,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// small brick's stud footprint, so same-size bricks tile edge-to-edge.
 	pitch_x := f32(small.shape_x) * 0.5
 	pitch_y := f32(small.shape_y) * 0.5
+	if p.times != nil {
+		p.times.mapping = time.duration_seconds(time.since(t1))
+	}
+	t2 := time.now()
 
 	// --- per-column work data ---
 	stacks := make([]int, w * h)
@@ -882,6 +905,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	// --- write file (create parent dir if needed) ---
+	if p.times != nil {
+		p.times.emit = time.duration_seconds(time.since(t2))
+	}
+	t3 := time.now()
 	if dir := filepath.dir(p.out_path); dir != "" && dir != "." {
 		if !os.exists(dir) {
 			os.make_directory(dir)
@@ -889,6 +916,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	if !write_bls_file(p.out_path, cs, BLS_DESCRIPTION, strings.to_string(bb), brick_count) {
 		return fmt.tprintf("cannot write output: %s", p.out_path), false
+	}
+	if p.times != nil {
+		p.times.write = time.duration_seconds(time.since(t3))
 	}
 
 	return fmt.tprintf("%d bricks -> %s (%dx%d)", brick_count, p.out_path, w, h), true

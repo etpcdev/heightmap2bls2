@@ -101,13 +101,20 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   in-app.
 
 ### Batch 3 — generate UX (all small, all around Generate/status)
-- [ ] **Generation time breakdown** (S): load/map/emit/write timings in
-  the status area. Acceptance: stages timed on every Generate.
-- [ ] **Keyboard shortcuts** (S): Ctrl+G generate, Ctrl+O heightmap
-  picker at minimum. Acceptance: both work, listed in-app.
-- [ ] **Preflight validate-then-generate** (S): one status line (missing
+- [x] **Generation time breakdown** (S): load/map/emit/write timings in
+  the status area. Acceptance: stages timed on every Generate. Shipped
+  2026-10-12 on feat/generate-ux: Gen_Times sink in the pipeline,
+  compact timer line with measured verbose/compact fallback, breakdown
+  on successful runs only. User approved in-app.
+- [x] **Keyboard shortcuts** (S): Ctrl+G generate, Ctrl+O heightmap
+  picker at minimum. Acceptance: both work, listed in-app. Shipped
+  2026-10-12 on feat/generate-ux: global keys + labels on the Generate
+  button and Heightmap row. User approved in-app.
+- [x] **Preflight validate-then-generate** (S): one status line (missing
   files, 0-size, >1M bricks) before the expensive run. Acceptance: bad
-  setups fail fast with a reason, not mid-pipeline.
+  setups fail fast with a reason, not mid-pipeline. Shipped 2026-10-12
+  on feat/generate-ux: path/existence/loaded/empty/pixel/fresh-estimate
+  guards, pipeline guards unchanged underneath. User approved in-app.
 
 ### Solo items (own branches: worker surgery / perf)
 - [ ] **Cancel preview rebuild** (S): generation counter lets stale
@@ -116,6 +123,9 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
   up); shrink the kernel/separable pass or dirty-region budget.
   Acceptance: large-brush smudge stays interactive on a 1024 canvas.
+- [ ] **Large brushes** (S): brush size caps at 200, inadequate for huge
+  images (4033+). Raise the cap to ~3000+ or scale it to the image.
+  Acceptance: a 1000px brush paints a 4033 canvas in broad strokes.
 - [x] **Recent files / last dirs** (S): per-row dialog start dirs
   remembered (and/or a small recents list). Acceptance: second pick
   starts where the last one ended. Closed 2026-10-12 without code:
