@@ -784,7 +784,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean, user approved the box in-app. Branch deleted; main clean.
 
 - 2026-10-12 (45): flat layer brush (branch feat/flat-brush,
-  merged to main, FLATMERGE): fifth Height tool stamping a constant
+  merged to main, ce253a1): fifth Height tool stamping a constant
   Z/255 plateau (hard disc, strength ignored, clamped, shared undo +
   override seam); Altitude slider row with Alt+wheel adjust. Validated:
   check clean, build ok, headless edge/overlap/clamp/undo proofs, GUI
