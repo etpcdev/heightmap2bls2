@@ -122,6 +122,20 @@ App :: struct {
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
 	size_text:    string, // actual "name · X MiB" after Generate
+
+	// paint editor (heightmap strokes; see paint.odin)
+	paint_tool:     bool, // paint mode (suppresses picker clicks on the pane)
+	paint_raise:    bool, // brush direction (false = lower)
+	paint_size:     int, // brush radius in px
+	paint_strength: int, // plates per dab at the centre
+	painting:       bool, // stroke in progress
+	paint_last_x:   int,
+	paint_last_y:   int,
+	paint_last_ok:  bool,
+	paint_seq:      int, // stroke+undo count; >0 = edited grid feeds Generate/preview
+	edited:         bool,
+	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
+	paint_redo:     [dynamic][]u8,
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -178,6 +192,9 @@ new_app :: proc() -> App {
 		modter_wedges = true,
 		modter_size = 8,
 		gen_secs = -1,
+		paint_raise = true,
+		paint_size = 12,
+		paint_strength = 10,
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
 		pv_dist = 200,
@@ -251,6 +268,9 @@ app_free :: proc(app: ^App) {
 		app.pv_has_model = false
 	}
 	hm.preview_free(&app.pv)
+	paint_clear(app)
+	delete(app.paint_undo)
+	delete(app.paint_redo)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -310,8 +330,25 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 refresh_previews :: proc(app: ^App) {
 	if app.hm_path != app.hm_loaded {
 		if app.hm_path == "" {
+			// Image gone: drop edits too (undo of a stale grid must
+			// never resurrect under a future load).
+			paint_clear(app)
+			if app.hm_img.rgba != nil {
+				delete(app.hm_img.rgba)
+				app.hm_img = {}
+			}
+			if app.hm_tex.id != 0 {
+				rl.UnloadTexture(app.hm_tex)
+				app.hm_tex = {}
+			}
 			app.hm_loaded = ""
 		} else {
+			// New heightmap: edits belong to the old grid.
+			paint_clear(app)
+			if app.hm_img.rgba != nil {
+				delete(app.hm_img.rgba)
+				app.hm_img = {}
+			}
 			load_texture(app, 0, app.hm_path)
 			app.hm_loaded = app.hm_path
 		}
@@ -504,17 +541,22 @@ frame :: proc(app: ^App) {
 		preview.w = 0
 	}
 	if preview.w > 0 {
+		// paint editor bar (one row) above the 2D pair; the 3D pane
+		// below shrinks by the same height.
+		paint_bar_h := 30
+		paint_toolbar(&ui, app, Rect{x = preview.x, y = preview.y, w = preview.w, h = paint_bar_h})
 		top_h := preview.h * 36 / 100
 		if preview.h < 420 {
 			top_h = 150
 		}
-		two_d := Rect{x = preview.x, y = preview.y, w = preview.w, h = top_h}
+		two_d := Rect{x = preview.x, y = preview.y + paint_bar_h + pad, w = preview.w, h = top_h}
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
-		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
+		paint_handle(&ui, app, left)
+		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap", app.paint_tool)
 		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
-		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad}
+		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - paint_bar_h - pad}
 		refresh_voxel(app)
 		voxel_draw(app, three_d)
 	}
@@ -525,12 +567,12 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name)
+		app.print_name, app.paint_seq)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -688,12 +730,14 @@ draw_preview :: proc(
 	path: ^string,
 	cursor: ^int,
 	dlg_title: string,
+	paint_on := false,
 ) {
 	draw_rect_outline(r, col_border)
 
 	// Clickable even when empty: a missing-resource launch still offers
-	// the picker instead of a dead slot.
-	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+	// the picker instead of a dead slot. Suppressed while painting: a
+	// stroke starts with a click, which must never pop the file dialog.
+	if !paint_on && ui.mouse_clicked && point_in(ui.mouse_pos, r) {
 		if sel, ok := browse_file(dlg_title, path^, false); ok {
 			path^ = sel
 			cursor^ = len(sel)
@@ -711,11 +755,7 @@ draw_preview :: proc(
 	}
 
 	// fit image into the slot, preserving aspect ratio
-	fit_w := f32(inner.w) / f32(img.width)
-	fit_h := f32(inner.h) / f32(img.height)
-	scale := math.min(fit_w, fit_h)
-	ox := f32(inner.x) + (f32(inner.w) - f32(img.width) * scale) / 2
-	oy := f32(inner.y) + (f32(inner.h) - f32(img.height) * scale) / 2
+	scale, ox, oy := preview_fit(img, inner)
 
 	rl.DrawTextureEx(tex^, rl.Vector2{ox, oy}, 0, scale, col_white)
 	// checkerboard-style base under the image is unnecessary: terrain images
@@ -725,7 +765,8 @@ draw_preview :: proc(
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 
 	// caption
-	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+	hint := "click to change" if !paint_on else "drag to paint"
+	draw_label(strings.concatenate({title, "  —  ", hint}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
 
 }
 
@@ -757,6 +798,12 @@ generate_bls :: proc(app: ^App) {
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
 		print_name = app.print_name,
+	}
+	// Painted edits feed generation directly (resampled to target dims
+	// inside generate); the source file on disk is never touched.
+	if app.paint_seq > 0 && app.hm_img.rgba != nil {
+		params.use_hm_override = true
+		params.hm_override = app.hm_img
 	}
 	start := time.now()
 	status, ok := hm.generate(params)

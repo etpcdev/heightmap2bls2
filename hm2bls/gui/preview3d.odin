@@ -92,6 +92,12 @@ Voxel_Job :: struct {
 	write_owner: bool,
 	full_w:      int,
 	full_h:      int,
+	// Paint-editor snapshot: heap clone of the edited heightmap RGBA
+	// (worker resizes it, then frees it; never touches App memory).
+	use_hm_override: bool,
+	ov_rgba:         []u8,
+	ov_w:            int,
+	ov_h:            int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
@@ -262,6 +268,10 @@ voxel_commit :: proc(
 // allocator (auto-cleaned on thread death), so all utils procs are safe.
 voxel_worker :: proc(data: rawptr) {
 	job := (^Voxel_Job)(data)
+	ov := hm.ImageRGBA{}
+	if job.use_hm_override && job.ov_rgba != nil {
+		ov = hm.ImageRGBA{width = job.ov_w, height = job.ov_h, pixel_bytes = 4, rgba = job.ov_rgba}
+	}
 	pv, ok := hm.preview_compute(
 		job.hm_path, job.cm_path, job.cs_path,
 		job.target_w, job.target_l, job.max_z, job.step,
@@ -269,7 +279,12 @@ voxel_worker :: proc(data: rawptr) {
 		job.ground, job.gapfill, job.optimize, job.write_owner,
 		job.print_name,
 		job.full_w, job.full_h,
+		ov, job.use_hm_override,
 	)
+	if job.ov_rgba != nil {
+		delete(job.ov_rgba)
+		job.ov_rgba = nil
+	}
 	job.pv = pv
 	job.ok = ok
 	if ok {
@@ -305,6 +320,16 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.write_owner = app.write_owner
 	job.full_w = full_w
 	job.full_h = full_h
+	// Paint-editor snapshot: clone the live-edited pixels so the worker
+	// never touches App memory. Freed by the worker after compute (with a
+	// nil-guarded delete here in case it never ran).
+	if app.paint_seq > 0 && app.hm_img.rgba != nil {
+		job.use_hm_override = true
+		job.ov_w = app.hm_img.width
+		job.ov_h = app.hm_img.height
+		job.ov_rgba = make([]u8, len(app.hm_img.rgba))
+		copy(job.ov_rgba, app.hm_img.rgba)
+	}
 	app.pv_job = job
 	app.pv_thread = thread.create_and_start_with_data(job, voxel_worker)
 	app.pv_busy = true
@@ -341,6 +366,9 @@ voxel_finish :: proc(app: ^App) {
 	delete(job.cm_path)
 	delete(job.cs_path)
 	delete(job.print_name)
+	if job.ov_rgba != nil {
+		delete(job.ov_rgba)
+	}
 	free(job)
 }
 
