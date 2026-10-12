@@ -528,8 +528,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   gives 75 modTer / 33.3 classic-step-1 / 100 classic-step-3, zero-step
   guard holds.
 
-- 2026-10-12 (27): blank print default (branch feat/modter-print,
-  UNMERGED). User's 2-brick save
+- 2026-10-12 (27): blank print default (merged to main, 538c11e). User's 2-brick save
   (`slopdev/res/map1.bls`, kept as ground truth — do NOT delete)
   shows the syntax: ground brick `... 0 ModTer/ground 0 0 1 1 1`,
   blank brick `... 0 Letters/-space 0 0 1 1 1`. The `-space` print
