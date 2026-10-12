@@ -207,7 +207,7 @@ new_app :: proc() -> App {
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
-	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "heightmap_gradient.png")
+	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
 	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1x1.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
 	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")

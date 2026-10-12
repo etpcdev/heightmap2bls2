@@ -93,6 +93,16 @@ paint_brush_span :: proc(app: ^App) -> int {
 	return r + 1
 }
 
+// paint_undo_depth caps undo memory: a 1024² canvas costs 4MB per
+// snapshot, so big images get fewer (min 5, max PAINT_UNDO_DEPTH).
+paint_undo_depth :: proc(app: ^App) -> int {
+	px := app.hm_img.width * app.hm_img.height
+	if px <= 0 {
+		return PAINT_UNDO_DEPTH
+	}
+	return clamp(64 * 1024 * 1024 / (px * 4), 5, PAINT_UNDO_DEPTH)
+}
+
 // paint_begin_stroke snapshots the grid for undo (stroke-coalesced: one
 // push per stroke, not per dab) and clears the redo stack. Dabs are
 // cumulative: every dab applies fully, even over just-painted pixels.
@@ -100,7 +110,7 @@ paint_begin_stroke :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		return
 	}
-	if len(app.paint_undo) >= PAINT_UNDO_DEPTH {
+	if len(app.paint_undo) >= paint_undo_depth(app) {
 		old := app.paint_undo[0]
 		ordered_remove(&app.paint_undo, 0)
 		delete(old)
