@@ -526,6 +526,11 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   preset now: classic renders another third (height*step/9), modTer keeps
   height*step/3. Verified via screenshot at Default: bbox centred within
   2% of pane centre.
+- 2026-10-12 (26): modTer preview ~30-50% too tall (branch
+  feat/voxel-preview, UNMERGED): modTer divisor 3 -> 4 (0.75x, inside the
+  estimated range), classic stays /9. Verified headless: voxel_y(300)
+  gives 75 modTer / 33.3 classic-step-1 / 100 classic-step-3, zero-step
+  guard holds.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 

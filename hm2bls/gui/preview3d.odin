@@ -13,16 +13,17 @@ import hm "../utils"
 // refresh_voxel), drawn every frame. Slopes show as steps by design.
 
 // voxel_y maps a preview-grid height (plates) to world units. Deliberately
-// exaggerated, NOT the true 0.2 plate pitch: modTer uses height * step / 3
-// while classic presets render one third of that — at the same divisor
-// their narrow cells looked like a wall next to modTer's panorama.
+// exaggerated, NOT the true 0.2 plate pitch: modTer uses height * step / 4
+// while classic presets render a third of the old shared scale
+// (height*step/9) — at one shared divisor the narrow classic cells
+// profiled like a wall next to modTer's panorama, and modTer itself
+// profiled ~30-50% too tall against the game.
 voxel_y :: proc(plates, step: int, is_modter: bool) -> f32 {
 	s := max(step, 1)
-	y := f32(plates) * f32(s) / 3.0
-	if !is_modter {
-		y /= 3.0
+	if is_modter {
+		return f32(plates) * f32(s) / 4.0
 	}
-	return y
+	return f32(plates) * f32(s) / 9.0
 }
 
 // voxel_pitch mirrors the pipeline: one cell = one small brick, world pitch
