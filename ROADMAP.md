@@ -172,10 +172,16 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Noise; Smudge/Flat stay round), per-stroke dice (ridge angle, blob
   lobes, cluster seed), all bounded by the disc. Proven headlessly
   (bounded, distinct, deterministic); user approved in-app.
-- [ ] **Procedural map menu** (L): biome-specific Perlin noise with
+- [x] **Procedural map menu** (L): biome-specific Perlin noise with
   erosion passes as its own menu, generating heightmap + colormap from
   scratch (seeded, deterministic). Acceptance: one click yields a
-  plausible natural map without any input files.
+  plausible natural map without any input files. Shipped 2026-10-12 on
+  feat/proc-menu: Make tab (Theme dropdown, Seed+Dice, Size, Scale/
+  Octaves/Erosion/Sea sliders, Generate, one-press Undo); recipe table
+  for all 28 biomes (ridged/warp/terrace/dunes/cone/islands/channels);
+  droplet hydraulic erosion + talus finish (0→60 changes ~97% of px);
+  seeded deterministic colours. Proven headlessly (byte-identical,
+  archetype/range/sea/erosion asserts); user approved in-app.
 - [ ] **Image editing tools** (L): lasso/box/circle selection with
   copy/paste/cut (float, move, stamp down) on both paint layers.
   Acceptance: a region can be selected, moved and stamped losslessly.
