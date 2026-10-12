@@ -89,6 +89,7 @@ App :: struct {
 	gen_secs: f64, // last generation wall time, -1 = never ran
 
 	status: string,
+	status_ok: bool, // green success vs orange error for the status line
 
 	// immediate-mode UI state that must survive across frames
 	ui_focus: int,
@@ -222,6 +223,7 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 	img, ok := hm.load_image_rgba(path, 0, 0)
 	if !ok {
 		app.status = strings.concatenate({"cannot load: ", path}, context.allocator)
+		app.status_ok = false
 		return false
 	}
 
@@ -438,7 +440,7 @@ frame :: proc(app: ^App) {
 	if len(st) > 52 {
 		st = strings.concatenate({st[:49], "..."}, context.temp_allocator)
 	}
-	draw_label(st, row.x, row.y, col_warn)
+	draw_label(st, row.x, row.y, col_ok if app.status_ok else col_warn)
 
 	// --- preview area: 2D pair on top, live 3D voxel pane below ----------
 	pad := 12
@@ -527,12 +529,16 @@ Root_Target :: enum {
 // one path from it: config/server/colorSet.txt or saves/map.bls. Missing
 // files are reported in the status line; nothing is changed on cancel.
 apply_blockland_root :: proc(app: ^App, target: Root_Target) {
+	log.infof("root button: target=%v", target)
 	root, ok := browse_dir("Select Blockland root folder", "")
+	log.infof("root dialog: ok=%v root=%s", ok, root)
 	if !ok {
 		if dialog_tool() == .None {
 			app.status = "no system folder dialog found (install zenity)"
+			app.status_ok = false
 		} else {
 			app.status = "Blockland root not selected"
+			app.status_ok = false
 		}
 		return
 	}
@@ -546,19 +552,20 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	}
 	// Validate BEFORE accepting: a wrong folder must never poison the
 	// paths (the preview worker would only fail later at Generate time).
-	// Validate BEFORE accepting: a wrong folder must never poison the
-	// paths. Messages echo the picked folder name so a navigation slip
+	// Messages echo the picked folder name so a navigation slip
 	// (e.g. picking saves/ or base/ instead of the root) is self-evident.
 	picked := filepath.base(root)
 	if target == .Colorset {
 		if !os.exists(cand) {
 			app.status = strings.clone(fmt.tprintf("picked %s: no config/server/colorSet.txt", picked), context.allocator)
+			app.status_ok = false
 			return
 		}
 		if cs, ok := hm.load_colorset(cand); ok {
 			hm.colorset_destroy(&cs)
 		} else {
 			app.status = strings.clone(fmt.tprintf("picked %s: colorSet.txt did not parse", picked), context.allocator)
+			app.status_ok = false
 			return
 		}
 	} else {
@@ -566,17 +573,22 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 		cfg_dir, _ := filepath.join({root, "config"}, context.temp_allocator)
 		if !os.exists(saves_dir) || !os.exists(cfg_dir) {
 			app.status = strings.clone(fmt.tprintf("picked %s: need saves/ + config/ inside", picked), context.allocator)
+			app.status_ok = false
 			return
 		}
 	}
 	if target == .Colorset {
 		app.cs_path = strings.clone(cand, context.allocator)
+		log.infof("root accept: colorset=%s", cand)
 		app.cs_cursor = len(app.cs_path)
 		app.status = strings.clone(fmt.tprintf("colorset: %s", filepath.base(cand)), context.allocator)
+		app.status_ok = true
 	} else {
 		app.out_path = strings.clone(cand, context.allocator)
+		log.infof("root accept: output=%s", cand)
 		app.out_cursor = len(app.out_path)
 		app.status = strings.clone(fmt.tprintf("output: %s/%s", filepath.base(filepath.dir(cand)), filepath.base(cand)), context.allocator)
+		app.status_ok = true
 	}
 }
 
@@ -601,6 +613,7 @@ file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int,
 			cursor^ = len(sel)
 		} else if dialog_tool() == .None {
 			app.status = "no system file dialog found (install zenity)"
+			app.status_ok = false
 		}
 	}
 }
@@ -669,6 +682,7 @@ draw_preview :: proc(
 generate_bls :: proc(app: ^App) {
 	if app.hm_path == "" {
 		app.status = "no heightmap selected"
+	app.status_ok = false
 		return
 	}
 	params := hm.Generate_Params{
@@ -697,6 +711,7 @@ generate_bls :: proc(app: ^App) {
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
 	app.status = strings.clone(short)
+	app.status_ok = ok
 	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).
 	delete(app.size_text)
 	if ok {
