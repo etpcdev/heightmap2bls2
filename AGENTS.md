@@ -653,7 +653,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean. Next: colorset preview (P2) per user request.
 
 - 2026-10-12 (35): JSON presets + session restore (branch feat/presets,
-  merged to main, PRESETMERGE): `utils/presets.odin` (Settings struct,
+  merged to main, dac405e): `utils/presets.odin` (Settings struct,
   pretty JSON via core:encoding/json, sanitize/no-traversal names,
   recursive mkdir, sorted list minus reserved last, version-checked
   load); GUI preset strip in the preview header (dropdown + name box +
