@@ -158,6 +158,18 @@ run :: proc() {
 	rl.InitWindow(1200, 900, "heightmap2bls")
 	rl.SetWindowMinSize(960, 780)
 	rl.SetTargetFPS(60)
+	// Software icon (user-supplied resources/icon.png). The pixel buffer
+	// must outlive SetWindowIcon, so it is freed after CloseWindow.
+	icon_img, icon_ok := hm.load_image_rgba("hm2bls/resources/icon.png", 0, 0)
+	if icon_ok {
+		rl.SetWindowIcon(rl.Image{
+			data = raw_data(icon_img.rgba),
+			width = c.int(icon_img.width),
+			height = c.int(icon_img.height),
+			mipmaps = 1,
+			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
+		})
+	}
 
 	for !rl.WindowShouldClose() {
 		free_all(context.temp_allocator)
@@ -170,6 +182,9 @@ run :: proc() {
 	// unload GPU resources BEFORE destroying the GL context
 	app_free(&app)
 	rl.CloseWindow()
+	if icon_ok {
+		delete(icon_img.rgba)
+	}
 }
 
 app_free :: proc(app: ^App) {
@@ -434,8 +449,8 @@ frame :: proc(app: ^App) {
 		half := two_d.w / 2
 		left := Rect{x = two_d.x, y = two_d.y, w = half - pad, h = two_d.h}
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
-		draw_preview(&ui, left, "heightmap", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
-		draw_preview(&ui, right, "colormap", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
+		draw_preview(&ui, left, "Heightmap (terrain heights)", &app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
+		draw_preview(&ui, right, "Colourmap (terrain colours)", &app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad}
 		refresh_voxel(app)
 		voxel_draw(app, three_d)
@@ -618,7 +633,7 @@ draw_preview :: proc(
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 
 	// caption
-	draw_label(strings.concatenate({title, ": ", path^}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
 
 	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
 		if sel, ok := browse_file(dlg_title, path^, false); ok {
