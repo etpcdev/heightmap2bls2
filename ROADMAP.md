@@ -116,6 +116,9 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Optimize smudge** (S): smudge lags on large brushes (fans ramp
   up); shrink the kernel/separable pass or dirty-region budget.
   Acceptance: large-brush smudge stays interactive on a 1024 canvas.
+- [ ] **Large brushes** (S): brush size caps at 200, inadequate for huge
+  images (4033+). Raise the cap to ~3000+ or scale it to the image.
+  Acceptance: a 1000px brush paints a 4033 canvas in broad strokes.
 - [x] **Recent files / last dirs** (S): per-row dialog start dirs
   remembered (and/or a small recents list). Acceptance: second pick
   starts where the last one ended. Closed 2026-10-12 without code:
