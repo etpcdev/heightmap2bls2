@@ -18,6 +18,9 @@ Preview :: struct {
 	heights:      []int, // plates, grounded (+ Full lift), preview grid
 	colors:       []ColorF, // resolved colours per cell
 	est_bricks:   int, // scaled classic-stacks estimate at FULL res
+	est_top:      int, // ...of which surface bricks (one per cell)
+	est_fill:     int, // ...of which gapfill filler below the surface
+	est_back:     int, // ...of which wedge/corner backing cubes (0 or Layered)
 	line_bytes:   int, // measured sample brick-line length for these settings
 	header_bytes: int,
 	full_w:       int,
@@ -79,6 +82,7 @@ preview_compute :: proc(
 	modter_size: int,
 	bl_id: int,
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
+	modter_wedges: bool,
 	print_name: string,
 	full_w, full_h: int,
 	hm_override := ImageRGBA{},
@@ -184,7 +188,9 @@ preview_compute :: proc(
 
 	// Classic gapfill stack count on the preview grid (same rule as the
 	// pipeline; Full's shape-aware variant is skipped — estimate only).
-	total := 0
+	// Kept per-column (not just summed) so the backing census below can
+	// test the unstacked condition, mirroring the pipeline guard.
+	stacks := make([]int, pw*ph, context.temp_allocator)
 	if do_gapfill {
 		diag := is_modter
 		for row in 0 ..< ph {
@@ -233,11 +239,17 @@ preview_compute :: proc(
 						}
 					}
 				}
-				total += best
+				stacks[row*pw+col] = best
 			}
 		}
 	} else {
-		total = pw * ph
+		for i in 0 ..< len(stacks) {
+			stacks[i] = 1
+		}
+	}
+	total := 0
+	for s in stacks {
+		total += s
 	}
 
 	out_h := make([]int, pw*ph, allocator)
@@ -253,18 +265,39 @@ preview_compute :: proc(
 	}
 
 	// Scale the preview-grid stacks to full resolution. (Optimize merging
-	// and wedge/backing extras are not modelled: approximate by design.)
+	// and Full open-piece backing are not modelled: approximate by design.)
+	// Breakdown: one surface brick per cell (top), gapfill extras above it
+	// (fill), Layered wedge backing on unstacked wedge columns (back, via
+	// the shared census — exact for classic presets at 0, since plain
+	// towers have no open pieces). Parts sum to the total by construction.
 	full_cells := fw * fh
-	est := total
+	est_classic := total
 	if pw * ph > 0 && full_cells > 0 {
-		est = total * full_cells / (pw * ph)
+		est_classic = total * full_cells / (pw * ph)
 	}
+	back_p := 0
+	if is_modter && !is_full && modter_wedges {
+		wa := modter_layered_wedges(heights, pw, ph, context.temp_allocator)
+		for a, i in wa {
+			if a >= 0 && stacks[i] < 2 {
+				back_p += 1
+			}
+		}
+	}
+	back := 0
+	if pw * ph > 0 && full_cells > 0 {
+		back = back_p * full_cells / (pw * ph)
+	}
+	top := full_cells
+	fill := max(0, est_classic - top)
+	est := top + fill + back
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c,
-		est_bricks = est, line_bytes = lb, header_bytes = hb,
+		est_bricks = est, est_top = top, est_fill = fill, est_back = back,
+		line_bytes = lb, header_bytes = hb,
 		full_w = fw, full_h = fh,
 	}, true
 }

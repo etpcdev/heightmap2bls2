@@ -90,6 +90,7 @@ Voxel_Job :: struct {
 	gapfill:     bool,
 	optimize:    bool,
 	write_owner: bool,
+	modter_wedges: bool, // Layered wedge census for the backing estimate
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -302,6 +303,7 @@ voxel_worker :: proc(data: rawptr) {
 		job.target_w, job.target_l, job.max_z, job.step,
 		job.preset, job.modter_size, job.bl_id,
 		job.ground, job.gapfill, job.optimize, job.write_owner,
+		job.modter_wedges,
 		job.print_name,
 		job.full_w, job.full_h,
 		ov, job.use_hm_override,
@@ -348,6 +350,7 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.gapfill = app.gapfill
 	job.optimize = app.optimize
 	job.write_owner = app.write_owner
+	job.modter_wedges = app.modter_wedges
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade
@@ -397,6 +400,9 @@ voxel_finish :: proc(app: ^App) {
 		delete(app.est_text)
 		app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
 			app.pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
+		delete(app.est_break)
+		app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
+			app.pv.est_top, app.pv.est_fill, app.pv.est_back))
 	} else {
 		hm.preview_free(&job.pv)
 		app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
@@ -467,7 +473,7 @@ est_warn_suffix :: proc(app: ^App) -> string {
 // Left-drag orbits, wheel zooms, right-drag pans on the ground plane.
 voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
-	inner := Rect{x = r.x + 1, y = r.y + 40, w = r.w - 2, h = r.h - 41}
+	inner := Rect{x = r.x + 1, y = r.y + 58, w = r.w - 2, h = r.h - 59}
 	if inner.w < 50 || inner.h < 50 {
 		return
 	}
@@ -482,6 +488,9 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	c_eline := strings.clone_to_cstring(eline, context.temp_allocator)
 	ew := int(rl.MeasureText(c_eline, 16))
 	draw_label(size, r.x + 8 + ew + 16, r.y + 22, col_text)
+	// Breakdown of the estimate (parts sum to ~N by construction).
+	brk := app.est_break if app.est_break != "" else "top -- · fill -- · back --"
+	draw_label(brk, r.x + 8, r.y + 40, col_text_dim)
 
 	mp := rl.GetMousePosition()
 	inside := int(mp.x) >= inner.x && int(mp.x) < inner.x + inner.w &&

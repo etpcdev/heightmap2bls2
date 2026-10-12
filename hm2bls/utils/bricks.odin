@@ -68,6 +68,129 @@ modter_wedge_angle :: proc(dx, dy: int) -> int {
 	return 0
 }
 
+// Wedge open-face geometry (W/S open at angle 0, verified 4x/8x): shared
+// by the chain-breaking pass below.
+_wrot_cw :: proc(x, y: int) -> (int, int) {
+	return y, -x
+}
+
+_wopen_sides :: proc(angle: int, s1x, s1y, s2x, s2y: ^int) {
+	ax, ay := -1, 0 // W
+	bx, by := 0, -1 // S
+	for _ in 0 ..< angle {
+		ax, ay = _wrot_cw(ax, ay)
+		bx, by = _wrot_cw(bx, by)
+	}
+	s1x^, s1y^ = ax, ay
+	s2x^, s2y^ = bx, by
+}
+
+_wfaces_open :: proc(angle, dx, dy: int) -> bool {
+	s1x, s1y, s2x, s2y := 0, 0, 0, 0
+	_wopen_sides(angle, &s1x, &s1y, &s2x, &s2y)
+	return (dx == s1x && dy == s1y) || (dx == s2x && dy == s2y)
+}
+
+// modter_layered_wedges runs the Layered wedge census: caps on convex outer
+// corners (single-pass trigger + open-face chain breaking), returned as a
+// caller-owned array parallel to heights (-1 = cube, else wedge angle).
+// Shared by the pipeline (emit + estimate guard) and the preview (backing
+// estimate) so both agree on which columns are wedges. The trigger is
+// scale-free (strict inequalities only), so it transfers exactly between
+// full-res and capped preview grids. Out-of-bounds counts as lower (air).
+modter_layered_wedges :: proc(heights: []int, w, h: int, allocator := context.allocator) -> []int {
+	wedge_angle := make([]int, w*h, allocator)
+	for i in 0 ..< len(wedge_angle) {
+		wedge_angle[i] = -1
+	}
+	lower :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
+		if col < 0 || col >= w || row < 0 || row >= h {
+			return true
+		}
+		return hs[row*w+col] < hv
+	}
+	high :: proc(hs: []int, w, h, col, row, hv: int) -> bool {
+		if col < 0 || col >= w || row < 0 || row >= h {
+			return true
+		}
+		return hs[row*w+col] >= hv
+	}
+	for row in 0 ..< h {
+		for col in 0 ..< w {
+			idx := row * w + col
+			hv := heights[idx]
+			// Diagonals (dx, dy); the two adjacent cardinals are the
+			// outside faces, the other two continue the plateau.
+			// At least one outside face must be real, in-bounds, lower
+			// terrain: otherwise flat ground (or a lone plateau) meeting
+			// map void at the map corners would bevel into nothing.
+			diags := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
+			for d in diags {
+				dx, dy := d[0], d[1]
+				real_drop := false
+				if col+dx >= 0 && col+dx < w && heights[row*w+col+dx] < hv {
+					real_drop = true
+				}
+				if row+dy >= 0 && row+dy < h && heights[(row+dy)*w+col] < hv {
+					real_drop = true
+				}
+				if col+dx >= 0 && col+dx < w && row+dy >= 0 && row+dy < h &&
+					heights[(row+dy)*w+col+dx] < hv {
+					real_drop = true
+				}
+				if !real_drop {
+					continue
+				}
+				if !lower(heights, w, h, col+dx, row, hv) {
+					continue
+				}
+				if !lower(heights, w, h, col, row+dy, hv) {
+					continue
+				}
+				if !lower(heights, w, h, col+dx, row+dy, hv) {
+					continue
+				}
+				if !high(heights, w, h, col-dx, row, hv) {
+					continue
+				}
+				if !high(heights, w, h, col, row-dy, hv) {
+					continue
+				}
+				wedge_angle[idx] = modter_wedge_angle(dx, dy)
+			}
+		}
+	}
+	// Open-face chain breaking: a wedge whose open side faces another
+	// wedge's open side resets to a plain cube. Neighbours are cubes or
+	// wedges only, and cubes terminate every entry ray, so only
+	// wedge/wedge facing pairs matter. Single pass, any order.
+	for row in 0 ..< h {
+		for col in 0 ..< w {
+			idx := row * w + col
+			if wedge_angle[idx] < 0 {
+				continue
+			}
+			s1x, s1y, s2x, s2y := 0, 0, 0, 0
+			_wopen_sides(wedge_angle[idx], &s1x, &s1y, &s2x, &s2y)
+			sides := [2][2]int{{s1x, s1y}, {s2x, s2y}}
+			for s in sides {
+				nc, nr := col + s[0], row + s[1]
+				// Open sides face in-bounds real drops by
+				// construction (real_drop gate).
+				if nc < 0 || nc >= w || nr < 0 || nr >= h {
+					continue
+				}
+				if na := wedge_angle[nr*w+nc]; na >= 0 &&
+					_wfaces_open(na, -s[0], -s[1]) {
+					wedge_angle[idx] = -1
+					break
+				}
+			}
+		}
+	}
+	return wedge_angle
+}
+
 // merge_ratio is how many small bricks fit across one large brick per axis.
 // The large brick merges ratio x ratio cells (pixels). All shipped presets
 // use 2x2; anything else (or a non-divisible pair) disables merging.
