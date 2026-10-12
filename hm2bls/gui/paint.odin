@@ -1,6 +1,5 @@
 package gui
 
-import "core:c"
 import "core:math"
 import "core:strings"
 import rl "vendor:raylib"
@@ -48,21 +47,49 @@ preview_fit :: proc(img: ^hm.ImageRGBA, inner: Rect) -> (scale, ox, oy: f32) {
 	return scale, ox, oy
 }
 
-// paint_reupload pushes edited CPU pixels to the GPU texture.
+// paint_reupload pushes the whole grid to the GPU texture in place
+// (undo/redo paths, where everything may have changed).
 paint_reupload :: proc(app: ^App) {
 	if app.hm_img.rgba == nil || app.hm_tex.id == 0 {
 		return
 	}
-	rl.UnloadTexture(app.hm_tex)
-	app.hm_tex = rl.LoadTextureFromImage(
-		rl.Image{
-			data = raw_data(app.hm_img.rgba),
-			width = c.int(app.hm_img.width),
-			height = c.int(app.hm_img.height),
-			mipmaps = 1,
-			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
-		},
-	)
+	rl.UpdateTexture(app.hm_tex, raw_data(app.hm_img.rgba))
+}
+
+// paint_reupload_rect pushes only the dirty pixel bbox (brush strokes).
+// A full Unload/Load per dab churned a VRAM alloc + raylib log line every
+// frame on large heightmaps; this uploads just the bbox, synchronously,
+// from a temp row-gathered buffer.
+paint_reupload_rect :: proc(app: ^App, x0, y0, x1, y1: int) {
+	img := &app.hm_img
+	if img.rgba == nil || app.hm_tex.id == 0 {
+		return
+	}
+	lo_x := clamp(min(x0, x1), 0, img.width - 1)
+	hi_x := clamp(max(x0, x1), 0, img.width - 1)
+	lo_y := clamp(min(y0, y1), 0, img.height - 1)
+	hi_y := clamp(max(y0, y1), 0, img.height - 1)
+	w := hi_x - lo_x + 1
+	h := hi_y - lo_y + 1
+	buf := make([]u8, w*h*4, context.temp_allocator)
+	for y in 0 ..< h {
+		src := ((lo_y + y) * img.width + lo_x) * 4
+		copy(buf[y*w*4:], img.rgba[src:src + w*4])
+	}
+	rl.UpdateTextureRec(app.hm_tex, rl.Rectangle{f32(lo_x), f32(lo_y), f32(w), f32(h)}, raw_data(buf))
+}
+
+// paint_brush_span returns the brush radius expanded by one pixel (the
+// maximum extent a dab centred at (px, py) can touch).
+paint_brush_span :: proc(app: ^App) -> int {
+	r := app.paint_size
+	if r < PAINT_SIZE_MIN {
+		r = PAINT_SIZE_MIN
+	}
+	if r > PAINT_SIZE_MAX {
+		r = PAINT_SIZE_MAX
+	}
+	return r + 1
 }
 
 // paint_begin_stroke snapshots the grid for undo (stroke-coalesced: one
@@ -231,17 +258,20 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.paint_last_y = py
 		app.paint_last_ok = true
 		paint_dab(app, px, py)
-		paint_reupload(app)
+		sp := paint_brush_span(app)
+		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
 	} else if ui.mouse_down && app.painting && valid {
+		lx, ly := app.paint_last_x, app.paint_last_y
 		if app.paint_last_ok {
-			paint_segment(app, app.paint_last_x, app.paint_last_y, px, py)
+			paint_segment(app, lx, ly, px, py)
 		} else {
 			paint_dab(app, px, py)
 		}
 		app.paint_last_x = px
 		app.paint_last_y = py
 		app.paint_last_ok = true
-		paint_reupload(app)
+		sp := paint_brush_span(app)
+		paint_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
 	} else if ui.mouse_down && app.painting && !valid {
 		// dragged off the image: keep the stroke open, resume on re-entry
 		app.paint_last_ok = false
