@@ -527,6 +527,18 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   estimated range), classic stays /9. Verified headless: voxel_y(300)
   gives 75 modTer / 33.3 classic-step-1 / 100 classic-step-3, zero-step
   guard holds.
+- 2026-10-12 (28): corner-seam hunt (branch feat/corner-seams, UNMERGED):
+  user screenshot shows white triangular slits at slope corners. Ruled
+  out: plantability (all uiNames ship), volumes (seal checker 0 defects),
+  topology variants (decoder sweep: CA/wedge open W/S, ramp open toe,
+  identical at every size/class). Wrote open-face chain-breaking passes
+  (Full CA/wedge + layered wedge, monotone single-pass, rotation law
+  W->N->E->S shared with angle tables) — but census proves facing open
+  pairs occur ZERO times at 4/8/16/32/64 Full and Layered (triggers
+  prevent them), so the passes are dormant insurance, not the fix.
+  Leading hypothesis: toe/rim lines on non-flat tops (ramp->CB bevel
+  ~660, CC<->CB ~300 on the defaults map). Waiting on user's exact
+  screenshot settings/.bls to reproduce precisely.
 
 - 2026-10-12 (27): blank print default (merged to main, 538c11e). User's 2-brick save
   (`slopdev/res/map1.bls`, kept as ground truth — do NOT delete)

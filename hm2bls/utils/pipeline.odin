@@ -362,6 +362,57 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	// --- layered wedge open-face chain breaking. Same geometry as Full
+	// wedges (W/S open at angle 0, verified 4x/8x): a wedge whose open
+	// side faces another wedge's open side is reset to a plain cube
+	// (wedge_angle -1). Layered neighbours are cubes or wedges only, and
+	// cubes terminate every entry ray, so only wedge/wedge facing pairs
+	// matter. Resets only clear wedges: single pass, any order.
+	if is_modter && !is_full && p.modter_wedges {
+		wrot_cw :: proc(x, y: int) -> (int, int) {
+			return y, -x
+		}
+		wopen_sides :: proc(angle: int, s1x, s1y, s2x, s2y: ^int) {
+			ax, ay := -1, 0 // W
+			bx, by := 0, -1 // S
+			for _ in 0 ..< angle {
+				ax, ay = wrot_cw(ax, ay)
+				bx, by = wrot_cw(bx, by)
+			}
+			s1x^, s1y^ = ax, ay
+			s2x^, s2y^ = bx, by
+		}
+		wfaces_open :: proc(angle, dx, dy: int) -> bool {
+			s1x, s1y, s2x, s2y := 0, 0, 0, 0
+			wopen_sides(angle, &s1x, &s1y, &s2x, &s2y)
+			return (dx == s1x && dy == s1y) || (dx == s2x && dy == s2y)
+		}
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				if wedge_angle[idx] < 0 {
+					continue
+				}
+				s1x, s1y, s2x, s2y := 0, 0, 0, 0
+				wopen_sides(wedge_angle[idx], &s1x, &s1y, &s2x, &s2y)
+				sides := [2][2]int{{s1x, s1y}, {s2x, s2y}}
+				for s in sides {
+					nc, nr := col + s[0], row + s[1]
+					// Open sides face in-bounds real drops by
+					// construction (real_drop gate).
+					if nc < 0 || nc >= w || nr < 0 || nr >= h {
+						continue
+					}
+					if na := wedge_angle[nr*w+nc]; na >= 0 &&
+						wfaces_open(na, -s[0], -s[1]) {
+						wedge_angle[idx] = -1
+						break
+					}
+				}
+			}
+		}
+	}
+
 	// --- ModTerFull autotile, pass 1: candidates as a pure function of the
 	// surface grid. Heights are SURFACES on the unit grid; every piece hangs
 	// below its surface, so exact unit drops place toes exactly on downhill
@@ -663,6 +714,79 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 					}
 				}
 				if !landing_ok || !flank_ok {
+					top_kind[idx] = MT_CUBE
+					top_class[idx] = flat_class_of(sz, step, unit, hv)
+					top_angle[idx] = 0
+				}
+			}
+		}
+
+		// --- pass 3: open-face chain breaking (CA + wedges). Decoded .blb
+		// geometry (verified 4x/8x, all classes): CA and wedge cells have NO
+		// quads on two sides (W/S at angle 0) -- open rectangles from piece
+		// bottom to surface. Every other side of every piece has face quads,
+		// and every other piece (cube/CB/CC/ramp) has at most ONE open side
+		// (ramp toe), so rays entering an opening always terminate on
+		// interior far walls -- EXCEPT through a second aligned opening
+		// (wedge/CA zigzag chains or facing pairs), which see through to
+		// sky. Hence: a CA/wedge whose open side faces another CA/wedge's
+		// open side is downgraded to a flat cube. Cubes/CB/CC/ramps never
+		// trigger and never need checks. Downgrades only produce cubes
+		// (opaque), so accept conditions only improve for later cells:
+		// single pass, any order.
+		// rot_cw maps angle-0 sides to placed sides (angles go clockwise
+		// seen from above: toe W->N->E->S verified in game).
+		rot_cw :: proc(x, y: int) -> (int, int) {
+			return y, -x
+		}
+		open_sides :: proc(angle: int, s1x, s1y, s2x, s2y: ^int) {
+			ax, ay := -1, 0 // W
+			bx, by := 0, -1 // S
+			for _ in 0 ..< angle {
+				ax, ay = rot_cw(ax, ay)
+				bx, by = rot_cw(bx, by)
+			}
+			s1x^, s1y^ = ax, ay
+			s2x^, s2y^ = bx, by
+		}
+		faces_open :: proc(kind, variant: u8, angle, dx, dy: int) -> bool {			if (kind == MT_CORNER && variant == MT_CA) || kind == MT_WEDGE {
+				s1x, s1y, s2x, s2y := 0, 0, 0, 0
+				open_sides(angle, &s1x, &s1y, &s2x, &s2y)
+				return (dx == s1x && dy == s1y) || (dx == s2x && dy == s2y)
+			}
+			return false
+		}
+		for row in 0 ..< h {
+			for col in 0 ..< w {
+				idx := row * w + col
+				kind := top_kind[idx]
+				is_ca := kind == MT_CORNER && top_variant[idx] == MT_CA
+				if !is_ca && kind != MT_WEDGE {
+					continue
+				}
+				s1x, s1y, s2x, s2y := 0, 0, 0, 0
+				open_sides(top_angle[idx], &s1x, &s1y, &s2x, &s2y)
+				sides := [2][2]int{{s1x, s1y}, {s2x, s2y}}
+				bad := false
+				for s in sides {
+					nc, nr := col + s[0], row + s[1]
+					// Open sides face in-bounds relief by construction
+					// (all triggers require in-bounds lower cells there).
+					if nc < 0 || nc >= w || nr < 0 || nr >= h {
+						continue
+					}
+					nidx := nr*w + nc
+					// A facing opening continues the chain (rays pass
+					// through both interiors to sky); anything with face
+					// quads terminates them. Ramps never chain (single toe
+					// opening: every entry ray terminates inside).
+					if faces_open(top_kind[nidx], top_variant[nidx], top_angle[nidx], -s[0], -s[1]) {
+						bad = true
+						break
+					}
+				}
+				if bad {
+					hv := heights[idx]
 					top_kind[idx] = MT_CUBE
 					top_class[idx] = flat_class_of(sz, step, unit, hv)
 					top_angle[idx] = 0
