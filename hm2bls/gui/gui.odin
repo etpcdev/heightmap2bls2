@@ -17,8 +17,10 @@ import hm "../utils"
 // App state
 // ---------------------------------------------------------------------------
 
-// Main window width (the paint editor docks EDITOR_W to its right).
+// Main window size (the paint editor docks EDITOR_W to its right;
+// height fits the full modTer panel incl. the status line).
 WIN_W    :: 1200
+WIN_H    :: 936
 EDITOR_W :: 480
 
 // widget focus ids
@@ -102,6 +104,10 @@ App :: struct {
 
 	// immediate-mode UI state that must survive across frames
 	ui_focus: int,
+	panel_scroll:   f32, // left-panel scroll offset (px)
+	panel_content_h: f32, // last frame's scroll content height (clamp basis)
+	panel_drag:     bool, // scrollbar thumb drag in progress
+	panel_grab:     f32, // mouse offset into the thumb when the drag started
 
 	// previews
 	hm_loaded: string,
@@ -502,7 +508,7 @@ preset_menu_draw :: proc(ui: ^UI, app: ^App) {
 run :: proc() {
 	app := new_app()
 
-	rl.InitWindow(WIN_W, 900, "heightmap2bls")
+	rl.InitWindow(WIN_W, WIN_H, "heightmap2bls")
 	// Esc is the editor's undock key (see frame): never let it kill the app.
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(960, 780)
@@ -779,13 +785,29 @@ frame :: proc(app: ^App) {
 	draw_rect(panel, col_panel)
 	rl.DrawRectangle(c.int(panel_w), 0, 1, c.int(screen_h), col_border)
 
-	// title
+	// title (fixed; everything below scrolls)
 	draw_label("heightmap2bls", panel.x + 16, 16, col_white)
 	draw_label("heightmap + colour map -> blockland .bls", panel.x + 16, 34, col_text_dim)
 
+	// --- scrollable settings ---------------------------------------------
+	// Static footer (Generate + timer + status) owns the bottom 100px;
+	// the settings above scroll under a scissor clip. Widgets outside
+	// the clip still draw (clipped) but ignore the mouse (ui_live).
+	static_h := 100
+	fy := screen_h - static_h
+	view := Rect{x = 0, y = 56, w = panel_w, h = fy - 56}
+	max_scroll := max(f32(0), app.panel_content_h - f32(view.h))
+	if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, view) {
+		app.panel_scroll = clamp(app.panel_scroll - w * 36, 0, max_scroll)
+	}
+	app.panel_scroll = clamp(app.panel_scroll, 0, max_scroll)
+	rl.BeginScissorMode(c.int(view.x), c.int(view.y), c.int(view.w), c.int(view.h))
+	ui.clip_on = true
+	ui.clip = view
+
 	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
-	row.y = 72
+	row.y = 72 - int(app.panel_scroll)
 	file_row(&ui, app, "Heightmap (Ctrl+O)", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
@@ -906,18 +928,46 @@ frame :: proc(app: ^App) {
 		}
 	}
 	row.y += ROW_RADIO
+	// Scroll content ends here (modTer radios): record the unscrolled
+	// height for next frame's clamp, end the clip, draw the scrollbar.
+	app.panel_content_h = f32(row.y + int(app.panel_scroll) - 72)
+	ui.clip_on = false
+	rl.EndScissorMode()
+	if app.panel_content_h > f32(view.h) {
+		track := Rect{x = panel_w - 10, y = view.y + 4, w = 6, h = view.h - 8}
+		draw_rect(track, col_field_bg)
+		max_s := max(f32(1), app.panel_content_h - f32(view.h))
+		thumb_h := max(24, track.h * view.h / int(app.panel_content_h))
+		thumb_y := track.y + int(app.panel_scroll / max_s * f32(track.h - thumb_h))
+		thumb := Rect{x = track.x, y = thumb_y, w = track.w, h = thumb_h}
+		if ui.mouse_clicked && point_in(ui.mouse_pos, thumb) {
+			app.panel_drag = true
+			app.panel_grab = ui.mouse_pos.y - f32(thumb_y)
+		}
+		if !ui.mouse_down {
+			app.panel_drag = false
+		}
+		if app.panel_drag {
+			app.panel_scroll = clamp((ui.mouse_pos.y - app.panel_grab - f32(track.y)) / f32(max(1, track.h - thumb_h)) * max_s, 0, max_s)
+		}
+		draw_rect(thumb, col_accent if app.panel_drag else col_border)
+	} else {
+		app.panel_drag = false
+	}
 
-	// --- generate ------------------------------------------------------------
-	row.y += ROW_BOX_NEXT
-	generate := Rect{x = row.x, y = row.y, w = row.w, h = 28}
-	if button(&ui, generate, "Generate .bls (Ctrl+G)", col_accent, col_white) {
+	// --- static footer: Generate + timer + status (never scrolls) --------
+	rl.DrawRectangle(c.int(panel.x), c.int(fy), c.int(panel_w), 1, col_border)
+	frow := Rect{x = panel.x + 16, w = panel.w - 32, h = 28}
+	frow.y = fy + 8
+	if button(&ui, frow, "Generate .bls (Ctrl+G)", col_accent, col_white) {
 		generate_bls(app)
 	}
 
 	// timer (own field) + stage split, measured to fit the panel: verbose
 	// when it fits, compact L/M/E/W milliseconds otherwise. Breakdown only
 	// shows for successful runs (a failed run's partial timings mislead).
-	row.y += ROW_BUTTON_INFO
+	frow.y += 28 + 8
+	frow.h = 20
 	if app.gen_secs >= 0 {
 		if app.gen_ok {
 			ms := [4]int{
@@ -929,26 +979,26 @@ frame :: proc(app: ^App) {
 			full := fmt.tprintf("Generate time: %.2f s (load %d · map %d · emit %d · write %d ms)",
 				app.gen_secs, ms[0], ms[1], ms[2], ms[3])
 			c_full := strings.clone_to_cstring(full, context.temp_allocator)
-			if fmeasure(c_full) <= row.w {
-				draw_label(full, row.x, row.y, col_text_dim)
+			if fmeasure(c_full) <= frow.w {
+				draw_label(full, frow.x, frow.y, col_text_dim)
 			} else {
 				draw_label(fmt.tprintf("Gen %.2fs L%d M%d E%d W%dms",
-					app.gen_secs, ms[0], ms[1], ms[2], ms[3]), row.x, row.y, col_text_dim)
+					app.gen_secs, ms[0], ms[1], ms[2], ms[3]), frow.x, frow.y, col_text_dim)
 			}
 		} else {
-			draw_label(fmt.tprintf("Generate time: %.2f s (failed)", app.gen_secs), row.x, row.y, col_text_dim)
+			draw_label(fmt.tprintf("Generate time: %.2f s (failed)", app.gen_secs), frow.x, frow.y, col_text_dim)
 		}
 	} else {
-		draw_label("Generate time: --", row.x, row.y, col_text_dim)
+		draw_label("Generate time: --", frow.x, frow.y, col_text_dim)
 	}
-	row.y += ROW_INFO
+	frow.y += ROW_INFO
 	// Status is the attention line: orange, and truncated to the panel
 	// (long paths would otherwise overrun into the preview area).
 	st := app.status
 	if len(st) > 52 {
 		st = strings.concatenate({st[:49], "..."}, context.temp_allocator)
 	}
-	draw_label(st, row.x, row.y, col_ok if app.status_ok else col_warn)
+	draw_label(st, frow.x, frow.y, col_ok if app.status_ok else col_warn)
 
 	// --- preview area: slim paint bar, 2D pair, live 3D voxel pane below --
 	// (the paint editor itself docks to the window's right when open) ----

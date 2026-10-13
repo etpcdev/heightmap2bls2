@@ -293,7 +293,7 @@ Reference usage docs: `example/heightmap2bls/README.md`.
 
 ## 12. GUI layout (raylib, as built)
 
-Single window (1200×900, widened when the paint editor docks):
+Single window (1200×936, widened when the paint editor docks):
 
 - **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
   text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
