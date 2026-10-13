@@ -192,6 +192,9 @@ App :: struct {
 	bm_has_backup:  bool,
 	bm_seq:         int,
 	bm_edited:      bool,
+	bm_busy:        bool, // paint worker running; GUI stays interactive
+	bm_job:         ^Biome_Job, // worker input/output (owned until finish)
+	bm_thread:      ^thread.Thread, // live paint worker (nil when idle)
 
 	// procedural map generator (Make tab; see utils/procgen.odin).
 	// Session-local like brush settings (never persisted to presets).
@@ -573,6 +576,15 @@ app_free :: proc(app: ^App) {
 		for !thread.is_done(app.pv_thread) {}
 		voxel_finish(app)
 	}
+	if app.bm_busy {
+		// Same for a live paint: abort, join, then collect (commit or
+		// discard) while GL is alive for the texture upload path.
+		if app.bm_job != nil {
+			sync.atomic_store(&app.bm_job.cancel, true)
+		}
+		for !thread.is_done(app.bm_thread) {}
+		biome_finish(app)
+	}
 	if app.hm_tex.id != 0 {
 		rl.UnloadTexture(app.hm_tex)
 	}
@@ -772,7 +784,10 @@ frame :: proc(app: ^App) {
 		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
-			if shift {
+			if app.bm_busy && app.paint_target == .Colour && app.colour_source == .Biome && !shift {
+				app.status = "biome paint running (Cancel first)"
+				app.status_ok = false
+			} else if shift {
 				if !redo_op(app) {
 					app.status = "nothing to redo"
 					app.status_ok = false
@@ -1146,6 +1161,7 @@ frame :: proc(app: ^App) {
 		}
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
+		biome_poll(app)
 		voxel_draw(&ui, app, three_d)
 	}
 	if app.paint_open {
@@ -1417,6 +1433,9 @@ draw_preview :: proc(
 // of dying mid-pipeline after seconds of work. Heap-cloned message (the
 // caller assigns it straight to app.status).
 preflight :: proc(app: ^App) -> (string, bool) {
+	if app.bm_busy {
+		return "biome paint still running (Cancel in the editor)", false
+	}
 	if app.hm_path == "" {
 		return "no heightmap selected", false
 	}

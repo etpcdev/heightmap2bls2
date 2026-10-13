@@ -5,6 +5,8 @@ import "core:fmt"
 import "core:math"
 import "core:math/rand"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 import rl "vendor:raylib"
 import hm "../utils"
 
@@ -103,7 +105,10 @@ Colour_Source :: enum {
 
 // paint_clear drops all edit state. Called when a new heightmap loads and
 // from app_free (stacks only; hm_img belongs to the texture path).
+// A live paint job is asked to abort (its commit would be stale: the
+// seq reset below already guarantees a discard at collection).
 paint_clear :: proc(app: ^App) {
+	biome_cancel(app)
 	for s in app.paint_undo {
 		delete(s)
 	}
@@ -533,10 +538,176 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 }
 
+// Biome_Kind tags which entry point owns a paint job (commit captions
+// differ; the paint itself is the same zoned painter either way).
+Biome_Kind :: enum {
+	Auto, // Auto-biome button: live heights, fixed seed, theme caption
+	Make, // Make-tab Generate: fresh heights, proc seed, seed caption
+}
+
+// Biome_Job carries one zoned paint across the worker thread boundary.
+// The worker fills `out` from the cloned heights; the main thread
+// (biome_finish) swaps it into the biome layer. Only plain data crosses:
+// no App pointer, no GL calls — the GUI never blocks. paint_seq guards
+// staleness: any heights change after launch (strokes, new load, new
+// Make) moves it, and the commit discards instead of painting old
+// heights over a new grid.
+Biome_Job :: struct {
+	kind:      Biome_Kind,
+	w:         int,
+	h:         int,
+	base:      int,
+	seed:      int,
+	theme:     string, // heap clone (Auto caption; Make ignores it)
+	hs:        []f32, // heap-cloned heights (worker frees after paint)
+	out:       []u8, // worker-filled RGBA (main frees on discard)
+	paint_seq: int, // app.paint_seq at launch (staleness guard)
+	cancel:    bool, // GUI thread sets (atomically); worker polls per row
+	cancelled: bool, // worker sets on abort (main reads after join)
+}
+
+// biome_launch snapshots undo + heights on the main thread and starts
+// the paint worker. Caller checked !app.bm_busy and a loaded heightmap.
+// The sync prelude (validation, undo snapshot) matches the old
+// synchronous apply exactly; only the paint itself went async.
+biome_launch :: proc(app: ^App, kind: Biome_Kind) {
+	w, h := app.hm_img.width, app.hm_img.height
+	if w <= 0 || h <= 0 {
+		return
+	}
+	// Undo snapshot now (single-level, generations not strokes): the
+	// backup belongs to the pre-launch grid whatever commits later.
+	if app.bm_img.rgba != nil && app.bm_img.width == w && app.bm_img.height == h {
+		bm_begin_gen(app)
+	} else {
+		if app.bm_img.rgba != nil {
+			delete(app.bm_img.rgba)
+			app.bm_img = {}
+		}
+		if app.bm_has_backup {
+			delete(app.bm_backup)
+			app.bm_backup = nil
+			app.bm_has_backup = false
+		}
+	}
+	job := new(Biome_Job)
+	job.kind = kind
+	job.w = w
+	job.h = h
+	job.base = clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+	job.seed = app.proc_seed if kind == .Make else hm.BIOME_PAINT_SEED
+	job.theme = strings.clone(hm.BIOME_TABLE[job.base].name)
+	job.paint_seq = app.paint_seq
+	job.hs = make([]f32, w*h)
+	for i in 0 ..< w * h {
+		job.hs[i] = f32(app.hm_img.rgba[i*4]) / 255.0
+	}
+	job.out = make([]u8, w*h*4)
+	app.bm_job = job
+	app.bm_thread = thread.create_and_start_with_data(job, biome_worker)
+	app.bm_busy = true
+	app.status = strings.clone("painting biome layer... (Cancel to abort)")
+	app.status_ok = true
+}
+
+// biome_worker runs the zoned painter off the GUI thread. No App state,
+// no GL calls; buffers are main-allocated and cross ownership on finish.
+biome_worker :: proc(data: rawptr) {
+	job := (^Biome_Job)(data)
+	hm.biome_paint(job.hs, job.w, job.h, job.base, job.seed, job.out, &job.cancel)
+	delete(job.hs)
+	job.hs = nil
+	if sync.atomic_load(&job.cancel) {
+		// Aborted: the partial grid must never commit (determinism:
+		// only whole paints land, so output is always byte-identical
+		// to a synchronous run with the same inputs).
+		delete(job.out)
+		job.out = nil
+		job.cancelled = true
+	}
+}
+
+// biome_cancel asks a live job to abort at its next row boundary. The
+// per-frame poll collects it; nothing blocks.
+biome_cancel :: proc(app: ^App) {
+	if app.bm_busy && app.bm_job != nil {
+		sync.atomic_store(&app.bm_job.cancel, true)
+	}
+}
+
+// biome_poll collects a finished worker (commit stays on the main
+// thread). Called once per frame next to refresh_voxel.
+biome_poll :: proc(app: ^App) {
+	if !app.bm_busy {
+		return
+	}
+	if !thread.is_done(app.bm_thread) {
+		return
+	}
+	biome_finish(app)
+}
+
+// biome_finish joins the worker and either commits the painted grid
+// (whole, uncancelled, heights untouched since launch) or discards it.
+// Main thread only; call after is_done (app_free joins first instead).
+biome_finish :: proc(app: ^App) {
+	thread.join(app.bm_thread)
+	thread.destroy(app.bm_thread)
+	app.bm_thread = nil
+	app.bm_busy = false
+	job := app.bm_job
+	app.bm_job = nil
+	stale := app.paint_seq != job.paint_seq ||
+		app.hm_img.rgba == nil ||
+		app.hm_img.width != job.w || app.hm_img.height != job.h
+	if job.cancelled || stale {
+		if job.out != nil {
+			delete(job.out)
+		}
+		if job.hs != nil {
+			delete(job.hs)
+		}
+		if job.cancelled {
+			app.status = strings.clone("biome paint cancelled")
+		} else {
+			app.status = strings.clone("biome paint discarded (heights changed)")
+		}
+		app.status_ok = false
+	} else {
+		// Commit: the old grid was already backed up at launch, so the
+		// swap is the whole undoable step. Sizes match by construction
+		// (stale check above), no wholesale realloc needed.
+		if app.bm_img.rgba != nil {
+			delete(app.bm_img.rgba)
+		}
+		app.bm_img = hm.ImageRGBA{width = job.w, height = job.h, pixel_bytes = 4, rgba = job.out}
+		job.out = nil // ownership moved to the layer
+		bm_reload_texture(app)
+		app.bm_seq += 1
+		app.bm_edited = true
+		app.colour_source = .Biome
+		delete(app.bm_loaded)
+		if job.kind == .Auto {
+			app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", job.theme))
+			app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate", job.theme))
+		} else {
+			app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", job.seed))
+			app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d) - Biome layer feeds Generate", job.seed))
+		}
+		app.status_ok = true
+	}
+	delete(job.theme)
+	if job.hs != nil {
+		delete(job.hs)
+	}
+	free(job)
+}
+
 // autobiome_apply paints the SEPARATE biome layer (never the loaded
 // colormap) from the live heights using the zoned painter, then selects
 // the Biome source so Generate + preview follow it. One-undo revert
 // via the single backup. Deterministic: fixed seed, same heights in.
+// Async: returns immediately; the worker commits on completion.
 autobiome_apply :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		app.status = "auto-biome needs a heightmap"
@@ -547,38 +718,12 @@ autobiome_apply :: proc(app: ^App) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	// Snapshot the old biome grid when sizes match (undoable); a new
-	// size drops the stale backup (it belongs to another grid).
-	if app.bm_img.rgba != nil && app.bm_img.width == w && app.bm_img.height == h {
-		bm_begin_gen(app)
-	} else {
-		if app.bm_img.rgba != nil {
-			delete(app.bm_img.rgba)
-		}
-		if app.bm_has_backup {
-			delete(app.bm_backup)
-			app.bm_backup = nil
-			app.bm_has_backup = false
-		}
-		app.bm_img = hm.ImageRGBA{width = w, height = h, pixel_bytes = 4, rgba = make([]u8, w*h*4)}
+	if app.bm_busy {
+		app.status = "biome paint already running (Cancel first)"
+		app.status_ok = false
+		return
 	}
-	hs := make([]f32, w*h, context.temp_allocator)
-	for i in 0 ..< w * h {
-		hs[i] = f32(app.hm_img.rgba[i*4]) / 255.0
-	}
-	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
-	hm.biome_paint(hs, w, h, base, hm.BIOME_PAINT_SEED, app.bm_img.rgba)
-	bm_reload_texture(app)
-	app.bm_seq += 1
-	app.bm_edited = true
-	app.colour_source = .Biome
-	if len(app.bm_loaded) > 0 {
-		delete(app.bm_loaded)
-	}
-	app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", hm.BIOME_TABLE[base].name))
-	app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate",
-		hm.BIOME_TABLE[base].name))
-	app.status_ok = true
+	biome_launch(app, .Auto)
 }
 
 // paint_reload_texture rebuilds the height GPU texture when the grid is
@@ -610,6 +755,11 @@ paint_reload_texture :: proc(app: ^App) {
 // are undoable (one snapshot per layer). Deterministic: the same
 // settings always yield the same grids (byte-identical saves).
 procgen_apply :: proc(app: ^App) {
+	if app.bm_busy {
+		app.status = "biome paint already running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	size := clamp(app.proc_size, PROC_SIZE_MIN, PROC_SIZE_MAX)
 	recipe := hm.PROC_RECIPES[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)]
 	sea_user := (50 - f32(clamp(app.proc_sea, PROC_SEA_MIN, PROC_SEA_MAX))) / 50 * 0.2
@@ -652,22 +802,11 @@ procgen_apply :: proc(app: ^App) {
 
 	// Colours: zoned biome paint over the new heights into the SEPARATE
 	// biome layer (loaded colormap untouched), seeded from the proc seed.
-	if app.bm_img.rgba != nil {
-		bm_begin_gen(app)
-		delete(app.bm_img.rgba)
-	}
-	app.bm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4)}
-	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
-	hm.biome_paint(hs, size, size, base, app.proc_seed, app.bm_img.rgba)
-	bm_reload_texture(app)
-	app.bm_seq += 1
-	app.bm_edited = true
-	app.colour_source = .Biome
-	if len(app.bm_loaded) > 0 {
-		delete(app.bm_loaded)
-	}
-	app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", app.proc_seed))
-	app.status = fmt.tprintf("generated %dx%d map (seed %d) - Biome layer feeds Generate", size, size, app.proc_seed)
+	// Async like Auto-biome: the heights above are already swapped in,
+	// the paint commits when the worker lands. (Entry guard above
+	// guarantees no live job here.)
+	biome_launch(app, .Make)
+	app.status = fmt.tprintf("generated %dx%d map (seed %d) - painting biome layer...", size, size, app.proc_seed)
 	app.status_ok = true
 }
 
@@ -762,12 +901,19 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
 	y += 30
 
-	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map", col_accent, col_white) {
-		procgen_apply(app)
+	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent, col_white) {
+		if app.bm_busy {
+			biome_cancel(app)
+		} else {
+			procgen_apply(app)
+		}
 	}
 	y += 34
 	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
-		if !procgen_undo(app) {
+		if app.bm_busy {
+			app.status = "biome paint running (Cancel first)"
+			app.status_ok = false
+		} else if !procgen_undo(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
@@ -1597,25 +1743,42 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 
 	if app.colour_source == .Biome {
 		// --- Biome view: theme, Auto-biome, single undo, Clear, export
-		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Auto-biome", col_field_bg, col_text) {
-			autobiome_apply(app)
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_field_bg, col_text) {
+			if app.bm_busy {
+				biome_cancel(app)
+			} else {
+				autobiome_apply(app)
+			}
 		}
 		if button(ui, Rect{x = r.x + 126, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
-			if !bm_undo_op(app) {
+			if app.bm_busy {
+				app.status = "biome paint running (Cancel first)"
+				app.status_ok = false
+			} else if !bm_undo_op(app) {
 				app.status = "nothing to undo"
 				app.status_ok = false
 			}
 		}
 		if button(ui, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", col_field_bg, col_text) {
-			bm_clear(app)
-			app.colour_source = .File
-			app.status = "biome layer cleared - File feeds Generate"
-			app.status_ok = true
+			if app.bm_busy {
+				app.status = "biome paint running (Cancel first)"
+				app.status_ok = false
+			} else {
+				bm_clear(app)
+				app.colour_source = .File
+				app.status = "biome layer cleared - File feeds Generate"
+				app.status_ok = true
+			}
 		}
 		y += 30
 
 		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
-			bm_export(app)
+			if app.bm_busy {
+				app.status = "biome paint running (Cancel first)"
+				app.status_ok = false
+			} else {
+				bm_export(app)
+			}
 		}
 		if app.bm_edited {
 			draw_label("*edited", r.x + 126, y + 4, col_warn)
