@@ -11,8 +11,10 @@
 //   hm2bls-cli biomes
 package main
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -50,6 +52,10 @@ Gen_Opts :: struct {
 	hm_out:        string,
 	cm_out:        string,
 	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
+	// named-preset plumbing: --settings loads a GUI Settings JSON as the
+	// base (explicit flags win); --save-settings writes the final opts.
+	load_settings: string,
+	save_settings: string,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -78,7 +84,147 @@ default_opts :: proc() -> Gen_Opts {
 		hm_out = "",
 		cm_out = "",
 		paint_seed = hm.BIOME_PAINT_SEED,
+		load_settings = "",
+		save_settings = "",
 	}
+}
+
+// cli_base_dir mirrors the GUI probe (exe folder then its parent, whichever
+// holds hm2bls/resources): preset NAMEs resolve to the same folder the GUI
+// uses, no matter the launch CWD.
+cli_base_dir :: proc(allocator := context.allocator) -> string {
+	if len(os.args) == 0 {
+		return ""
+	}
+	abs, err := filepath.abs(os.args[0], context.temp_allocator)
+	if err != nil {
+		return ""
+	}
+	exe_dir := filepath.dir(abs)
+	cand, _ := filepath.join({exe_dir, "hm2bls", "resources"}, context.temp_allocator)
+	if os.exists(cand) {
+		return strings.clone(exe_dir, allocator)
+	}
+	par := filepath.dir(exe_dir)
+	cand, _ = filepath.join({par, "hm2bls", "resources"}, context.temp_allocator)
+	if os.exists(cand) {
+		return strings.clone(par, allocator)
+	}
+	return strings.clone(exe_dir, allocator)
+}
+
+// settings_ref_is_path: values naming a file (separator or .json suffix)
+// load/save directly; anything else is a GUI preset NAME.
+settings_ref_is_path :: proc(ref: string) -> bool {
+	return strings.contains(ref, "/") ||
+		strings.contains(ref, "\\") ||
+		strings.has_suffix(ref, ".json")
+}
+
+load_settings_ref :: proc(ref: string) -> (hm.Settings, bool) {
+	if settings_ref_is_path(ref) {
+		data, rerr := os.read_entire_file(ref, context.temp_allocator)
+		if rerr != nil {
+			return {}, false
+		}
+		s: hm.Settings
+		if json.unmarshal(data, &s) != nil {
+			return {}, false
+		}
+		if s.version != hm.SETTINGS_VERSION {
+			return {}, false
+		}
+		return s, true
+	}
+	base := cli_base_dir(context.temp_allocator)
+	return hm.settings_load(base, ref)
+}
+
+// apply_settings_to_opts lays a Settings file under the CLI opts. Unlike
+// the GUI (which preserves loaded images on preset switches), headless
+// runs take everything including hm/cm paths — explicit flags still win
+// via the two-pass parse in gen/make dispatch.
+apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
+	o.hm_path = s.hm_path
+	o.cm_path = s.cm_path
+	o.cs_path = s.cs_path
+	o.out_path = s.out_path
+	o.target_w = s.target_w
+	o.target_l = s.target_l
+	o.max_z = s.max_z
+	o.step = s.step
+	o.bl_id = s.bl_id
+	o.ground = s.ground
+	o.gapfill = s.gapfill
+	o.optimize = s.optimize
+	o.write_owner = s.write_owner
+	if s.preset >= 0 && s.preset <= 4 {
+		o.preset = hm.Brick_Preset(s.preset)
+	}
+	o.modter_wedges = s.modter_wedges
+	o.modter_size = hm.modter_valid_size(s.modter_size)
+	o.print_name = s.print_name
+}
+
+opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
+	return hm.Settings{
+		version = hm.SETTINGS_VERSION,
+		hm_path = o.hm_path,
+		cm_path = o.cm_path,
+		cs_path = o.cs_path,
+		out_path = o.out_path,
+		target_w = o.target_w,
+		target_l = o.target_l,
+		max_z = o.max_z,
+		step = o.step,
+		bl_id = o.bl_id,
+		ground = o.ground,
+		gapfill = o.gapfill,
+		optimize = o.optimize,
+		write_owner = o.write_owner,
+		preset = int(o.preset),
+		modter_wedges = o.modter_wedges,
+		modter_size = o.modter_size,
+		print_name = o.print_name,
+		pv_shade = true,
+	}
+}
+
+save_settings_ref :: proc(ref: string, s: hm.Settings) -> bool {
+	if settings_ref_is_path(ref) {
+		data, err := json.marshal(s, {pretty = true, use_spaces = true}, context.temp_allocator)
+		if err != nil {
+			return false
+		}
+		return os.write_entire_file(ref, data) == nil
+	}
+	base := cli_base_dir(context.temp_allocator)
+	return hm.settings_save(base, ref, s)
+}
+
+// strip_settings_args removes the --settings/--save-settings pairs so the
+// main flag parse (pass 2) never sees them; pass 1 extracts them first.
+strip_settings_args :: proc(
+	args: []string,
+	load, save: ^string,
+	allocator := context.allocator,
+) -> []string {
+	out := make([dynamic]string, allocator)
+	i := 0
+	for i < len(args) {
+		if (args[i] == "--settings" || args[i] == "--save-settings") && i + 1 < len(args) {
+			if args[i] == "--settings" {
+				load^ = args[i+1]
+			} else {
+				save^ = args[i+1]
+			}
+			i += 2
+			continue
+		}
+		append(&out, args[i])
+		i += 1
+	}
+	return out[:]
 }
 
 usage :: proc() {
@@ -95,6 +241,8 @@ usage :: proc() {
 	fmt.println("  --ground/--no-ground  --gapfill/--no-gapfill (on)  --optimize/--no-optimize")
 	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8)")
 	fmt.println("  --times (stage breakdown)")
+	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
+	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
 	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (3)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
@@ -155,7 +303,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--print" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--sea" ||
-			a == "--hm-out" || a == "--cm-out"
+			a == "--hm-out" || a == "--cm-out" ||
+			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
 			if i + 1 >= len(args) {
@@ -244,6 +393,10 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.hm_out = val
 		case "--cm-out":
 			o.cm_out = val
+		case "--settings":
+			o.load_settings = val
+		case "--save-settings":
+			o.save_settings = val
 		case "--ground":
 			o.ground = true
 		case "--no-ground":
@@ -503,6 +656,40 @@ run_biomes :: proc() -> int {
 	return 0
 }
 
+// setup_opts runs the two-pass option load for gen/make: pass 1 strips
+// --settings/--save-settings and lays the preset file under the defaults,
+// pass 2 parses the remaining flags over it (explicit flags win). A
+// requested --save-settings writes the final opts before returning.
+setup_opts :: proc(rest: []string) -> (Gen_Opts, bool) {
+	o := default_opts()
+	load, save := "", ""
+	filt := strip_settings_args(rest, &load, &save, context.temp_allocator)
+	// NOTE: no delete(filt) — temp-allocated backing plus borrowed arg
+	// slices; deleting it segfaults (same class as the literal-delete
+	// crash). The temp allocator reclaims it.
+	if load != "" {
+		s, ok := load_settings_ref(load)
+		if !ok {
+			fmt.printf("error: cannot load settings '%s'\n", load)
+			return o, false
+		}
+		apply_settings_to_opts(&o, s)
+	}
+	if !parse_gen_flags(filt, &o) {
+		return o, false
+	}
+	o.load_settings = load
+	o.save_settings = save
+	if save != "" {
+		if !save_settings_ref(save, opts_to_settings(o)) {
+			fmt.printf("error: cannot save settings '%s'\n", save)
+			return o, false
+		}
+		fmt.printf("saved settings -> %s\n", save)
+	}
+	return o, true
+}
+
 main :: proc() {
 	args := os.args[1:]
 	if len(args) == 0 {
@@ -518,14 +705,14 @@ main :: proc() {
 	case "biomes":
 		os.exit(run_biomes())
 	case "gen":
-		o := default_opts()
-		if !parse_gen_flags(rest, &o) {
+		o, ok := setup_opts(rest)
+		if !ok {
 			os.exit(2)
 		}
 		os.exit(run_gen(o))
 	case "make":
-		o := default_opts()
-		if !parse_gen_flags(rest, &o) {
+		o, ok := setup_opts(rest)
+		if !ok {
 			os.exit(2)
 		}
 		os.exit(run_make(o))
