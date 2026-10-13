@@ -354,6 +354,11 @@ Single window (1200×936, widened when the paint editor docks):
   Auto-biome seed). `biomes` lists the 28 theme names + indices.
 - `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
   `make` adds procgen+paint; `paint` prints its own seconds).
+- `--settings REF` loads a GUI Settings JSON as the base (preset NAME from
+  the shared `hm2bls/presets/` folder, or a direct `.json`/path); explicit
+  flags win. `--save-settings REF` writes the final opts the same way
+  (round-trip is byte-identical). Headless runs take everything in the
+  file including hm/cm paths (the GUI's keep-images rule is GUI-only).
 - Exit codes: 0 ok, 1 run failure (message on stdout), 2 usage error.
 - Parity: CLI output is byte-identical to GUI Generate given the same inputs
   (both call `hm.generate`; proven via harness `cmp`). Reference: 4033²
@@ -825,6 +830,15 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   paint_begin_stroke, shared brush_weight helper. Validated: check
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
+
+- 2026-10-13 (55): CLI preset flags (branch feat/cli-settings,
+  merged to main): `--settings` loads a GUI Settings JSON (preset NAME
+  via the shared presets dir, or direct path) as the flag base, explicit
+  flags winning via two-pass parse; `--save-settings` writes final opts
+  back (GUI-compatible JSON). Caught own segfault first: `delete` on a
+  temp-allocator arg slice. Validated: save→load round-trip byte-identical,
+  flag-over-preset precedence, named-preset resolution, bad-load exit 2,
+  make parity, GUI check clean. Branch deleted; main clean.
 
 - 2026-10-13 (54): headless CLI (branch feat/cli, merged to main):
   `hm2bls/cli` package (no raylib): gen/make/paint/biomes subcommands
