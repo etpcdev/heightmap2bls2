@@ -333,6 +333,32 @@ Single window (1200×936, widened when the paint editor docks):
    then user verifies in-app before merge.
 7. Determinism: same inputs → byte-identical output (helps regression testing).
 
+### Headless CLI (`hm2bls/cli`, no raylib — the route for non-visual tests)
+
+- Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli` (binary gitignored).
+  `odin check hm2bls` / GUI build are unaffected by the `cli/` subpackage.
+- `gen --hm H --cm C --cs S --out O [opts]` — file-to-`.bls`. Flags mirror
+  every Generate setting with GUI factory defaults: `--w/--l` (250, 0=native),
+  `--z` (300, 0=no rescale), `--step` (1), `--blid` (999999),
+  `--print` (Letters/-space), `--preset default|mini|minitall|layered|full`,
+  `--ground/--no-ground` (off), `--gapfill/--no-gapfill` (on),
+  `--optimize/--no-optimize` (off), `--owner/--no-owner` (off),
+  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8), `--times`.
+- `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
+  synchronous biome paint + generate via the override seam (no worker, fixed
+  seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
+  `--size` (512), `--seed` (1234), `--scale` (3), `--octaves` (4),
+  `--erosion` (12), `--sea` (50), `--hm-out/--cm-out PNG` grid exports.
+- `paint --hm H --out PNG [--theme NAME] [--seed N]` — heightmap straight to
+  colormap PNG (biome-paint benchmark/inspection; default seed = fixed
+  Auto-biome seed). `biomes` lists the 28 theme names + indices.
+- `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
+  `make` adds procgen+paint; `paint` prints its own seconds).
+- Exit codes: 0 ok, 1 run failure (message on stdout), 2 usage error.
+- Parity: CLI output is byte-identical to GUI Generate given the same inputs
+  (both call `hm.generate`; proven via harness `cmp`). Reference: 4033²
+  Jungle `paint` = ~14.5s paint / ~18.5s wall (2026-10-13).
+
 ## 15. Local toolchain notes (Odin dev-2026-09 — syntax differs from older Odin!)
 
 Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
