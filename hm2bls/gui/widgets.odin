@@ -27,6 +27,19 @@ UI :: struct {
 	mouse_released: bool,
 	font:           rl.Font, // system monospace (loaded once; see font.odin)
 	font_ok:        bool, // false = fall back to raylib's default font
+	clip_on:        bool, // scroll-clip active: widgets outside clip ignore mouse
+	clip:           Rect, // live region (screen coords) while clip_on
+}
+
+// ui_live reports whether a widget rect may take mouse input (always
+// true unless the scroll clip is on and the rect misses it entirely;
+// drawing still happens — the scissor handles visibility).
+ui_live :: proc(ui: ^UI, r: Rect) -> bool {
+	if !ui.clip_on {
+		return true
+	}
+	return r.x < ui.clip.x + ui.clip.w && r.x + r.w > ui.clip.x &&
+		r.y < ui.clip.y + ui.clip.h && r.y + r.h > ui.clip.y
 }
 
 // UI text metrics: everything draws at one size with one spacing so
@@ -133,7 +146,7 @@ draw_text_centred :: proc(r: Rect, text: string, color: rl.Color) {
 
 // button returns true the frame the mouse is released inside it.
 button :: proc(ui: ^UI, r: Rect, text: string, hovered_bg := col_field_bg, text_color := col_text) -> bool {
-	hover := point_in(ui.mouse_pos, r)
+	hover := point_in(ui.mouse_pos, r) && ui_live(ui, r)
 	bg := hovered_bg
 	if hover {
 		bg = col_accent_hover
@@ -147,7 +160,7 @@ button :: proc(ui: ^UI, r: Rect, text: string, hovered_bg := col_field_bg, text_
 // checkbox draws a 16x16 box with a label to its right; toggles value on click.
 checkbox :: proc(ui: ^UI, r: Rect, label: string, value: ^bool) {
 	box := Rect{x = r.x, y = r.y, w = 16, h = 16}
-	hover := point_in(ui.mouse_pos, box)
+	hover := point_in(ui.mouse_pos, box) && ui_live(ui, r)
 	click := hover && ui.mouse_released
 
 	bg := col_field_bg
@@ -178,7 +191,7 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 	edited := false
 
 	// focus on click
-	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) && ui_live(ui, r) {
 		ui.focus = id
 		cursor^ = len(text^)
 	}
@@ -281,6 +294,12 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 		rl.DrawRectangle(c.int(caret_x), c.int(r.y + 4), 1, c.int(r.h - 8), col_field_focus)
 	}
 	rl.EndScissorMode()
+	// Restore an enclosing scroll clip (raylib has no scissor stack:
+	// without this the panel clip would stay off for every row below
+	// the first text box).
+	if ui.clip_on {
+		rl.BeginScissorMode(c.int(ui.clip.x), c.int(ui.clip.y), c.int(ui.clip.w), c.int(ui.clip.h))
+	}
 
 	return edited
 }
@@ -291,7 +310,7 @@ int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int) -> bool {
 	pad_x := 4
 	inner_w := r.w - 2 * pad_x
 
-	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+	if ui.mouse_clicked && point_in(ui.mouse_pos, r) && ui_live(ui, r) {
 		ui.focus = id
 	}
 
@@ -376,7 +395,7 @@ slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabl
 
 	changed := false
 	if !disabled {
-		if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+		if ui.mouse_clicked && point_in(ui.mouse_pos, r) && ui_live(ui, r) {
 			_slider_drag_id = id
 		}
 		if ui.mouse_down && _slider_drag_id == id {

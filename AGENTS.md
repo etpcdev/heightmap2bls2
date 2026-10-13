@@ -293,7 +293,7 @@ Reference usage docs: `example/heightmap2bls/README.md`.
 
 ## 12. GUI layout (raylib, as built)
 
-Single window (1200×900, widened when the paint editor docks):
+Single window (1200×936, widened when the paint editor docks):
 
 - **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
   text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
@@ -796,6 +796,14 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   paint_begin_stroke, shared brush_weight helper. Validated: check
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
+
+- 2026-10-13 (49): scrollable panel + static footer (branch
+  fix/panel-height, merged to main, PANELMERGE): left-panel settings
+  scroll (wheel + draggable thumb under a scissor clip, clipped-out
+  widgets ignore the mouse); Generate + timer + status pinned to a
+  static 100px footer; window 1200x900 -> 1200x936. Validated: check
+  clean, build ok, GUI smoke clean, user eye-tested incl. a 12-row
+  dummy overflow (removed after). Branch deleted; main clean.
 
 - 2026-10-12 (47): procedural map menu (branch feat/proc-menu,
   merged to main, c953cab): Make tab with Theme dropdown (28,
