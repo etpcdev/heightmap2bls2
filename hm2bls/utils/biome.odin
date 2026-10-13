@@ -1,5 +1,6 @@
 package utils
 
+import "core:math"
 import "core:sync"
 
 // Biome painting palettes: real-world RGB values go in, the pipeline's
@@ -105,7 +106,20 @@ biome_rng_next :: proc(state: ^u64) -> u32 {
 
 BIOME_AUTO_SEED :: u64(0x9E3779B97F4A7C15)
 BIOME_PAINT_SEED :: 20261012 // zoned painter seed for Auto-biome (fixed = deterministic)
-BIOME_SLOPE_ROCK :: f32(0.12) // normalized height drop per px that forces scree
+// Slope tiers (Horn gradient magnitude, normalized height per px).
+// Four tiers per the milestone spec: gentle (< MOD: full zone colour),
+// moderate (MOD..STEEP: scree blend toward the steep companion), steep
+// (STEEP..EXTREME: hard cliff), extreme (>= EXTREME: bare cap, same
+// companion until the table gains one). MOD matches the old single cliff
+// threshold, so rock starts appearing exactly where it used to — softly
+// now instead of flipping hard.
+BIOME_SLOPE_MOD    :: f32(0.12) // scree blend starts (old ROCK line)
+BIOME_SLOPE_STEEP  :: f32(0.22) // hard cliff from here
+BIOME_SLOPE_EXTREME :: f32(0.35) // bare-rock cap (same companion for now)
+BIOME_SLOPE_ROCK   :: BIOME_SLOPE_MOD // compat alias (classify probe)
+BIOME_SLOPE_FLAT   :: f32(0.03) // below: flat (curvature half lands in slice 2)
+BIOME_SUN_AZ       :: f32(0.7853982) // fixed sun azimuth, NE (deterministic)
+BIOME_ASPECT_SHIFT :: i32(8) // max +/- RGB warmth shift on sun/shade faces
 BIOME_ZONE_LO :: f32(0.22) // shore band edge (noise-perturbed, see below)
 BIOME_ZONE_HI :: f32(0.78) // peak band edge
 
@@ -142,6 +156,54 @@ biome_zone :: proc(biome_idx: int, z: f32) -> int {
 	return clamp(biome_idx, 0, BIOME_COUNT - 1)
 }
 
+// biome_horn returns the Horn (Sobel-weighted) gradient + magnitude at
+// (x, y): smoother than max-neighbour drop, and the same stencil yields
+// aspect for free. Cell size is 1 px; heights are normalized 0..1, so the
+// magnitude is directly comparable to the old per-px drop thresholds.
+biome_horn :: proc(hs: []f32, ww, hh, x, y: int) -> (slope, gx, gy: f32) {
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	tl := at(hs, ww, hh, x-1, y-1)
+	t  := at(hs, ww, hh, x,   y-1)
+	tr := at(hs, ww, hh, x+1, y-1)
+	l  := at(hs, ww, hh, x-1, y)
+	r  := at(hs, ww, hh, x+1, y)
+	bl := at(hs, ww, hh, x-1, y+1)
+	b  := at(hs, ww, hh, x,   y+1)
+	br := at(hs, ww, hh, x+1, y+1)
+	gx = ((tr + 2*r + br) - (tl + 2*l + bl)) / 8
+	gy = ((bl + 2*b + br) - (tl + 2*t + tr)) / 8
+	slope = math.sqrt(gx*gx + gy*gy)
+	return slope, gx, gy
+}
+
+// biome_slope_tier buckets a Horn magnitude: 0 gentle, 1 moderate
+// (scree blend), 2 steep (cliff), 3 extreme (bare cap).
+biome_slope_tier :: proc(slope: f32) -> int {
+	if slope >= BIOME_SLOPE_EXTREME {
+		return 3
+	}
+	if slope >= BIOME_SLOPE_STEEP {
+		return 2
+	}
+	if slope >= BIOME_SLOPE_MOD {
+		return 1
+	}
+	return 0
+}
+
+// biome_sun returns -1 (shaded) .. +1 (sun-facing) from the gradient.
+// Flat cells return 0 (no aspect). Convention is fixed (gradient-based,
+// SUN_AZ in the same space), so only consistency matters, not compass truth.
+biome_sun :: proc(gx, gy, slope: f32) -> f32 {
+	if slope < BIOME_SLOPE_FLAT {
+		return 0
+	}
+	a := math.atan2(gy, gx)
+	return math.cos(a - BIOME_SUN_AZ)
+}
+
 // biome_paint fills an RGBA grid (alpha forced opaque) from normalized
 // heights with ZONED, coherent colour: altitude bands (shore/base/peak
 // companions) with noise-perturbed borders so shores wander like real
@@ -164,11 +226,8 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 		}
 		for x in 0 ..< w {
 			h01 := at(heights, w, h, x, y)
-			slope := f32(0)
-			slope = max(slope, abs(h01 - at(heights, w, h, x+1, y)))
-			slope = max(slope, abs(h01 - at(heights, w, h, x-1, y)))
-			slope = max(slope, abs(h01 - at(heights, w, h, x, y+1)))
-			slope = max(slope, abs(h01 - at(heights, w, h, x, y-1)))
+			slope, gx, gy := biome_horn(heights, w, h, x, y)
+			tier := biome_slope_tier(slope)
 			// Wandering borders: perturb the zone coordinate with
 			// low-frequency noise (same field as the patchiness).
 			nx := f32(x) / f32(max(w, 1))
@@ -180,13 +239,29 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 			j := int(proc_hash2(x * 2 + 5, y * 2 + 13, sd) % 100)
 			roll := (int(m * 80) + j / 5) % 100
 			pr, pg, pb: u8
-			if slope > BIOME_SLOPE_ROCK {
-				// Cliffs read hard (no blend).
+			if tier >= 2 {
+				// Steep/extreme read hard (no blend, no aspect shift).
 				st := BIOME_TABLE[b].st
 				pr, pg, pb = biome_pick(st, roll)
 			} else {
 				zi := biome_zone(b, z)
 				pr, pg, pb = biome_pick(zi, roll)
+				if tier == 1 {
+					// Moderate: scree blend toward the steep companion
+					// (rock starts exactly at the old 0.12 line, softly).
+					sr, sg, sb := biome_pick(BIOME_TABLE[b].st, roll)
+					pr = pr / 2 + sr / 2
+					pg = pg / 2 + sg / 2
+					pb = pb / 2 + sb / 2
+				}
+				// Aspect warmth: sun faces shift warm (+r/-b), shade
+				// faces cool (-r/+b). Subtle by design (+/-8 max).
+				sun := biome_sun(gx, gy, slope)
+				if sun != 0 {
+					sh := i32(sun * f32(BIOME_ASPECT_SHIFT))
+					pr = u8(clamp(i32(pr) + sh, 0, 255))
+					pb = u8(clamp(i32(pb) - sh, 0, 255))
+				}
 				// Transition cells blend with the neighbouring band.
 				EDGE :: f32(0.035)
 				if abs(z - BIOME_ZONE_LO) < EDGE {
