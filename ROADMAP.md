@@ -185,6 +185,11 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Image editing tools** (L): lasso/box/circle selection with
   copy/paste/cut (float, move, stamp down) on both paint layers.
   Acceptance: a region can be selected, moved and stamped losslessly.
+- [ ] **Biome terrain logic** (L, spec: `hm2bls/BIOME_LOGIC.md`):
+  curvature (ridge/valley), aspect, flatness, moisture flow, snowline
+  with slope shedding, shorelines, five elevation bands, per-biome
+  ridge/valley/flat/shore/snow companions. Acceptance: one heightmap
+  × Jungle/Canyon/Snowfield gives three readings that all make sense.
 - [ ] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,

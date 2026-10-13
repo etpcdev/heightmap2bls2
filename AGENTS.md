@@ -797,6 +797,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
 
+- 2026-10-13 (50): biome zones + File/Biome split (branch
+  feat/autobiome-zones, UNMERGED IN PROGRESS): zoned painter
+  (bands/wandering borders/clumps, 67% coherence), separate biome layer
+  with File|Biome source switch (Generate/preview/slot/undo follow it).
+  Next milestone specced in hm2bls/BIOME_LOGIC.md (curvature, aspect,
+  flatness, moisture, snowline, shorelines, role companions).
+
 - 2026-10-13 (49): scrollable panel + static footer (branch
   fix/panel-height, merged to main, 3b3148f): left-panel settings
   scroll (wheel + draggable thumb under a scissor clip, clipped-out
