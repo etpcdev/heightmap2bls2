@@ -797,6 +797,12 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
 
+- 2026-10-13 (52): async biome painting (branch feat/async-biome,
+  merged to main, e9e5aef): worker-thread paint + Cancel toggles +
+  stale-discard + preflight guard. Validated: check clean, build ok,
+  headless byte/cancel/stale/preflight proofs, GUI smoke clean, user
+  eye-tested ("works exactly as intended"). Branch deleted; main clean.
+
 - 2026-10-13 (51): zones branch closed: user verdict "100x better"
   in-app, but the zoned painter hangs the GUI on large maps —
   roadmap gains "Async biome painting" (worker-thread paint,
