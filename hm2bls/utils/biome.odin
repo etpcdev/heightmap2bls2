@@ -148,6 +148,19 @@ BIOME_SNOW_EDGE   :: f32(0.03) // hard 50/50 border blend, zone style
 BIOME_SNOW_WANDER :: f32(0.10) // peak-to-peak line wander (own fbm stream)
 BIOME_SHED_K      :: f32(2.0) // shed when slope > K * mean slope...
 BIOME_SHED_ABS    :: f32(0.01) // ...and above this absolute floor
+// Shoreline ring (slice 4): flat + at/near the water table paints sand
+// (lo companion until slice 5), a coast ring instead of a height
+// cutoff. Sea = 5th height percentile from the norm prepass (adapts to
+// loaded and Make maps alike); ring proximity needs no extra grid (8
+// ring samples, TPI-style). MAXH keeps high flat plateaus alpine
+// instead of sandy; mountain tarns above it lose their ring (rare,
+// documented).
+BIOME_SEA_PCTL    :: f32(0.05)
+BIOME_SHORE_EPS   :: f32(0.02) // h within eps above sea counts as shore
+BIOME_SHORE_MAXH  :: f32(0.5) // no sand above this altitude, ever
+BIOME_SHORE_DIV   :: 256
+BIOME_SHORE_RMIN  :: 4
+BIOME_SHORE_RMAX  :: 16
 BIOME_ZONE_LO :: f32(0.22) // shore band edge (noise-perturbed, see below)
 BIOME_ZONE_HI :: f32(0.78) // peak band edge
 
@@ -233,32 +246,47 @@ biome_sun :: proc(gx, gy, slope, nSl: f32) -> f32 {
 	return math.cos(a - BIOME_SUN_AZ)
 }
 
-// biome_norms is the slice-2b prepass: mean |laplacian|, mean |tpi| and
-// mean slope over a strided sample (stride 4: 16x fewer reads, plenty
-// for a normalizer). Fixed order, pure arithmetic: deterministic.
+// biome_norms is the slice-2b prepass: mean |laplacian|, mean |tpi|,
+// mean slope, and the sea level (5th height percentile via a 256-bin
+// histogram) over a strided sample (stride 4: 16x fewer reads, plenty
+// for normalizers). Fixed order, pure arithmetic: deterministic.
 // Cancel-polled per row; the painter aborts on request like anywhere.
-biome_norms :: proc(hs: []f32, w, h: int, cancel: ^bool = nil) -> (nLap, nTpi, nSl: f32) {
+biome_norms :: proc(hs: []f32, w, h: int, cancel: ^bool = nil) -> (nLap, nTpi, nSl, sea: f32) {
 	tr := biome_tpi_radius(w, h)
 	sL, sT, sS := f32(0), f32(0), f32(0)
+	hist := [256]int{}
 	n := 0
 	for y := 0; y < h; y += BIOME_NORM_STRIDE {
 		if cancel != nil && sync.atomic_load(cancel) {
-			return 0, 0, 0
+			return 0, 0, 0, 0
 		}
 		for x := 0; x < w; x += BIOME_NORM_STRIDE {
+			h01 := hs[y*w+x]
 			s, _, _ := biome_horn(hs, w, h, x, y)
 			l := abs(biome_laplacian(hs, w, h, x, y))
 			t := abs(biome_tpi(hs, w, h, x, y, tr))
 			sL += l
 			sT += t
 			sS += s
+			bin := clamp(int((clamp(h01, -1, 1) + 1) / 2 * 256), 0, 255)
+			hist[bin] += 1
 			n += 1
 		}
 	}
 	if n == 0 {
-		return 0, 0, 0
+		return 0, 0, 0, 0
 	}
-	return sL / f32(n), sT / f32(n), sS / f32(n)
+	want := int(f32(n) * BIOME_SEA_PCTL)
+	acc := 0
+	sea = 0
+	for b in 0 ..< 256 {
+		acc += hist[b]
+		if acc >= want {
+			sea = f32(b) / 256 * 2 - 1
+			break
+		}
+	}
+	return sL / f32(n), sT / f32(n), sS / f32(n), sea
 }
 
 // biome_flat reports full flatness against the map's own norms: calmer
@@ -327,6 +355,37 @@ biome_snowline :: proc(nx, ny: f32, seed: u64) -> f32 {
 biome_shed :: proc(slope, nSl: f32) -> bool {
 	return slope > max(BIOME_SHED_K * nSl, BIOME_SHED_ABS)
 }
+
+// biome_shore_radius scales the water-adjacency ring with map size
+// (pure fn of w, h: deterministic).
+biome_shore_radius :: proc(w, h: int) -> int {
+	return clamp(min(w, h) / BIOME_SHORE_DIV, BIOME_SHORE_RMIN, BIOME_SHORE_RMAX)
+}
+
+// biome_shore reports water adjacency: the cell itself at/below the
+// water table (+eps for damp sand just above it) or any ring sample
+// below it. No grid: 9 height reads. The caller gates on flatness and
+// the MAXH ceiling; the painter overrides the colour outright.
+biome_shore :: proc(hs: []f32, ww, hh, x, y: int, sea: f32, r: int) -> bool {
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	if at(hs, ww, hh, x, y) < sea + BIOME_SHORE_EPS {
+		return true
+	}
+	d := int(f32(r) * 0.7071 + 0.5)
+	if at(hs, ww, hh, x-r, y) < sea ||
+		at(hs, ww, hh, x+r, y) < sea ||
+		at(hs, ww, hh, x, y-r) < sea ||
+		at(hs, ww, hh, x, y+r) < sea ||
+		at(hs, ww, hh, x-d, y-d) < sea ||
+		at(hs, ww, hh, x+d, y-d) < sea ||
+		at(hs, ww, hh, x-d, y+d) < sea ||
+		at(hs, ww, hh, x+d, y+d) < sea {
+		return true
+	}
+	return false
+}
 // heights with ZONED, coherent colour: altitude bands (shore/base/peak
 // companions) with noise-perturbed borders so shores wander like real
 // coastlines, low-frequency patchiness INSIDE each band (clumps, not
@@ -343,7 +402,8 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
 	}
 	tr := biome_tpi_radius(w, h)
-	nLap, nTpi, nSl := biome_norms(heights, w, h, cancel)
+	shr := biome_shore_radius(w, h)
+	nLap, nTpi, nSl, sea := biome_norms(heights, w, h, cancel)
 	if cancel != nil && sync.atomic_load(cancel) {
 		return
 	}
@@ -446,6 +506,17 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
+				}
+				// Shoreline override (spec order: after snow, before
+				// band/character — total replace, so placement here is
+				// equivalent to an early branch with zero reindent).
+				// Lowlands at/near the water table read sand. Gated on
+				// tier (cliffs drop straight into the water as rock),
+				// not flatness: uniform beaches fail a relative flat
+				// gate (island probe: zero ring with it).
+				if h01 < BIOME_SHORE_MAXH && tier < 2 &&
+					biome_shore(heights, w, h, x, y, sea, shr) {
+					pr, pg, pb = biome_pick(BIOME_TABLE[b].lo, roll)
 				}
 				}
 			}
