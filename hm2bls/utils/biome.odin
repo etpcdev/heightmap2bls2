@@ -1,5 +1,7 @@
 package utils
 
+import "core:sync"
+
 // Biome painting palettes: real-world RGB values go in, the pipeline's
 // colorset nearest-match sorts out what the save actually gets. Each biome
 // is a weighted pick list (weights sum to 100, enforced by convention) plus
@@ -147,13 +149,19 @@ biome_zone :: proc(biome_idx: int, z: f32) -> int {
 // confetti), 50/50 blended transition cells at band borders, and hard
 // steep-companion cliffs over everything. Deterministic in (heights,
 // base, seed): same inputs byte-identical, no RNG state carried.
-biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8) {
+// cancel (nil = run to completion) is polled per row for the async
+// biome worker; an abort leaves `out` partial and the caller must
+// discard it, never commit — so cancellation can't alter output.
+biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil) {
 	b := clamp(base, 0, BIOME_COUNT - 1)
 	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
 	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
 		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
 	}
 	for y in 0 ..< h {
+		if cancel != nil && sync.atomic_load(cancel) {
+			return
+		}
 		for x in 0 ..< w {
 			h01 := at(heights, w, h, x, y)
 			slope := f32(0)
