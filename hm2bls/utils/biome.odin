@@ -117,15 +117,21 @@ BIOME_SLOPE_MOD    :: f32(0.12) // scree blend starts (old ROCK line)
 BIOME_SLOPE_STEEP  :: f32(0.22) // hard cliff from here
 BIOME_SLOPE_EXTREME :: f32(0.35) // bare-rock cap (same companion for now)
 BIOME_SLOPE_ROCK   :: BIOME_SLOPE_MOD // compat alias (classify probe)
-BIOME_SLOPE_FLAT   :: f32(0.03) // below: flat (curvature half lands in slice 2)
 BIOME_SUN_AZ       :: f32(0.7853982) // fixed sun azimuth, NE (deterministic)
 BIOME_ASPECT_SHIFT :: i32(8) // max +/- RGB warmth shift on sun/shade faces
-// Curvature character (slice 2): valley/concave = lush, ridge/convex =
-// barren. Scales from the fbm probe (lap p95 ~0.026 @128px, tpi p95
-// ~0.24 @r12): typical slopes land mid-range, extremes saturate.
-BIOME_LAP_SCALE   :: f32(0.02) // laplacian normalizer
-BIOME_TPI_SCALE   :: f32(0.15) // ring-TPI normalizer
-BIOME_CURV_FLAT   :: f32(0.004) // |lap| below: calm enough for flats
+// Curvature character (slice 2, relative since slice 2b): valley/concave
+// = lush, ridge/convex = barren. Absolute thresholds calibrated on
+// 64-256px noise went blind on 4033 real maps (93.8% |ch|<0.05, 99.96%
+// flat-gated, zero tier-1+ slopes), so character + flatness + aspect all
+// normalize against the map's own mean deviations from a strided
+// prepass (no extra grid, same cancel contract). A perfectly flat map
+// has zero norms and reads character 0 / all-flat by guard.
+BIOME_NORM_STRIDE :: 4 // prepass samples every 4th px (mean estimate)
+BIOME_CHAR_K      :: f32(3.0) // c = lap/(K*nLap)*.5 + tpi/(K*nTpi)*.5
+BIOME_FLAT_SLOPE_K :: f32(0.4) // flat when slope < K * mean slope
+BIOME_FLAT_CURV_K  :: f32(0.5) // ... and |lap| < K * mean |lap|
+BIOME_SUN_K        :: f32(0.4) // aspect dead zone below K * mean slope
+BIOME_NORM_EPS     :: f32(1e-9)
 BIOME_TPI_DIV     :: 128 // radius = min(w,h)/DIV clamped below
 BIOME_TPI_RMIN    :: 8
 BIOME_TPI_RMAX    :: 32
@@ -205,20 +211,53 @@ biome_slope_tier :: proc(slope: f32) -> int {
 }
 
 // biome_sun returns -1 (shaded) .. +1 (sun-facing) from the gradient.
-// Flat cells return 0 (no aspect). Convention is fixed (gradient-based,
-// SUN_AZ in the same space), so only consistency matters, not compass truth.
-biome_sun :: proc(gx, gy, slope: f32) -> f32 {
-	if slope < BIOME_SLOPE_FLAT {
+// Below the (relative) dead zone it returns 0 (no aspect). Convention
+// is fixed (gradient-based, SUN_AZ in the same space), so only
+// consistency matters, not compass truth.
+biome_sun :: proc(gx, gy, slope, nSl: f32) -> f32 {
+	if slope < BIOME_SUN_K * nSl {
 		return 0
 	}
 	a := math.atan2(gy, gx)
 	return math.cos(a - BIOME_SUN_AZ)
 }
 
-// biome_flat reports full flatness: low slope AND low curvature (slice
-// 2 halves the old slope-only test). Shoreline + table-flat reuse this.
-biome_flat :: proc(slope, lap: f32) -> bool {
-	return slope < BIOME_SLOPE_FLAT && abs(lap) < BIOME_CURV_FLAT
+// biome_norms is the slice-2b prepass: mean |laplacian|, mean |tpi| and
+// mean slope over a strided sample (stride 4: 16x fewer reads, plenty
+// for a normalizer). Fixed order, pure arithmetic: deterministic.
+// Cancel-polled per row; the painter aborts on request like anywhere.
+biome_norms :: proc(hs: []f32, w, h: int, cancel: ^bool = nil) -> (nLap, nTpi, nSl: f32) {
+	tr := biome_tpi_radius(w, h)
+	sL, sT, sS := f32(0), f32(0), f32(0)
+	n := 0
+	for y := 0; y < h; y += BIOME_NORM_STRIDE {
+		if cancel != nil && sync.atomic_load(cancel) {
+			return 0, 0, 0
+		}
+		for x := 0; x < w; x += BIOME_NORM_STRIDE {
+			s, _, _ := biome_horn(hs, w, h, x, y)
+			l := abs(biome_laplacian(hs, w, h, x, y))
+			t := abs(biome_tpi(hs, w, h, x, y, tr))
+			sL += l
+			sT += t
+			sS += s
+			n += 1
+		}
+	}
+	if n == 0 {
+		return 0, 0, 0
+	}
+	return sL / f32(n), sT / f32(n), sS / f32(n)
+}
+
+// biome_flat reports full flatness against the map's own norms: calmer
+// than typical in both slope and curvature. All-flat maps (zero norms)
+// read flat everywhere by guard. Shoreline + table-flat reuse this.
+biome_flat :: proc(slope, lap, nSl, nLap: f32) -> bool {
+	if nSl <= BIOME_NORM_EPS && nLap <= BIOME_NORM_EPS {
+		return true
+	}
+	return slope < BIOME_FLAT_SLOPE_K * nSl && abs(lap) < BIOME_FLAT_CURV_K * nLap
 }
 
 // biome_laplacian is the 4-neighbour discrete Laplacian (positive =
@@ -256,10 +295,12 @@ biome_tpi :: proc(hs: []f32, ww, hh, x, y, r: int) -> f32 {
 }
 
 // biome_character fuses local + context curvature into -1 (ridge) ..
-// +1 (valley). A lerp weight, never a switch: hard curvature flips
-// would reintroduce the splat look the zones killed.
-biome_character :: proc(lap, tpi: f32) -> f32 {
-	return clamp(lap / BIOME_LAP_SCALE * 0.5 + tpi / BIOME_TPI_SCALE * 0.5, -1, 1)
+// +1 (valley), normalized by the map's own mean deviations so valleys
+// read on any map size. A lerp weight, never a switch: hard curvature
+// flips would reintroduce the splat look the zones killed.
+biome_character :: proc(lap, tpi, nLap, nTpi: f32) -> f32 {
+	return clamp(lap / (BIOME_CHAR_K * nLap + BIOME_NORM_EPS) * 0.5 +
+		tpi / (BIOME_CHAR_K * nTpi + BIOME_NORM_EPS) * 0.5, -1, 1)
 }
 
 // biome_paint fills an RGBA grid (alpha forced opaque) from normalized
@@ -279,6 +320,10 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
 	}
 	tr := biome_tpi_radius(w, h)
+	nLap, nTpi, nSl := biome_norms(heights, w, h, cancel)
+	if cancel != nil && sync.atomic_load(cancel) {
+		return
+	}
 	for y in 0 ..< h {
 		if cancel != nil && sync.atomic_load(cancel) {
 			return
@@ -289,8 +334,8 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 			tier := biome_slope_tier(slope)
 			lap := biome_laplacian(heights, w, h, x, y)
 			tpi := biome_tpi(heights, w, h, x, y, tr)
-			ch := biome_character(lap, tpi)
-			if biome_flat(slope, lap) {
+			ch := biome_character(lap, tpi, nLap, nTpi)
+			if biome_flat(slope, lap, nSl, nLap) {
 				ch *= 0.25 // flats stay calm (full flat companion in slice 5)
 			}
 			// Wandering borders: perturb the zone coordinate with
@@ -337,7 +382,7 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				}
 				// Aspect warmth: sun faces shift warm (+r/-b), shade
 				// faces cool (-r/+b). Subtle by design (+/-8 max).
-				sun := biome_sun(gx, gy, slope)
+				sun := biome_sun(gx, gy, slope, nSl)
 				if sun != 0 {
 					sh := i32(sun * f32(BIOME_ASPECT_SHIFT))
 					pr = u8(clamp(i32(pr) + sh, 0, 255))
