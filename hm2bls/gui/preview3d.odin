@@ -428,8 +428,16 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 		job.ov_rgba = make([]u8, len(app.hm_img.rgba))
 		copy(job.ov_rgba, app.hm_img.rgba)
 	}
-	// Biome-brush snapshot: clone the live-edited colours the same way.
-	if app.cm_seq > 0 && app.cm_img.rgba != nil {
+	// Colour snapshot: the Biome layer when selected, else live-edited
+	// file colours — mirrors the Generate precedence exactly.
+	if app.colour_source == .Biome && app.bm_img.rgba != nil {
+		job.use_cm_override = true
+		job.cm_w = app.bm_img.width
+		job.cm_h = app.bm_img.height
+		job.cm_rgba = make([]u8, len(app.bm_img.rgba))
+		copy(job.cm_rgba, app.bm_img.rgba)
+	} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
+		// Biome-brush snapshot: clone the live-edited colours the same way.
 		job.use_cm_override = true
 		job.cm_w = app.cm_img.width
 		job.cm_h = app.cm_img.height

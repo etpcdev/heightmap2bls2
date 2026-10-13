@@ -93,6 +93,14 @@ Biome_Mode :: enum {
 	Solid,
 }
 
+// Colour_Source selects which colour grid feeds Generate + preview:
+// File is the loaded (and brush-painted) colormap, Biome is the
+// generated layer (auto-biome / Make tab). Explicit, never implicit.
+Colour_Source :: enum {
+	File,
+	Biome,
+}
+
 // paint_clear drops all edit state. Called when a new heightmap loads and
 // from app_free (stacks only; hm_img belongs to the texture path).
 paint_clear :: proc(app: ^App) {
@@ -108,6 +116,7 @@ paint_clear :: proc(app: ^App) {
 	app.edited = false
 	app.painting = false
 	biome_clear(app)
+	bm_clear(app)
 }
 
 // biome_clear drops colour-layer edit state. Called from paint_clear and
@@ -134,6 +143,109 @@ biome_undo_depth :: proc(img: ^hm.ImageRGBA) -> int {
 		return PAINT_UNDO_DEPTH
 	}
 	return clamp(64 * 1024 * 1024 / (px * 4), 5, PAINT_UNDO_DEPTH)
+}
+
+// bm_reload_texture rebuilds the biome-layer GPU texture on wholesale
+// replace (generation at a new size). Headless-safe like the rest.
+bm_reload_texture :: proc(app: ^App) {
+	if app.bm_img.rgba == nil || !rl.IsWindowReady() {
+		return
+	}
+	if app.bm_tex.id != 0 {
+		rl.UnloadTexture(app.bm_tex)
+	}
+	app.bm_tex = rl.LoadTextureFromImage(
+		rl.Image{
+			data = raw_data(app.bm_img.rgba),
+			width = c.int(app.bm_img.width),
+			height = c.int(app.bm_img.height),
+			mipmaps = 1,
+			format = rl.PixelFormat.UNCOMPRESSED_R8G8B8A8,
+		},
+	)
+}
+
+// bm_clear drops the biome layer + its single backup. Called when a new
+// heightmap loads (a heights-derived layer must never outlive its grid)
+// and from the Biome view's Clear button (which also flips to File).
+bm_clear :: proc(app: ^App) {
+	if app.bm_img.rgba != nil {
+		delete(app.bm_img.rgba)
+		app.bm_img = {}
+	}
+	if app.bm_tex.id != 0 {
+		if rl.IsWindowReady() {
+			rl.UnloadTexture(app.bm_tex)
+		}
+		app.bm_tex = {}
+	}
+	if app.bm_has_backup {
+		delete(app.bm_backup)
+		app.bm_backup = nil
+		app.bm_has_backup = false
+	}
+	if len(app.bm_loaded) > 0 {
+		delete(app.bm_loaded)
+		app.bm_loaded = ""
+	}
+	app.bm_seq = 0
+	app.bm_edited = false
+}
+
+// bm_begin_gen snapshots the current biome grid (single-level undo:
+// generations, not strokes).
+bm_begin_gen :: proc(app: ^App) {
+	if app.bm_img.rgba == nil {
+		return
+	}
+	if app.bm_has_backup {
+		delete(app.bm_backup)
+	}
+	snap := make([]u8, len(app.bm_img.rgba))
+	copy(snap, app.bm_img.rgba)
+	app.bm_backup = snap
+	app.bm_has_backup = true
+}
+
+// bm_undo_op restores the previous generation. Single level by design.
+bm_undo_op :: proc(app: ^App) -> bool {
+	if !app.bm_has_backup || app.bm_img.rgba == nil {
+		return false
+	}
+	if len(app.bm_backup) == len(app.bm_img.rgba) {
+		copy(app.bm_img.rgba, app.bm_backup)
+		delete(app.bm_backup)
+	} else {
+		delete(app.bm_img.rgba)
+		app.bm_img.rgba = app.bm_backup
+	}
+	app.bm_backup = nil
+	app.bm_has_backup = false
+	bm_reload_texture(app)
+	app.bm_seq += 1
+	app.bm_edited = true
+	return true
+}
+
+// bm_export offers Save-As for the biome layer (source files untouched).
+bm_export :: proc(app: ^App) {
+	if app.bm_img.rgba == nil {
+		app.status = "nothing to export (no biome layer)"
+		app.status_ok = false
+		return
+	}
+	if sel, ok := browse_file("Export biome layer", app.cm_path, true); ok {
+		if hm.save_image_png(sel, app.bm_img) {
+			app.status = strings.clone(strings.concatenate({"exported ", sel}, context.temp_allocator))
+			app.status_ok = true
+		} else {
+			app.status = strings.clone(strings.concatenate({"export failed: ", sel}, context.temp_allocator))
+			app.status_ok = false
+		}
+	} else if dialog_tool() == .None {
+		app.status = "no system file dialog found (install zenity)"
+		app.status_ok = false
+	}
 }
 
 // biome_reupload pushes the whole colour grid to the GPU (undo/redo paths).
@@ -421,10 +533,10 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 }
 
-// autobiome_apply classifies every pixel from the live heights and scatters
-// the matching natural-biome palette over the colour grid. Deterministic:
-// a fixed-seed xorshift drives all picks, so the same heights always yield
-// the same colours (byte-identical saves). One undo snapshot covers it.
+// autobiome_apply paints the SEPARATE biome layer (never the loaded
+// colormap) from the live heights using the zoned painter, then selects
+// the Biome source so Generate + preview follow it. One-undo revert
+// via the single backup. Deterministic: fixed seed, same heights in.
 autobiome_apply :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		app.status = "auto-biome needs a heightmap"
@@ -435,53 +547,36 @@ autobiome_apply :: proc(app: ^App) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	// Ensure a colour grid at heightmap size (create when none, replace
-	// when a file-backed one differs — the old pixels are undoable).
-	need_new := app.cm_img.rgba == nil || app.cm_img.width != w || app.cm_img.height != h
-	if need_new {
-		if app.cm_img.rgba != nil {
-			biome_begin_stroke(app)
-			delete(app.cm_img.rgba)
-		}
-		app.cm_img = hm.ImageRGBA{width = w, height = h, pixel_bytes = 4, rgba = make([]u8, w*h*4)}
-		for i in 0 ..< w * h {
-			app.cm_img.rgba[i*4] = 255
-			app.cm_img.rgba[i*4+1] = 255
-			app.cm_img.rgba[i*4+2] = 255
-			app.cm_img.rgba[i*4+3] = 255
-		}
+	// Snapshot the old biome grid when sizes match (undoable); a new
+	// size drops the stale backup (it belongs to another grid).
+	if app.bm_img.rgba != nil && app.bm_img.width == w && app.bm_img.height == h {
+		bm_begin_gen(app)
 	} else {
-		biome_begin_stroke(app)
-	}
-	at := proc(rgba: []u8, w, h, x, y: int) -> f32 {
-		cx := clamp(x, 0, w - 1)
-		cy := clamp(y, 0, h - 1)
-		return f32(rgba[(cy*w+cx)*4]) / 255.0
-	}
-	rng := hm.BIOME_AUTO_SEED
-	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			h01 := at(app.hm_img.rgba, w, h, x, y)
-			// Slope from max neighbour drop (normalized height per px).
-			slope := f32(0)
-			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x+1, y)))
-			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x-1, y)))
-			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x, y+1)))
-			slope = max(slope, abs(h01 - at(app.hm_img.rgba, w, h, x, y-1)))
-			bi := hm.biome_auto_classify(h01, slope, base)
-			roll := int(hm.biome_rng_next(&rng) % 100)
-			pr, pg, pb := hm.biome_pick(bi, roll)
-			o := (y * w + x) * 4
-			app.cm_img.rgba[o] = pr
-			app.cm_img.rgba[o + 1] = pg
-			app.cm_img.rgba[o + 2] = pb
+		if app.bm_img.rgba != nil {
+			delete(app.bm_img.rgba)
 		}
+		if app.bm_has_backup {
+			delete(app.bm_backup)
+			app.bm_backup = nil
+			app.bm_has_backup = false
+		}
+		app.bm_img = hm.ImageRGBA{width = w, height = h, pixel_bytes = 4, rgba = make([]u8, w*h*4)}
 	}
-	biome_reload_texture(app)
-	app.cm_seq += 1
-	app.cm_edited = true
-	app.status = strings.clone(fmt.tprintf("auto-biome applied (%s) - Generate uses edited colours",
+	hs := make([]f32, w*h, context.temp_allocator)
+	for i in 0 ..< w * h {
+		hs[i] = f32(app.hm_img.rgba[i*4]) / 255.0
+	}
+	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+	hm.biome_paint(hs, w, h, base, hm.BIOME_PAINT_SEED, app.bm_img.rgba)
+	bm_reload_texture(app)
+	app.bm_seq += 1
+	app.bm_edited = true
+	app.colour_source = .Biome
+	if len(app.bm_loaded) > 0 {
+		delete(app.bm_loaded)
+	}
+	app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", hm.BIOME_TABLE[base].name))
+	app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate",
 		hm.BIOME_TABLE[base].name))
 	app.status_ok = true
 }
@@ -555,49 +650,33 @@ procgen_apply :: proc(app: ^App) {
 	app.paint_seq += 1
 	app.edited = true
 
-	// Colours: themed auto-biome over the new heights (same classify
-	// rules as Auto-biome, scatter seeded from the proc seed).
-	if app.cm_img.rgba != nil {
-		biome_begin_stroke(app)
-		delete(app.cm_img.rgba)
+	// Colours: zoned biome paint over the new heights into the SEPARATE
+	// biome layer (loaded colormap untouched), seeded from the proc seed.
+	if app.bm_img.rgba != nil {
+		bm_begin_gen(app)
+		delete(app.bm_img.rgba)
 	}
-	app.cm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4)}
-	at := proc(h: []f32, w, hgt, x, y: int) -> f32 {
-		return h[clamp(y, 0, hgt-1) * w + clamp(x, 0, w-1)]
-	}
-	rng := u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345
+	app.bm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4)}
 	base := clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
-	for y in 0 ..< size {
-		for x in 0 ..< size {
-			h01 := at(hs, size, size, x, y)
-			slope := f32(0)
-			slope = max(slope, abs(h01 - at(hs, size, size, x+1, y)))
-			slope = max(slope, abs(h01 - at(hs, size, size, x-1, y)))
-			slope = max(slope, abs(h01 - at(hs, size, size, x, y+1)))
-			slope = max(slope, abs(h01 - at(hs, size, size, x, y-1)))
-			bi := hm.biome_auto_classify(h01, slope, base)
-			roll := int(hm.biome_rng_next(&rng) % 100)
-			pr, pg, pb := hm.biome_pick(bi, roll)
-			o := (y * size + x) * 4
-			app.cm_img.rgba[o] = pr
-			app.cm_img.rgba[o+1] = pg
-			app.cm_img.rgba[o+2] = pb
-			app.cm_img.rgba[o+3] = 255
-		}
+	hm.biome_paint(hs, size, size, base, app.proc_seed, app.bm_img.rgba)
+	bm_reload_texture(app)
+	app.bm_seq += 1
+	app.bm_edited = true
+	app.colour_source = .Biome
+	if len(app.bm_loaded) > 0 {
+		delete(app.bm_loaded)
 	}
-	biome_reload_texture(app)
-	app.cm_seq += 1
-	app.cm_edited = true
-	app.status = fmt.tprintf("generated %dx%d map (seed %d) - Generate uses edited grids", size, size, app.proc_seed)
+	app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", app.proc_seed))
+	app.status = fmt.tprintf("generated %dx%d map (seed %d) - Biome layer feeds Generate", size, size, app.proc_seed)
 	app.status_ok = true
 }
 
-// procgen_undo reverts a generation in one press (heights then colours:
-// both snapshots belong to the same Generate call when nothing was
-// painted in between).
+// procgen_undo reverts a generation in one press (heights then the
+// biome layer: both snapshots belong to the same Generate call when
+// nothing was painted in between).
 procgen_undo :: proc(app: ^App) -> bool {
 	h_ok := paint_undo_op(app)
-	c_ok := biome_undo_op(app)
+	c_ok := bm_undo_op(app)
 	return h_ok || c_ok
 }
 
@@ -1301,6 +1380,22 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	rl.DrawCircle(c.int(cx), c.int(cy), 2, col_accent_hover)
 }
 
+// bm_canvas draws the generated biome layer (view-only: regenerations
+// land here, brush strokes stay on the File grid).
+bm_canvas :: proc(app: ^App, r: Rect) {
+	draw_rect_outline(r, col_border)
+	if app.bm_img.rgba == nil {
+		draw_label("no biome layer - Auto-biome creates one", r.x + 8, r.y + 8, col_text_dim)
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(&app.bm_img, inner)
+	rl.DrawTextureEx(app.bm_tex, rl.Vector2{ox, oy}, 0, scale, col_white)
+	fw := int(math.floor(f32(app.bm_img.width) * scale))
+	fh := int(math.floor(f32(app.bm_img.height) * scale))
+	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+}
+
 // biome_canvas draws the editable colormap fitted into the canvas rect.
 biome_canvas :: proc(app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
@@ -1483,7 +1578,67 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 
-	// --- Colour tab: Scatter/Solid, biome grid, auto-biome ---------------
+	// --- Colour tab: File grid (load + brush) vs Biome layer (generate)
+	// The source radio picks which grid Generate + preview consume.
+	src_names := [2]string{"File", "Biome"}
+	for i in 0 ..< 2 {
+		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if app.colour_source == Colour_Source(i) {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, src_names[i], bg, fg) {
+			app.colour_source = Colour_Source(i)
+		}
+	}
+	y += 30
+
+	if app.colour_source == .Biome {
+		// --- Biome view: theme, Auto-biome, single undo, Clear, export
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Auto-biome", col_field_bg, col_text) {
+			autobiome_apply(app)
+		}
+		if button(ui, Rect{x = r.x + 126, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+			if !bm_undo_op(app) {
+				app.status = "nothing to undo"
+				app.status_ok = false
+			}
+		}
+		if button(ui, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", col_field_bg, col_text) {
+			bm_clear(app)
+			app.colour_source = .File
+			app.status = "biome layer cleared - File feeds Generate"
+			app.status_ok = true
+		}
+		y += 30
+
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+			bm_export(app)
+		}
+		if app.bm_edited {
+			draw_label("*edited", r.x + 126, y + 4, col_warn)
+		}
+		y += 30
+
+		// Theme grid (shared with the brush: picks the auto-biome base).
+		draw_label("Natural", r.x + 8, y, col_text_dim)
+		y += 18
+		y = biome_grid(ui, app, r, y, 0, 16)
+		draw_label("Exotic", r.x + 8, y, col_text_dim)
+		y += 18
+		y = biome_grid(ui, app, r, y, 16, hm.BIOME_COUNT)
+
+		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
+		if canvas.h < 60 {
+			return
+		}
+		bm_canvas(app, canvas)
+		return
+	}
+
+	// --- File view: Scatter/Solid brush on the loaded colormap --------
 	bmode_names := [2]string{"Scatter", "Solid"}
 	for i in 0 ..< 2 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
@@ -1496,9 +1651,6 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		if button(ui, b, bmode_names[i], bg, fg) {
 			app.biome_mode = Biome_Mode(i)
 		}
-	}
-	if button(ui, Rect{x = r.x + 188, y = y, w = 110, h = 24}, "Auto-biome", col_field_bg, col_text) {
-		autobiome_apply(app)
 	}
 	y += 30
 

@@ -172,6 +172,7 @@ App :: struct {
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
 	paint_target:   Paint_Target, // Height / Colour / Make tab in the editor
+	colour_source: Colour_Source, // File (loaded+painted grid) vs Biome (generated)
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
 	cm_painting:    bool, // colour stroke in progress
@@ -182,6 +183,15 @@ App :: struct {
 	cm_edited:      bool,
 	cm_undo:        [dynamic][]u8,
 	cm_redo:        [dynamic][]u8,
+	// generated biome layer (auto-biome / Make tab): single-level undo
+	// (regenerations, not strokes), feeds Generate/preview when selected.
+	bm_img:         hm.ImageRGBA,
+	bm_tex:         rl.Texture2D,
+	bm_loaded:      string, // provenance caption ("auto-biome (...)", "make (seed N)")
+	bm_backup:      []u8, // previous generation (heap clone, nil when none)
+	bm_has_backup:  bool,
+	bm_seq:         int,
+	bm_edited:      bool,
 
 	// procedural map generator (Make tab; see utils/procgen.odin).
 	// Session-local like brush settings (never persisted to presets).
@@ -756,8 +766,9 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height/Make = heights, Colour).
-		undo_op := paint_undo_op if app.paint_target != .Colour else biome_undo_op
+		// Undo targets the active tab's layer (Height/Make = heights;
+		// Colour = file stack or biome backup by source).
+		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
 		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
@@ -1124,9 +1135,15 @@ frame :: proc(app: ^App) {
 		draw_preview(&ui, app, left, "Heightmap (terrain heights)", "heightmap",
 			res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png", allocator = context.temp_allocator),
 			&app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
-		draw_preview(&ui, app, right, "Colourmap (terrain colours)", "colormap",
-			res_path(app.base_dir, "hm2bls", "resources", "white1024.png", allocator = context.temp_allocator),
-			&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
+		if app.colour_source == .Biome {
+			draw_preview(&ui, app, right, "Colourmap (biome layer)", "colormap",
+				"", &app.bm_loaded, &app.bm_img, &app.bm_tex, &app.cm_path, &app.cm_cursor, "", false, .Biome,
+				"no biome layer - Auto-biome creates one")
+		} else {
+			draw_preview(&ui, app, right, "Colourmap (terrain colours)", "colormap",
+				res_path(app.base_dir, "hm2bls", "resources", "white1024.png", allocator = context.temp_allocator),
+				&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
+		}
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
 		voxel_draw(&ui, app, three_d)
@@ -1149,12 +1166,12 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%t",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name, app.paint_seq, app.cm_seq, app.pv_shade)
+		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source))
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -1314,6 +1331,12 @@ num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
 // touch images otherwise); its press is swallowed so the slot dialog
 // doesn't fire underneath it. It draws after the image so the fitted
 // bitmap never covers it.
+// Slot_Reset_Kind selects the per-slot Reset button behaviour.
+Slot_Reset_Kind :: enum {
+	Image, // restore the shipped default file (heightmap/colormap slots)
+	Biome, // clear the generated layer + fall back to the File source
+}
+
 draw_preview :: proc(
 	ui: ^UI,
 	app: ^App,
@@ -1327,6 +1350,9 @@ draw_preview :: proc(
 	path: ^string,
 	cursor: ^int,
 	dlg_title: string,
+	pickable := true, // false: slot is view-only (biome layer has no file)
+	reset_kind := Slot_Reset_Kind.Image,
+	empty_text := "no file",
 ) {
 	draw_rect_outline(r, col_border)
 
@@ -1336,8 +1362,8 @@ draw_preview :: proc(
 	}
 
 	// Clickable even when empty: a missing-resource launch still offers
-	// the picker instead of a dead slot.
-	if ui.mouse_clicked && point_in(ui.mouse_pos, r) {
+	// the picker instead of a dead slot. Generated layers opt out.
+	if pickable && ui.mouse_clicked && point_in(ui.mouse_pos, r) {
 		if sel, ok := browse_file(dlg_title, path^, false); ok {
 			path^ = sel
 			cursor^ = len(sel)
@@ -1346,7 +1372,7 @@ draw_preview :: proc(
 
 	inner := Rect{x = r.x + 4, y = r.y + 24, w = r.w - 8, h = r.h - 28}
 	if loaded^ == "" {
-		draw_label("no file", inner.x + 8, inner.y + 8, col_text_dim)
+		draw_label(empty_text, inner.x + 8, inner.y + 8, col_text_dim)
 	} else if img == nil || img.rgba == nil || tex == nil || tex.id == 0 {
 		draw_label("not loaded", inner.x + 8, inner.y + 8, col_text_dim)
 	} else {
@@ -1363,11 +1389,18 @@ draw_preview :: proc(
 
 	// Reset draws last: bottom-right, above the bitmap, clear of caption.
 	if button(ui, reset_btn, "Reset", col_field_bg, col_text_dim) {
-		delete(path^)
-		path^ = strings.clone(default_path)
-		cursor^ = len(path^)
-		app.status = strings.clone(strings.concatenate({reset_name, " reset to default"}, context.temp_allocator))
-		app.status_ok = true
+		if reset_kind == .Biome {
+			bm_clear(app)
+			app.colour_source = .File
+			app.status = "biome layer cleared - File feeds Generate"
+			app.status_ok = true
+		} else {
+			delete(path^)
+			path^ = strings.clone(default_path)
+			cursor^ = len(path^)
+			app.status = strings.clone(strings.concatenate({reset_name, " reset to default"}, context.temp_allocator))
+			app.status_ok = true
+		}
 	}
 
 	// caption
@@ -1390,11 +1423,17 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	if !os.exists(app.hm_path) {
 		return "heightmap file missing", false
 	}
-	if app.cm_path == "" && app.cm_seq == 0 {
-		return "no colormap selected", false
-	}
-	if app.cm_path != "" && !os.exists(app.cm_path) {
-		return "colormap file missing", false
+	if app.colour_source == .Biome {
+		if app.bm_img.rgba == nil {
+			return "biome layer is empty (Auto-biome first, or switch to File)", false
+		}
+	} else {
+		if app.cm_path == "" && app.cm_seq == 0 {
+			return "no colormap selected", false
+		}
+		if app.cm_path != "" && !os.exists(app.cm_path) {
+			return "colormap file missing", false
+		}
 	}
 	if app.cs_path == "" {
 		return "no colorset selected", false
@@ -1458,9 +1497,16 @@ generate_bls :: proc(app: ^App) {
 		params.use_hm_override = true
 		params.hm_override = app.hm_img
 	}
-	// Biome-brush edits feed generation the same way (resampled to WxH
-	// inside generate); the source file on disk is never touched.
-	if app.cm_seq > 0 && app.cm_img.rgba != nil {
+	// Colour source: the Biome layer feeds generation directly when
+	// selected (resampled to WxH inside generate); the File path keeps
+	// today's behaviour (file, or brush-painted grid via cm_seq).
+	use_biome := app.colour_source == .Biome && app.bm_img.rgba != nil
+	if use_biome {
+		params.use_cm_override = true
+		params.cm_override = app.bm_img
+	} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
+		// Biome-brush edits feed generation the same way (resampled to
+		// WxH inside generate); the source file on disk is never touched.
 		params.use_cm_override = true
 		params.cm_override = app.cm_img
 	}
@@ -1476,7 +1522,10 @@ generate_bls :: proc(app: ^App) {
 	app.gen_times = times
 	// Status shows the file name only; full paths would overrun the panel.
 	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
-	if params.use_hm_override || params.use_cm_override {
+	if use_biome {
+		// Visible proof the biome layer (not the disk files) was used.
+		short = strings.concatenate({short, " (biome)"}, context.temp_allocator)
+	} else if params.use_hm_override || params.use_cm_override {
 		// Visible proof the edited grids (not the disk files) were used.
 		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
 	}

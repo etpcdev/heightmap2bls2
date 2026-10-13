@@ -102,12 +102,16 @@ biome_rng_next :: proc(state: ^u64) -> u32 {
 }
 
 BIOME_AUTO_SEED :: u64(0x9E3779B97F4A7C15)
+BIOME_PAINT_SEED :: 20261012 // zoned painter seed for Auto-biome (fixed = deterministic)
 BIOME_SLOPE_ROCK :: f32(0.12) // normalized height drop per px that forces scree
+BIOME_ZONE_LO :: f32(0.22) // shore band edge (noise-perturbed, see below)
+BIOME_ZONE_HI :: f32(0.78) // peak band edge
 
 // biome_auto_classify maps a normalized height + slope to a biome table
 // index, themed around base (usually the selected biome): base covers the
 // mid bands, its companions take shores (lo), peaks (hi) and cliffs (st).
-// Steep cells become the steep companion at any altitude.
+// Steep cells become the steep companion at any altitude. (Kept for the
+// headless parity probe; the painter below is the real path.)
 biome_auto_classify :: proc(h01, slope: f32, base: int) -> int {
 	b := clamp(base, 0, BIOME_COUNT - 1)
 	e := BIOME_TABLE[b]
@@ -122,3 +126,82 @@ biome_auto_classify :: proc(h01, slope: f32, base: int) -> int {
 	}
 	return b
 }
+
+// biome_zone picks the theme companion for a (possibly
+// noise-perturbed) height: 0 = lo, 1 = base, 2 = hi.
+biome_zone :: proc(biome_idx: int, z: f32) -> int {
+	e := BIOME_TABLE[clamp(biome_idx, 0, BIOME_COUNT - 1)]
+	if z < BIOME_ZONE_LO {
+		return e.lo
+	}
+	if z > BIOME_ZONE_HI {
+		return e.hi
+	}
+	return clamp(biome_idx, 0, BIOME_COUNT - 1)
+}
+
+// biome_paint fills an RGBA grid (alpha forced opaque) from normalized
+// heights with ZONED, coherent colour: altitude bands (shore/base/peak
+// companions) with noise-perturbed borders so shores wander like real
+// coastlines, low-frequency patchiness INSIDE each band (clumps, not
+// confetti), 50/50 blended transition cells at band borders, and hard
+// steep-companion cliffs over everything. Deterministic in (heights,
+// base, seed): same inputs byte-identical, no RNG state carried.
+biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8) {
+	b := clamp(base, 0, BIOME_COUNT - 1)
+	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	for y in 0 ..< h {
+		for x in 0 ..< w {
+			h01 := at(heights, w, h, x, y)
+			slope := f32(0)
+			slope = max(slope, abs(h01 - at(heights, w, h, x+1, y)))
+			slope = max(slope, abs(h01 - at(heights, w, h, x-1, y)))
+			slope = max(slope, abs(h01 - at(heights, w, h, x, y+1)))
+			slope = max(slope, abs(h01 - at(heights, w, h, x, y-1)))
+			// Wandering borders: perturb the zone coordinate with
+			// low-frequency noise (same field as the patchiness).
+			nx := f32(x) / f32(max(w, 1))
+			ny := f32(y) / f32(max(h, 1))
+			m := proc_fbm(nx * 6 + 3.1, ny * 6 + 7.7, 3, sd)
+			z := h01 + (m - 0.5) * 0.24
+			// Patch roll: mostly the smooth field (clumps), a dash
+			// of per-pixel hash (texture) so bands aren't flat fills.
+			j := int(proc_hash2(x * 2 + 5, y * 2 + 13, sd) % 100)
+			roll := (int(m * 80) + j / 5) % 100
+			pr, pg, pb: u8
+			if slope > BIOME_SLOPE_ROCK {
+				// Cliffs read hard (no blend).
+				st := BIOME_TABLE[b].st
+				pr, pg, pb = biome_pick(st, roll)
+			} else {
+				zi := biome_zone(b, z)
+				pr, pg, pb = biome_pick(zi, roll)
+				// Transition cells blend with the neighbouring band.
+				EDGE :: f32(0.035)
+				if abs(z - BIOME_ZONE_LO) < EDGE {
+					// blend with the band across the border
+					oz := BIOME_TABLE[b].lo if z >= BIOME_ZONE_LO else b
+					qr, qg, qb := biome_pick(oz, roll)
+					pr = pr / 2 + qr / 2
+					pg = pg / 2 + qg / 2
+					pb = pb / 2 + qb / 2
+				} else if abs(z - BIOME_ZONE_HI) < EDGE {
+					oz := BIOME_TABLE[b].hi if z >= BIOME_ZONE_HI else b
+					qr, qg, qb := biome_pick(oz, roll)
+					pr = pr / 2 + qr / 2
+					pg = pg / 2 + qg / 2
+					pb = pb / 2 + qb / 2
+				}
+			}
+			o := (y * w + x) * 4
+			out[o] = pr
+			out[o+1] = pg
+			out[o+2] = pb
+			out[o+3] = 255
+		}
+	}
+}
+
