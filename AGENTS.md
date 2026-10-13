@@ -809,6 +809,16 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean, user approved in-app. Branch deleted; main clean.
   Exotic-worlds + flora/rocks roadmap items added per user.
 
+- 2026-10-13 (48): flora dropped (branch feat/flora DELETED unmerged):
+  two attempts (v1 templates, v2 space-colonization trees with
+  per-biome species, preview boxes, ground-seating) failed the user
+  eye-test — spindly lollipops, burial on slopes, carpet density.
+  Kept learnings: exact default uiNames from decompiled datablocks,
+  0xB0 ramp-byte path proven, player=15-plates scale, min-top planting
+  + relief gates, estimate/preview plumbing patterns. Roadmap item
+  kept open with a revisit note; user prototypes flora separately
+  first, then hands off design details. Tree is clean on main.
+
 - 2026-10-12 (44): preset images + UI font (branch feat/preset-images,
   merged to main, 862363f): presets/Reset preserve hm/cm paths,
   grids and edits (proven headlessly); per-slot Reset buttons

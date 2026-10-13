@@ -195,7 +195,11 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   step over already-generated maps, seeded + deterministic); default
   tree bricks as their own separate toggle, plus an on/off option in
   the biome world generator. Acceptance: a generated map gains trees
-  and rocks placeable with the base game, toggleable per run.
+  and rocks placeable with the base game, toggleable per run. Note
+  2026-10-13: first attempt (feat/flora, colonization trees) dropped
+  per user verdict — looked spindly/buried; branch deleted. User is
+  prototyping flora in a separate project first, then handing off the
+  design details; revisit on handoff.
 
 ## Explicitly dropped (do not re-propose)
 
