@@ -137,6 +137,17 @@ BIOME_TPI_RMIN    :: 8
 BIOME_TPI_RMAX    :: 32
 BIOME_VALLEY_MAX  :: f32(0.5) // max blend toward the valley companion
 BIOME_RIDGE_MAX   :: f32(0.4) // max blend toward the ridge companion
+// Snowline with slope shedding (slice 3): above the wandering line,
+// gentle caps go snow (hi companion until slice 5) while steeps shed
+// to bare rock (st). Below-line peaks stay rock via the hi band.
+// Shed is map-relative (like character): absolute tiers never fire on
+// 4033 real maps, so couloirs would never shed without it. The ABS
+// floor stops high plateaus (uniform tiny slopes) from shedding.
+BIOME_SNOW_LINE   :: f32(0.84) // above the hi edge-blend top (0.815)
+BIOME_SNOW_EDGE   :: f32(0.03) // hard 50/50 border blend, zone style
+BIOME_SNOW_WANDER :: f32(0.10) // peak-to-peak line wander (own fbm stream)
+BIOME_SHED_K      :: f32(2.0) // shed when slope > K * mean slope...
+BIOME_SHED_ABS    :: f32(0.01) // ...and above this absolute floor
 BIOME_ZONE_LO :: f32(0.22) // shore band edge (noise-perturbed, see below)
 BIOME_ZONE_HI :: f32(0.78) // peak band edge
 
@@ -303,7 +314,19 @@ biome_character :: proc(lap, tpi, nLap, nTpi: f32) -> f32 {
 		tpi / (BIOME_CHAR_K * nTpi + BIOME_NORM_EPS) * 0.5, -1, 1)
 }
 
-// biome_paint fills an RGBA grid (alpha forced opaque) from normalized
+// biome_snowline returns the wandering snowline height at (nx, ny):
+// SNOW_LINE perturbed by its own fbm stream (same seed family as the
+// zone wander, different coords so the borders don't correlate).
+biome_snowline :: proc(nx, ny: f32, seed: u64) -> f32 {
+	ms := proc_fbm(nx * 5 + 11.3, ny * 5 + 2.9, 3, seed)
+	return BIOME_SNOW_LINE + (ms - 0.5) * BIOME_SNOW_WANDER
+}
+
+// biome_shed reports whether snow slides off: relatively steep AND
+// above an absolute floor (so high plateaus keep their caps).
+biome_shed :: proc(slope, nSl: f32) -> bool {
+	return slope > max(BIOME_SHED_K * nSl, BIOME_SHED_ABS)
+}
 // heights with ZONED, coherent colour: altitude bands (shore/base/peak
 // companions) with noise-perturbed borders so shores wander like real
 // coastlines, low-frequency patchiness INSIDE each band (clumps, not
@@ -354,6 +377,19 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				st := BIOME_TABLE[b].st
 				pr, pg, pb = biome_pick(st, roll)
 			} else {
+				// Snowline (spec order: right after slope extremes).
+				// Above the wandering line: shed steeps go bare rock,
+				// gentle caps go snow. Clean picks (no character/aspect:
+				// snow covers lush and barren alike).
+				line := biome_snowline(nx, ny, sd)
+				shed := biome_shed(slope, nSl)
+				if h01 > line + BIOME_SNOW_EDGE {
+					if shed {
+						pr, pg, pb = biome_pick(BIOME_TABLE[b].st, roll)
+					} else {
+						pr, pg, pb = biome_pick(BIOME_TABLE[b].hi, roll)
+					}
+				} else {
 				zi := biome_zone(b, z)
 				pr, pg, pb = biome_pick(zi, roll)
 				if tier == 1 {
@@ -403,6 +439,14 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
+				}
+				// Snow border blends with the cap across the line.
+				if abs(h01 - line) < BIOME_SNOW_EDGE {
+					qr, qg, qb := biome_pick(BIOME_TABLE[b].st if shed else BIOME_TABLE[b].hi, roll)
+					pr = pr / 2 + qr / 2
+					pg = pg / 2 + qg / 2
+					pb = pb / 2 + qb / 2
+				}
 				}
 			}
 			o := (y * w + x) * 4
