@@ -797,6 +797,13 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
 
+- 2026-10-13 (51): zones branch closed: user verdict "100x better"
+  in-app, but the zoned painter hangs the GUI on large maps —
+  roadmap gains "Async biome painting" (worker-thread paint,
+  voxel-worker pattern). BIOME_LOGIC.md factors (curvature, aspect,
+  moisture, snowline, shorelines, companions) still spec-only,
+  none implemented. Main clean + pushed.
+
 - 2026-10-13 (50): biome zones + File/Biome split (branch
   feat/autobiome-zones, merged to main, 318904a): zoned painter
   (bands/wandering borders/clumps, 67% coherence), separate biome layer

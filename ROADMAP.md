@@ -196,6 +196,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   with slope shedding, shorelines, five elevation bands, per-biome
   ridge/valley/flat/shore/snow companions. Acceptance: one heightmap
   × Jungle/Canyon/Snowfield gives three readings that all make sense.
+- [ ] **Async biome painting** (M): Auto-biome + Make-tab colour pass
+  run on a worker thread (voxel-worker pattern: cancel flag, main-side
+  texture commit, "painting…" status), never blocking the GUI —
+  the zoned painter hangs the UI on large maps today. Acceptance:
+  Auto-biome on a 4033 map keeps the GUI responsive and cancellable,
+  result byte-identical to the synchronous run.
 - [ ] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,
