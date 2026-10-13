@@ -62,6 +62,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   (base + per-biome hi/steep/lo companions, 28x3 table), fixed-seed
   deterministic scatter, one-Ctrl+Z revert, creates the colour grid
   when none exists, status echoes the theme. User approved in-app.
+  Upgraded 2026-10-13 on feat/autobiome-zones: zoned painter
+  (altitude/slope bands + wandering borders + pick clumps, per-pixel
+  scatter gone) painting a separate biome layer (File colormap never
+  touched, File|Biome source switch feeds Generate + preview + slot,
+  single-level undo, Save-As export); Make-tab generation paints the
+  same layer. User eye-tested ("major improvement").
 
 ## P2 — later (batched: one branch per group, in order)
 
