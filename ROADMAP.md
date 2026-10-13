@@ -197,11 +197,15 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   plus canvas zoom for detail painting on large layers (strokes land on
   the right pixels, overlay + brush ring track the zoom). Acceptance:
   hand-painting biomes against landforms by eye is practical at 4033px.
-- [ ] **Biome terrain logic** (L, spec: `hm2bls/BIOME_LOGIC.md`):
+- [x] **Biome terrain logic** (L, spec: `hm2bls/BIOME_LOGIC.md`):
   curvature (ridge/valley), aspect, flatness, moisture flow, snowline
   with slope shedding, shorelines, five elevation bands, per-biome
-  ridge/valley/flat/shore/snow companions. Acceptance: one heightmap
-  × Jungle/Canyon/Snowfield gives three readings that all make sense.
+  ridge/valley/flat/shore/snow companions. Shipped on
+  feat/biome-logic (6 slices: Horn tiers/aspect, curvature character
+  with map-relative norms, snowline+shed, shoreline ring, companions
+  + flat/highland, moisture-lite). Proven headlessly per slice;
+  user eye-tested Jungle/Canyon/Snowfield on the 4033 map
+  ("all looking great").
 - [x] **Async biome painting** (M): Auto-biome + Make-tab colour pass
   run on a worker thread (voxel-worker pattern: cancel flag, main-side
   texture commit, "painting…" status), never blocking the GUI.
