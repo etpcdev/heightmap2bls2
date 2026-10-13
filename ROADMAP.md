@@ -209,6 +209,11 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Undo/Clear/Export/shortcut/preflight refuse while busy, stale
   commits discard, exit joins cleanly. Proven headlessly
   (byte-identical commit, cancel + stale discard); user eye-tested.
+- [ ] **Biome paint performance** (M): 4033 auto-biome takes ~10s+
+  (two fbm streams + Horn + laplacian + ring-TPI per pixel at full
+  res). Optimize with the output held fixed: fuse the fbm streams,
+  half-res factor fields, cheaper hashes. Acceptance: 4033 wall time
+  cut substantially with the headless proofs re-passing.
 - [ ] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,
