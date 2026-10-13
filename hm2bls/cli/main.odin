@@ -1,0 +1,587 @@
+// hm2bls-cli: headless driver for the heightmap2bls pipeline (no GUI,
+// no raylib). Every flag mirrors a GUI setting with the same factory
+// defaults, so CLI output is byte-identical to GUI Generate given the
+// same inputs. Built for scriptable perf tuning + regression: one binary
+// runs headless anywhere (CI, Windows smoke) with no display.
+//
+// Usage:
+//   hm2bls-cli gen --hm H --cm C --cs S --out O [options]
+//   hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]
+//   hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]
+//   hm2bls-cli biomes
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+import hm "../utils"
+
+// Gen_Opts mirrors Generate_Params + the Make-tab knobs. Defaults are the
+// GUI factory defaults (gui.odin apply_factory_defaults / new_app).
+Gen_Opts :: struct {
+	hm_path:       string,
+	cm_path:       string,
+	cs_path:       string,
+	out_path:      string,
+	target_w:      int,
+	target_l:      int,
+	max_z:         int,
+	step:          int,
+	bl_id:         int,
+	ground:        bool,
+	gapfill:       bool,
+	optimize:      bool,
+	write_owner:   bool,
+	preset:        hm.Brick_Preset,
+	modter_wedges: bool,
+	modter_size:   int,
+	print_name:    string,
+	times:         bool,
+	// make-mode knobs (gui.odin new_app defaults)
+	theme:         int,
+	proc_size:     int,
+	proc_seed:     int,
+	proc_scale:    int,
+	proc_octaves:  int,
+	proc_erosion:  int,
+	proc_sea:      int,
+	hm_out:        string,
+	cm_out:        string,
+	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
+}
+
+default_opts :: proc() -> Gen_Opts {
+	return Gen_Opts{
+		target_w = 250,
+		target_l = 250,
+		max_z = 300,
+		step = 1,
+		bl_id = 999999,
+		ground = false,
+		gapfill = true,
+		optimize = false,
+		write_owner = false,
+		preset = .Default,
+		modter_wedges = true,
+		modter_size = 8,
+		print_name = "Letters/-space",
+		times = false,
+		theme = 0,
+		proc_size = 512,
+		proc_seed = 1234,
+		proc_scale = 3,
+		proc_octaves = 4,
+		proc_erosion = 12,
+		proc_sea = 50,
+		hm_out = "",
+		cm_out = "",
+		paint_seed = hm.BIOME_PAINT_SEED,
+	}
+}
+
+usage :: proc() {
+	fmt.println("hm2bls-cli: headless heightmap2bls driver (byte-identical to GUI Generate)")
+	fmt.println("Usage:")
+	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
+	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
+	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]")
+	fmt.println("  hm2bls-cli biomes")
+	fmt.println("Gen options (factory defaults shown):")
+	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
+	fmt.println("  --step N (1)  --blid N (999999)  --print NAME (Letters/-space)")
+	fmt.println("  --preset default|mini|minitall|layered|full (default)")
+	fmt.println("  --ground/--no-ground  --gapfill/--no-gapfill (on)  --optimize/--no-optimize")
+	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8)")
+	fmt.println("  --times (stage breakdown)")
+	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
+	fmt.println("  --scale 1..8 (3)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
+	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
+}
+
+parse_preset :: proc(s: string) -> (hm.Brick_Preset, bool) {
+	low := strings.to_lower(s, context.temp_allocator)
+	switch low {
+	case "default":
+		return .Default, true
+	case "mini":
+		return .Mini, true
+	case "minitall", "mini-tall", "minitall30", "tall":
+		return .Mini_Tall, true
+	case "layered", "modterlayered", "modter-layered", "modter":
+		return .ModTerLayered, true
+	case "full", "modterfull", "modter-full":
+		return .ModTerFull, true
+	}
+	return .Default, false
+}
+
+parse_theme :: proc(s: string) -> (int, bool) {
+	if n, ok := strconv.parse_int(s); ok {
+		if n >= 0 && n < hm.BIOME_COUNT {
+			return n, true
+		}
+		return 0, false
+	}
+	low := strings.to_lower(s, context.temp_allocator)
+	for i in 0 ..< hm.BIOME_COUNT {
+		name := strings.to_lower(hm.BIOME_TABLE[i].name, context.temp_allocator)
+		if name == low {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+parse_int_flag :: proc(dst: ^int, name, val: string) -> bool {
+	n, ok := strconv.parse_int(val)
+	if !ok {
+		fmt.printf("error: %s needs an integer (got '%s')\n", name, val)
+		return false
+	}
+	dst^ = n
+	return true
+}
+
+// parse_gen_flags consumes --flags shared by gen + make. Returns false on
+// any usage error (message already printed).
+parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		need_val := a == "--hm" || a == "--cm" || a == "--cs" || a == "--out" ||
+			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
+			a == "--blid" || a == "--preset" || a == "--cell" || a == "--print" ||
+			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
+			a == "--octaves" || a == "--erosion" || a == "--sea" ||
+			a == "--hm-out" || a == "--cm-out"
+		val := ""
+		if need_val {
+			if i + 1 >= len(args) {
+				fmt.printf("error: %s needs a value\n", a)
+				return false
+			}
+			val = args[i+1]
+		}
+		switch a {
+		case "--hm":
+			o.hm_path = val
+		case "--cm":
+			o.cm_path = val
+		case "--cs":
+			o.cs_path = val
+		case "--out":
+			o.out_path = val
+		case "--w":
+			if !parse_int_flag(&o.target_w, a, val) {
+				return false
+			}
+		case "--l":
+			if !parse_int_flag(&o.target_l, a, val) {
+				return false
+			}
+		case "--z":
+			if !parse_int_flag(&o.max_z, a, val) {
+				return false
+			}
+		case "--step":
+			if !parse_int_flag(&o.step, a, val) {
+				return false
+			}
+		case "--blid":
+			if !parse_int_flag(&o.bl_id, a, val) {
+				return false
+			}
+		case "--preset":
+			p, ok := parse_preset(val)
+			if !ok {
+				fmt.printf("error: unknown preset '%s'\n", val)
+				return false
+			}
+			o.preset = p
+		case "--cell":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --cell needs an integer (got '%s')\n", val)
+				return false
+			}
+			o.modter_size = n
+		case "--print":
+			o.print_name = val
+		case "--theme":
+			t, ok := parse_theme(val)
+			if !ok {
+				fmt.printf("error: unknown theme '%s' (try: hm2bls-cli biomes)\n", val)
+				return false
+			}
+			o.theme = t
+		case "--size":
+			if !parse_int_flag(&o.proc_size, a, val) {
+				return false
+			}
+		case "--seed":
+			if !parse_int_flag(&o.proc_seed, a, val) {
+				return false
+			}
+		case "--scale":
+			if !parse_int_flag(&o.proc_scale, a, val) {
+				return false
+			}
+		case "--octaves":
+			if !parse_int_flag(&o.proc_octaves, a, val) {
+				return false
+			}
+		case "--erosion":
+			if !parse_int_flag(&o.proc_erosion, a, val) {
+				return false
+			}
+		case "--sea":
+			if !parse_int_flag(&o.proc_sea, a, val) {
+				return false
+			}
+		case "--hm-out":
+			o.hm_out = val
+		case "--cm-out":
+			o.cm_out = val
+		case "--ground":
+			o.ground = true
+		case "--no-ground":
+			o.ground = false
+		case "--gapfill":
+			o.gapfill = true
+		case "--no-gapfill":
+			o.gapfill = false
+		case "--optimize":
+			o.optimize = true
+		case "--no-optimize":
+			o.optimize = false
+		case "--owner":
+			o.write_owner = true
+		case "--no-owner":
+			o.write_owner = false
+		case "--wedges":
+			o.modter_wedges = true
+		case "--no-wedges":
+			o.modter_wedges = false
+		case "--times":
+			o.times = true
+		case:
+			fmt.printf("error: unknown flag '%s'\n", a)
+			return false
+		}
+		if need_val {
+			i += 2
+		} else {
+			i += 1
+		}
+	}
+	return true
+}
+
+report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
+	fmt.printf(
+		"times: load %.2fs mapping %.2fs emit %.2fs write %.2fs wall %.2fs\n",
+		t.load,
+		t.mapping,
+		t.emit,
+		t.write,
+		time.duration_seconds(wall),
+	)
+}
+
+run_gen :: proc(o: Gen_Opts) -> int {
+	if o.hm_path == "" || o.cm_path == "" || o.cs_path == "" || o.out_path == "" {
+		fmt.println("error: gen needs --hm, --cm, --cs and --out")
+		return 2
+	}
+	t: hm.Gen_Times
+	p := hm.Generate_Params{
+		hm_path = o.hm_path,
+		cm_path = o.cm_path,
+		cs_path = o.cs_path,
+		out_path = o.out_path,
+		target_w = o.target_w,
+		target_l = o.target_l,
+		max_z = o.max_z,
+		step = o.step,
+		bl_id = o.bl_id,
+		do_ground = o.ground,
+		do_gapfill = o.gapfill,
+		do_optimize = o.optimize,
+		preset = o.preset,
+		write_owner = o.write_owner,
+		modter_wedges = o.modter_wedges,
+		modter_size = o.modter_size,
+		print_name = o.print_name,
+	}
+	if o.times {
+		p.times = &t
+	}
+	wall := time.now()
+	status, ok := hm.generate(p)
+	el := time.since(wall)
+	fmt.println(status)
+	if o.times {
+		report_times(&t, el)
+	}
+	return 0 if ok else 1
+}
+
+// run_make mirrors gui procgen_apply + Generate with the override seam:
+// recipe heights -> droplet erosion + talus -> normalize-on-clip ->
+// greyscale grid -> synchronous biome paint -> generate. Same inputs give
+// byte-identical grids and saves (no worker, fixed seeds).
+run_make :: proc(o: Gen_Opts) -> int {
+	if o.cs_path == "" || o.out_path == "" {
+		fmt.println("error: make needs --cs and --out")
+		return 2
+	}
+	size := clamp(o.proc_size, 16, 1024)
+	recipe := hm.PROC_RECIPES[clamp(o.theme, 0, hm.BIOME_COUNT - 1)]
+	sea_user := (50 - f32(clamp(o.proc_sea, 0, 100))) / 50 * 0.2
+	t_proc := time.now()
+	hs := hm.procgen_heights2(
+		size,
+		o.proc_seed,
+		recipe,
+		clamp(o.proc_octaves, 1, 8),
+		f32(clamp(o.proc_scale, 1, 8)) / 3,
+		sea_user,
+	)
+	defer delete(hs)
+	hm.proc_erode_droplets(
+		hs,
+		size,
+		size,
+		clamp(o.proc_erosion, 0, 60) * 2000,
+		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
+	)
+	hm.proc_erode(hs, size, size, 5)
+	mx := hs[0]
+	for v in hs {
+		mx = max(mx, v)
+	}
+	if mx > 1 {
+		for i in 0 ..< len(hs) {
+			hs[i] /= mx
+		}
+	}
+	hm_img := hm.ImageRGBA{
+		width = size,
+		height = size,
+		pixel_bytes = 4,
+		rgba = make([]u8, size * size * 4),
+	}
+	defer delete(hm_img.rgba)
+	for i in 0 ..< size * size {
+		v := u8(clamp(int(hs[i] * 255 + 0.5), 0, 255))
+		off := i * 4
+		hm_img.rgba[off] = v
+		hm_img.rgba[off+1] = v
+		hm_img.rgba[off+2] = v
+		hm_img.rgba[off+3] = 255
+	}
+	if o.hm_out != "" {
+		if !hm.save_image_png(o.hm_out, hm_img) {
+			fmt.printf("error: cannot write %s\n", o.hm_out)
+			return 1
+		}
+	}
+	// Biome paint over the quantized grid (same R/255 conversion as the
+	// GUI worker launch), seeded from the proc seed like the Make tab.
+	hs2 := make([]f32, size * size)
+	defer delete(hs2)
+	for i in 0 ..< size * size {
+		hs2[i] = f32(hm_img.rgba[i*4]) / 255.0
+	}
+	cm_img := hm.ImageRGBA{
+		width = size,
+		height = size,
+		pixel_bytes = 4,
+		rgba = make([]u8, size * size * 4),
+	}
+	defer delete(cm_img.rgba)
+	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba)
+	el_paint := time.since(t_proc)
+	if o.cm_out != "" {
+		if !hm.save_image_png(o.cm_out, cm_img) {
+			fmt.printf("error: cannot write %s\n", o.cm_out)
+			return 1
+		}
+	}
+	t: hm.Gen_Times
+	p := hm.Generate_Params{
+		cs_path = o.cs_path,
+		out_path = o.out_path,
+		target_w = o.target_w,
+		target_l = o.target_l,
+		max_z = o.max_z,
+		step = o.step,
+		bl_id = o.bl_id,
+		do_ground = o.ground,
+		do_gapfill = o.gapfill,
+		do_optimize = o.optimize,
+		preset = o.preset,
+		write_owner = o.write_owner,
+		modter_wedges = o.modter_wedges,
+		modter_size = o.modter_size,
+		print_name = o.print_name,
+		hm_override = hm_img,
+		use_hm_override = true,
+		cm_override = cm_img,
+		use_cm_override = true,
+	}
+	if o.times {
+		p.times = &t
+	}
+	wall := time.now()
+	status, ok := hm.generate(p)
+	el := time.since(wall)
+	fmt.println(status)
+	if o.times {
+		fmt.printf(
+			"times: procgen+paint %.2fs load %.2fs mapping %.2fs emit %.2fs write %.2fs wall %.2fs\n",
+			time.duration_seconds(el_paint),
+			t.load,
+			t.mapping,
+			t.emit,
+			t.write,
+			time.duration_seconds(el),
+		)
+	}
+	return 0 if ok else 1
+}
+
+// run_paint auto-biomes a heightmap file straight to a colormap PNG
+// (perf-tuning + inspection without the GUI).
+run_paint :: proc(o: Gen_Opts) -> int {
+	if o.hm_path == "" || o.out_path == "" {
+		fmt.println("error: paint needs --hm and --out")
+		return 2
+	}
+	img, ok := hm.load_image_rgba(o.hm_path, 0, 0)
+	if !ok {
+		fmt.printf("error: cannot load heightmap: %s\n", o.hm_path)
+		return 1
+	}
+	defer delete(img.rgba)
+	hs := make([]f32, img.width * img.height)
+	defer delete(hs)
+	for i in 0 ..< len(hs) {
+		hs[i] = f32(img.rgba[i*4]) / 255.0
+	}
+	out := hm.ImageRGBA{
+		width = img.width,
+		height = img.height,
+		pixel_bytes = 4,
+		rgba = make([]u8, len(hs) * 4),
+	}
+	defer delete(out.rgba)
+	wall := time.now()
+	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba)
+	el := time.since(wall)
+	if !hm.save_image_png(o.out_path, out) {
+		fmt.printf("error: cannot write %s\n", o.out_path)
+		return 1
+	}
+	fmt.printf(
+		"painted %dx%d (%s) -> %s in %.2fs\n",
+		img.width,
+		img.height,
+		hm.BIOME_TABLE[o.theme].name,
+		o.out_path,
+		time.duration_seconds(el),
+	)
+	return 0
+}
+
+run_biomes :: proc() -> int {
+	for i in 0 ..< hm.BIOME_COUNT {
+		fmt.printf("%2d  %s\n", i, hm.BIOME_TABLE[i].name)
+	}
+	return 0
+}
+
+main :: proc() {
+	args := os.args[1:]
+	if len(args) == 0 {
+		usage()
+		os.exit(2)
+	}
+	cmd := args[0]
+	rest := args[1:]
+	switch cmd {
+	case "--help", "-h", "help":
+		usage()
+		os.exit(0)
+	case "biomes":
+		os.exit(run_biomes())
+	case "gen":
+		o := default_opts()
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_gen(o))
+	case "make":
+		o := default_opts()
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_make(o))
+	case "paint":
+		o := default_opts()
+		i := 0
+		for i < len(rest) {
+			a := rest[i]
+			switch a {
+			case "--hm":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --hm needs a value")
+					os.exit(2)
+				}
+				o.hm_path = rest[i+1]
+				i += 2
+			case "--out":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --out needs a value")
+					os.exit(2)
+				}
+				o.out_path = rest[i+1]
+				i += 2
+			case "--theme":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --theme needs a value")
+					os.exit(2)
+				}
+				t, ok := parse_theme(rest[i+1])
+				if !ok {
+					fmt.printf("error: unknown theme '%s'\n", rest[i+1])
+					os.exit(2)
+				}
+				o.theme = t
+				i += 2
+			case "--seed":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --seed needs a value")
+					os.exit(2)
+				}
+				n, ok := strconv.parse_int(rest[i+1])
+				if !ok {
+					fmt.println("error: --seed needs an integer")
+					os.exit(2)
+				}
+				o.paint_seed = n
+				i += 2
+			case:
+				fmt.printf("error: unknown flag '%s'\n", a)
+				os.exit(2)
+			}
+		}
+		os.exit(run_paint(o))
+	case:
+		fmt.printf("error: unknown command '%s'\n", cmd)
+		usage()
+		os.exit(2)
+	}
+}

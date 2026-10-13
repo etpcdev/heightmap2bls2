@@ -318,6 +318,9 @@ Single window (1200×936, widened when the paint editor docks):
 1. `odin check hm2bls` fast; `odin build hm2bls` for full build.
 2. Headless `odin run .tmp_*` harnesses (removed after): determinism,
    override seams, byte/parity proofs, guard boundaries, preset round-trips.
+   Prefer the CLI (`odin build hm2bls/cli -out:hm2bls/hm2bls-cli`, then
+   `gen`/`make`/`paint`) for non-visual tests: same coverage with no
+   temp code, plus `--times` stage breakdowns and scriptable sweeps.
 3. Structural checks on generated saves (shell): line 1 exact header; line 2 =
    desc count; 64 colour lines; `Linecount N`; every brick line has 12 fields
    after `"`; file reports CRLF (`file` → "with CRLF line terminators").
@@ -796,6 +799,16 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   paint_begin_stroke, shared brush_weight helper. Validated: check
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
+
+- 2026-10-13 (54): headless CLI (branch feat/cli, merged to main):
+  `hm2bls/cli` package (no raylib): gen/make/paint/biomes subcommands
+  covering every Generate + Make-tab setting with GUI factory defaults.
+  Non-visual tests now go through the CLI (`hm2bls-cli`, built via
+  `odin build hm2bls/cli`) instead of temp harnesses; `--times` gives
+  stage breakdowns for perf tuning. Validated: CLI gen byte-identical
+  to direct hm.generate, make/paint deterministic, usage errors exit 2,
+  structure/CRLF checks pass, GUI check/build unaffected. Branch
+  deleted; main clean.
 
 - 2026-10-13 (53): biome terrain logic (branch feat/biome-logic,
   merged to main, 7ff900f): painter v2 in 6 slices — Horn slope tiers +
