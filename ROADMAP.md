@@ -213,11 +213,17 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Undo/Clear/Export/shortcut/preflight refuse while busy, stale
   commits discard, exit joins cleanly. Proven headlessly
   (byte-identical commit, cancel + stale discard); user eye-tested.
-- [ ] **Biome paint performance** (M): 4033 auto-biome takes ~10s+
-  (two fbm streams + Horn + laplacian + ring-TPI per pixel at full
-  res). Optimize with the output held fixed: fuse the fbm streams,
-  half-res factor fields, cheaper hashes. Acceptance: 4033 wall time
-  cut substantially with the headless proofs re-passing.
+- [ ] **Biome paint performance** (M): 4033 auto-biome takes ~14.5s
+  paint / ~18.5s wall (measured 2026-10-13, Jungle `paint`). Prime
+  suspect from source costing: moisture relaxation (2017² grid × 24
+  passes ≈ 97M cell visits); per-pixel Horn + Laplacian + ring-TPI +
+  two 3-octave fbm streams + atan2/cos + shore ring. Plan (agreed
+  2026-10-13, not started): Phase 0 profile first (temp breakdown on
+  1024² + 4033²), Phase 1 byte-identical (interior fast path, stencil
+  fusion, precomputed pick thresholds, snow/shore early-outs), Phase 2
+  output-changing only with user sign-off (re-proof + eye-test), Phase 3
+  optional row threading. Acceptance: 4033 wall time cut substantially
+  with the headless proofs re-passing.
 - [ ] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,
