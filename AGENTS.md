@@ -798,7 +798,7 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   smoke clean, user approved in-app. Branch deleted; main clean.
 
 - 2026-10-13 (49): scrollable panel + static footer (branch
-  fix/panel-height, merged to main, PANELMERGE): left-panel settings
+  fix/panel-height, merged to main, 3b3148f): left-panel settings
   scroll (wheel + draggable thumb under a scissor clip, clipped-out
   widgets ignore the mouse); Generate + timer + status pinned to a
   static 100px footer; window 1200x900 -> 1200x936. Validated: check
