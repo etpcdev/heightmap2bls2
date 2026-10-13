@@ -150,6 +150,19 @@ BIOME_FLAT_MAX    :: f32(0.5) // max blend toward the flat companion (mid band o
 BIOME_HIGHLAND_DRY :: f32(0.15) // highland dry-shift on character (orographic barrenness)
 BIOME_HIGHLAND_LO :: f32(0.45) // dry-shift ramp start (normalized height)
 BIOME_HIGHLAND_HI :: f32(0.55) // dry-shift full strength from here
+// Moisture proxy (slice 6, lite): bounded downhill relaxation on a
+// half-res grid. Every cell starts with 1.0 water; each pass moves
+// FRAC of each cell downhill to its lowest cardinal neighbour (pits
+// keep theirs). After PASSES, valley bottoms/pits read wet, ridges
+// dry. A catchment proxy, not hydrology: no sink-fill, no rain model,
+// travel bounded by PASSES (context-scale, like the TPI radius).
+// Steers character additively (wet lush, dry barren) with GAIN.
+// Deterministic (fixed row-major order, in-place), cancel-polled.
+BIOME_MOIST_FRAC :: f32(0.5)
+BIOME_MOIST_PMIN :: 6
+BIOME_MOIST_PMAX :: 24
+BIOME_MOIST_PDIV :: 32 // passes = clamp(min(coarse)/PDIV, PMIN, PMAX)
+BIOME_MOIST_GAIN :: f32(0.3)
 // Snowline with slope shedding (slice 3): above the wandering line,
 // gentle caps go snow (hi companion until slice 5) while steeps shed
 // to bare rock (st). Below-line peaks stay rock via the hi band.
@@ -399,6 +412,77 @@ biome_shore :: proc(hs: []f32, ww, hh, x, y: int, sea: f32, r: int) -> bool {
 	}
 	return false
 }
+
+// biome_moisture builds the caller-owned half-res moisture grid (nil
+// on cancel). Coords halve (nearest sample); the mean comes from a
+// full sum on the final pass. See constants for the model.
+biome_moisture :: proc(hs: []f32, w, h: int, cancel: ^bool = nil) -> (grid: []f32, mean: f32) {
+	w2 := max(2, (w + 1) / 2)
+	h2 := max(2, (h + 1) / 2)
+	cs := make([]f32, w2 * h2) // coarse heights (nearest)
+	for y in 0 ..< h2 {
+		if cancel != nil && sync.atomic_load(cancel) {
+			delete(cs)
+			return nil, 0
+		}
+		for x in 0 ..< w2 {
+			cs[y*w2+x] = hs[clamp(y*2, 0, h-1)*w + clamp(x*2, 0, w-1)]
+		}
+	}
+	m := make([]f32, w2 * h2)
+	for i in 0 ..< len(m) {
+		m[i] = 1.0
+	}
+	passes := clamp(min(w2, h2) / BIOME_MOIST_PDIV, BIOME_MOIST_PMIN, BIOME_MOIST_PMAX)
+	for _ in 0 ..< passes {
+		for y in 0 ..< h2 {
+			if cancel != nil && sync.atomic_load(cancel) {
+				delete(cs)
+				delete(m)
+				return nil, 0
+			}
+			for x in 0 ..< w2 {
+				i := y * w2 + x
+				c := cs[i]
+				best := -1
+				// lowest strictly-lower cardinal neighbour
+				if y > 0 && cs[i-w2] < c && (best == -1 || cs[i-w2] < cs[best]) {
+					best = i - w2
+				}
+				if y < h2 - 1 && cs[i+w2] < c && (best == -1 || cs[i+w2] < cs[best]) {
+					best = i + w2
+				}
+				if x > 0 && cs[i-1] < c && (best == -1 || cs[i-1] < cs[best]) {
+					best = i - 1
+				}
+				if x < w2 - 1 && cs[i+1] < c && (best == -1 || cs[i+1] < cs[best]) {
+					best = i + 1
+				}
+				if best == -1 {
+					continue // pit: keeps its water
+				}
+				move := m[i] * BIOME_MOIST_FRAC
+				m[i] -= move
+				m[best] += move
+			}
+		}
+	}
+	delete(cs)
+	acc := f32(0)
+	for v in m {
+		acc += v
+	}
+	return m, acc / f32(len(m))
+}
+
+// biome_moist_steer turns grid water into a character nudge: wet
+// (above mean) pushes lush, dry pushes barren. Bounded by GAIN.
+biome_moist_steer :: proc(mv, mean: f32) -> f32 {
+	rel := mv / (mean + BIOME_NORM_EPS)
+	return clamp(rel - 1.0, -1, 1) * BIOME_MOIST_GAIN
+}
+
+// biome_paint fills an RGBA grid (alpha forced opaque) from normalized
 // heights with ZONED, coherent colour: altitude bands (shore/base/peak
 // companions) with noise-perturbed borders so shores wander like real
 // coastlines, low-frequency patchiness INSIDE each band (clumps, not
@@ -420,6 +504,13 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 	if cancel != nil && sync.atomic_load(cancel) {
 		return
 	}
+	moist, mMean := biome_moisture(heights, w, h, cancel)
+	if moist == nil {
+		return // cancelled: partial out is discarded by the caller
+	}
+	defer delete(moist)
+	mw := max(2, (w + 1) / 2)
+	mh := max(2, (h + 1) / 2)
 	for y in 0 ..< h {
 		if cancel != nil && sync.atomic_load(cancel) {
 			return
@@ -440,6 +531,13 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 			if biome_flat(slope, lap, nSl, nLap) {
 				ch *= 0.25 // flats stay calm
 			}
+			// Moisture steer (slice 6): wet cells read lusher, dry
+			// cells more barren. After the flat calm so wet flats
+			// still go marshy; dry flats stay meadows.
+			cx := min(x / 2, mw - 1)
+			cy := min(y / 2, mh - 1)
+			ch += biome_moist_steer(moist[cy*mw+cx], mMean)
+			ch = clamp(ch, -1, 1)
 			// Wandering borders: perturb the zone coordinate with
 			// low-frequency noise (same field as the patchiness).
 			nx := f32(x) / f32(max(w, 1))
