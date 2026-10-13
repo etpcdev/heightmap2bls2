@@ -901,7 +901,7 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
 	y += 30
 
-	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent, col_white) {
+	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent if !app.bm_busy else col_danger, col_white) {
 		if app.bm_busy {
 			biome_cancel(app)
 		} else {
@@ -1743,7 +1743,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 
 	if app.colour_source == .Biome {
 		// --- Biome view: theme, Auto-biome, single undo, Clear, export
-		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_danger if app.bm_busy else col_field_bg, col_white if app.bm_busy else col_text) {
 			if app.bm_busy {
 				biome_cancel(app)
 			} else {
