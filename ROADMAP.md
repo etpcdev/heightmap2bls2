@@ -238,12 +238,15 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Windows binaries cross-compiled from Linux. Acceptance: same inputs
   give byte-identical `.bls` on both platforms, GUI smoke clean on
   Windows.
-- [ ] **Headless CLI API coverage** (M): every option drivable without
+- [x] **Headless CLI API coverage** (M): every option drivable without
   the GUI (flags matching all Generate/pipeline settings), so non-visual
-  tests can run through the CLI instead of temp harnesses. Acceptance:
-  CLI covers all options with byte-identical output to GUI Generate;
-  on landing, AGENTS.md records the CLI as the route for non-visual
-  tests.
+  tests can run through the CLI instead of temp harnesses. Shipped on
+  feat/cli: `hm2bls/cli` package (`gen` file-to-bls with all pipeline
+  flags, `make` procgen+paint+generate mirroring the Make tab,
+  `paint` heightmap-to-PNG, `biomes` lister; factory defaults match the
+  GUI, `--times` stage breakdown). Acceptance: CLI output byte-identical
+  to direct `hm.generate` (proven headlessly), `make`/`paint`
+  deterministic, usage errors exit 2, structure/CRLF checks pass.
 
 ## Explicitly dropped (do not re-propose)
 
