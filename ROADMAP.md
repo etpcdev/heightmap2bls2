@@ -238,6 +238,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Windows binaries cross-compiled from Linux. Acceptance: same inputs
   give byte-identical `.bls` on both platforms, GUI smoke clean on
   Windows.
+- [ ] **Headless CLI API coverage** (M): every option drivable without
+  the GUI (flags matching all Generate/pipeline settings), so non-visual
+  tests can run through the CLI instead of temp harnesses. Acceptance:
+  CLI covers all options with byte-identical output to GUI Generate;
+  on landing, AGENTS.md records the CLI as the route for non-visual
+  tests.
 
 ## Explicitly dropped (do not re-propose)
 
