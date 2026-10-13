@@ -233,6 +233,11 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   per user verdict — looked spindly/buried; branch deleted. User is
   prototyping flora in a separate project first, then handing off the
   design details; revisit on handoff.
+- [ ] **Cross-platform Linux/Windows builds** (M, low priority / later):
+  full Windows compatibility (paths, fonts, native dialogs), with
+  Windows binaries cross-compiled from Linux. Acceptance: same inputs
+  give byte-identical `.bls` on both platforms, GUI smoke clean on
+  Windows.
 
 ## Explicitly dropped (do not re-propose)
 
