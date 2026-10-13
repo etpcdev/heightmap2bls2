@@ -191,6 +191,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
 - [ ] **Image editing tools** (L): lasso/box/circle selection with
   copy/paste/cut (float, move, stamp down) on both paint layers.
   Acceptance: a region can be selected, moved and stamped losslessly.
+- [ ] **Biome canvas helpers** (M, low priority): translucent heightmap
+  overlay on the Biome-layer canvas with a transparency slider (view-only,
+  never touches either grid; 0% = pure biome colours, 100% = heightmap),
+  plus canvas zoom for detail painting on large layers (strokes land on
+  the right pixels, overlay + brush ring track the zoom). Acceptance:
+  hand-painting biomes against landforms by eye is practical at 4033px.
 - [ ] **Biome terrain logic** (L, spec: `hm2bls/BIOME_LOGIC.md`):
   curvature (ridge/valley), aspect, flatness, moisture flow, snowline
   with slope shedding, shorelines, five elevation bands, per-biome
