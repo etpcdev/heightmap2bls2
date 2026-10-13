@@ -14,6 +14,7 @@ __pycache__/
 # Locally built binaries (also see AGENTS.md: dev binaries live beside
 # AGENTS.md or in hm2bls/ and are never committed)
 hm2bls/hm2bls
+hm2bls/hm2bls-cli
 hm2bls_test
 smoke_bin
 hmtest_bin
