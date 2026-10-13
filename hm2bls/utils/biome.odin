@@ -120,6 +120,17 @@ BIOME_SLOPE_ROCK   :: BIOME_SLOPE_MOD // compat alias (classify probe)
 BIOME_SLOPE_FLAT   :: f32(0.03) // below: flat (curvature half lands in slice 2)
 BIOME_SUN_AZ       :: f32(0.7853982) // fixed sun azimuth, NE (deterministic)
 BIOME_ASPECT_SHIFT :: i32(8) // max +/- RGB warmth shift on sun/shade faces
+// Curvature character (slice 2): valley/concave = lush, ridge/convex =
+// barren. Scales from the fbm probe (lap p95 ~0.026 @128px, tpi p95
+// ~0.24 @r12): typical slopes land mid-range, extremes saturate.
+BIOME_LAP_SCALE   :: f32(0.02) // laplacian normalizer
+BIOME_TPI_SCALE   :: f32(0.15) // ring-TPI normalizer
+BIOME_CURV_FLAT   :: f32(0.004) // |lap| below: calm enough for flats
+BIOME_TPI_DIV     :: 128 // radius = min(w,h)/DIV clamped below
+BIOME_TPI_RMIN    :: 8
+BIOME_TPI_RMAX    :: 32
+BIOME_VALLEY_MAX  :: f32(0.5) // max blend toward the valley companion
+BIOME_RIDGE_MAX   :: f32(0.4) // max blend toward the ridge companion
 BIOME_ZONE_LO :: f32(0.22) // shore band edge (noise-perturbed, see below)
 BIOME_ZONE_HI :: f32(0.78) // peak band edge
 
@@ -204,6 +215,53 @@ biome_sun :: proc(gx, gy, slope: f32) -> f32 {
 	return math.cos(a - BIOME_SUN_AZ)
 }
 
+// biome_flat reports full flatness: low slope AND low curvature (slice
+// 2 halves the old slope-only test). Shoreline + table-flat reuse this.
+biome_flat :: proc(slope, lap: f32) -> bool {
+	return slope < BIOME_SLOPE_FLAT && abs(lap) < BIOME_CURV_FLAT
+}
+
+// biome_laplacian is the 4-neighbour discrete Laplacian (positive =
+// concave/valley, negative = convex/ridge). Division-free, so flats
+// read exactly 0 instead of blowing up like Zevenbergen-Thorne ratios.
+biome_laplacian :: proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	c := at(hs, ww, hh, x, y)
+	return (at(hs, ww, hh, x-1, y) + at(hs, ww, hh, x+1, y) +
+		at(hs, ww, hh, x, y-1) + at(hs, ww, hh, x, y+1)) / 4 - c
+}
+
+// biome_tpi_radius scales the context ring with map size so a 4033 map
+// reads landforms, not pixels. Pure fn of (w, h): deterministic.
+biome_tpi_radius :: proc(w, h: int) -> int {
+	return clamp(min(w, h) / BIOME_TPI_DIV, BIOME_TPI_RMIN, BIOME_TPI_RMAX)
+}
+
+// biome_tpi is a cheap topographic-position index: mean of 8 ring
+// samples at radius r minus the center (positive = cell sits below its
+// surroundings). Ring sampling costs 8 reads/px with no scratch grid,
+// unlike a full-window blur.
+biome_tpi :: proc(hs: []f32, ww, hh, x, y, r: int) -> f32 {
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	d := int(f32(r) * 0.7071 + 0.5)
+	acc := at(hs, ww, hh, x-r, y) + at(hs, ww, hh, x+r, y) +
+		at(hs, ww, hh, x, y-r) + at(hs, ww, hh, x, y+r) +
+		at(hs, ww, hh, x-d, y-d) + at(hs, ww, hh, x+d, y-d) +
+		at(hs, ww, hh, x-d, y+d) + at(hs, ww, hh, x+d, y+d)
+	return acc / 8 - at(hs, ww, hh, x, y)
+}
+
+// biome_character fuses local + context curvature into -1 (ridge) ..
+// +1 (valley). A lerp weight, never a switch: hard curvature flips
+// would reintroduce the splat look the zones killed.
+biome_character :: proc(lap, tpi: f32) -> f32 {
+	return clamp(lap / BIOME_LAP_SCALE * 0.5 + tpi / BIOME_TPI_SCALE * 0.5, -1, 1)
+}
+
 // biome_paint fills an RGBA grid (alpha forced opaque) from normalized
 // heights with ZONED, coherent colour: altitude bands (shore/base/peak
 // companions) with noise-perturbed borders so shores wander like real
@@ -220,6 +278,7 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
 		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
 	}
+	tr := biome_tpi_radius(w, h)
 	for y in 0 ..< h {
 		if cancel != nil && sync.atomic_load(cancel) {
 			return
@@ -228,6 +287,12 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 			h01 := at(heights, w, h, x, y)
 			slope, gx, gy := biome_horn(heights, w, h, x, y)
 			tier := biome_slope_tier(slope)
+			lap := biome_laplacian(heights, w, h, x, y)
+			tpi := biome_tpi(heights, w, h, x, y, tr)
+			ch := biome_character(lap, tpi)
+			if biome_flat(slope, lap) {
+				ch *= 0.25 // flats stay calm (full flat companion in slice 5)
+			}
 			// Wandering borders: perturb the zone coordinate with
 			// low-frequency noise (same field as the patchiness).
 			nx := f32(x) / f32(max(w, 1))
@@ -253,6 +318,22 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 					pr = pr / 2 + sr / 2
 					pg = pg / 2 + sg / 2
 					pb = pb / 2 + sb / 2
+				}
+				// Valley/ridge character: concave blends toward the valley
+				// companion (lo until slice 5), convex toward the ridge
+				// companion (st). Lerp weight, never a switch.
+				if ch > 0 {
+					f := min(ch * BIOME_VALLEY_MAX, BIOME_VALLEY_MAX)
+					vr, vg, vb := biome_pick(BIOME_TABLE[b].lo, roll)
+					pr = u8(f32(pr) * (1 - f) + f32(vr) * f + 0.5)
+					pg = u8(f32(pg) * (1 - f) + f32(vg) * f + 0.5)
+					pb = u8(f32(pb) * (1 - f) + f32(vb) * f + 0.5)
+				} else if ch < 0 {
+					f := min(-ch * BIOME_RIDGE_MAX, BIOME_RIDGE_MAX)
+					rr, rg, rb := biome_pick(BIOME_TABLE[b].st, roll)
+					pr = u8(f32(pr) * (1 - f) + f32(rr) * f + 0.5)
+					pg = u8(f32(pg) * (1 - f) + f32(rg) * f + 0.5)
+					pb = u8(f32(pb) * (1 - f) + f32(rb) * f + 0.5)
 				}
 				// Aspect warmth: sun faces shift warm (+r/-b), shade
 				// faces cool (-r/+b). Subtle by design (+/-8 max).
