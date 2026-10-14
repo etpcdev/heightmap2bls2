@@ -190,7 +190,7 @@ BIOME_HIGHLAND_HI :: f32(0.55) // dry-shift full strength from here
 // Deterministic (fixed row-major order, in-place), cancel-polled.
 BIOME_MOIST_FRAC :: f32(0.5)
 BIOME_MOIST_PMIN :: 6
-BIOME_MOIST_PMAX :: 24
+BIOME_MOIST_PMAX :: 12
 BIOME_MOIST_PDIV :: 32 // passes = clamp(min(coarse)/PDIV, PMIN, PMAX)
 BIOME_MOIST_GAIN :: f32(0.3)
 // Snowline with slope shedding (slice 3): above the wandering line,
