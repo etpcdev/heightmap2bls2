@@ -32,6 +32,7 @@ paint_wheel_step :: proc(size: int) -> int {
 ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
 ID_PAINT_FLAT :: 22
+ID_SEL_FEATHER :: 28
 ID_PROC_SEED  :: 23
 ID_PROC_SCALE :: 24
 ID_PROC_OCT   :: 25
@@ -122,6 +123,8 @@ paint_clear :: proc(app: ^App) {
 	app.painting = false
 	biome_clear(app)
 	bm_clear(app)
+	sel_reset(&app.sel_h)
+	sel_reset(&app.sel_c)
 }
 
 // biome_clear drops colour-layer edit state. Called from paint_clear and
@@ -480,6 +483,13 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.cm_img.rgba == nil {
 		return
 	}
+	sel_track_cursor(ui, r, &app.cm_img, .Colour)
+	// Selection tool armed: canvas drags select/move instead of painting.
+	// First (brush Size/Str boxes must not gate selection).
+	if app.sel_c.armed {
+		sel_canvas_handle(ui, app, r, .Colour)
+		return
+	}
 	if app.paint_size < PAINT_SIZE_MIN || app.paint_strength < PAINT_STR_MIN {
 		return
 	}
@@ -638,6 +648,10 @@ biome_cancel :: proc(app: ^App) {
 // biome_poll collects a finished worker (commit stays on the main
 // thread). Called once per frame next to refresh_voxel.
 biome_poll :: proc(app: ^App) {
+	// Esc hierarchy for selection state (re-docks when it consumes the
+	// key; see sel_esc_handle). Runs here because frame() owns Esc and
+	// this is the earliest per-frame hook owned by this file.
+	sel_esc_handle(app)
 	if !app.bm_busy {
 		return
 	}
@@ -1391,6 +1405,13 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.hm_img.rgba == nil {
 		return
 	}
+	sel_track_cursor(ui, r, &app.hm_img, .Height)
+	// Selection tool armed: canvas drags select/move instead of brush
+	// stamps. First (brush Size/Str boxes must not gate selection).
+	if app.sel_h.armed {
+		sel_canvas_handle(ui, app, r, .Height)
+		return
+	}
 	// Flat ignores strength (cleared Str box must not block it).
 	if app.paint_size < PAINT_SIZE_MIN {
 		return
@@ -1503,12 +1524,17 @@ paint_canvas :: proc(app: ^App, r: Rect) {
 	fw := int(math.floor(f32(app.hm_img.width) * scale))
 	fh := int(math.floor(f32(app.hm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+	sel_overlay(app, &app.hm_img, r, &app.sel_h, sel_h_drag)
 }
 
 // paint_cursor_overlay draws the brush ring around the mouse when it hovers
 // the canvas (radius = brush size in image px, scaled to screen).
 paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.hm_img.rgba == nil {
+		return
+	}
+	// Selection tool armed: no brush ring (drags select, not paint).
+	if app.sel_h.armed {
 		return
 	}
 	inner := paint_canvas_inner(r)
@@ -1542,6 +1568,9 @@ bm_canvas :: proc(app: ^App, r: Rect) {
 	fw := int(math.floor(f32(app.bm_img.width) * scale))
 	fh := int(math.floor(f32(app.bm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+	if app.colour_source == .Biome {
+		sel_overlay(app, &app.bm_img, r, &app.sel_c, sel_c_drag)
+	}
 }
 
 // biome_canvas draws the editable colormap fitted into the canvas rect.
@@ -1557,11 +1586,18 @@ biome_canvas :: proc(app: ^App, r: Rect) {
 	fw := int(math.floor(f32(app.cm_img.width) * scale))
 	fh := int(math.floor(f32(app.cm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
+	if app.colour_source == .File {
+		sel_overlay(app, &app.cm_img, r, &app.sel_c, sel_c_drag)
+	}
 }
 
 // biome_cursor_overlay draws the brush ring for the colour canvas.
 biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.cm_img.rgba == nil {
+		return
+	}
+	// Selection tool armed: no brush ring (drags select, not paint).
+	if app.sel_c.armed {
 		return
 	}
 	inner := paint_canvas_inner(r)
@@ -1661,6 +1697,764 @@ biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
 	}
 	return yy
 }
+// ---------------------------------------------------------------------------
+// Selection editor (roadmap "Image editing tools"; contract in select.odin)
+// ---------------------------------------------------------------------------
+// UI worker owns the tool block, canvas drag routing, overlay and
+// shortcuts below. The sel_h_*/sel_c_* grid ops live in sel_height.odin
+// / sel_colour.odin (undo snapshot, cut-hole fill, texture reupload and
+// seq bump all happen inside the real ops). Drags route into the core
+// mask geometry in select.odin.
+
+SEL_FEATHER_MAX :: 64 // edge softness in px, baked into float weights at capture
+SEL_CANVAS_RESERVE :: 220 // colour-tab canvas reserve: controls scroll above it
+
+// Per-target canvas drag state (file-local: the App struct is main-agent
+// owned, so live drag/move flags live here, one set per paint target).
+sel_h_drag: bool
+sel_h_move: bool
+sel_h_grab_dx: int // press offset into the float (move keeps the grab point)
+sel_h_grab_dy: int
+sel_c_drag: bool
+sel_c_move: bool
+sel_c_grab_dx: int
+sel_c_grab_dy: int
+sel_frame: int // overlay animation counter (marching-ants phase source)
+sel_prev_open: bool // editor open last frame (Esc undock-edge detector)
+sel_h_cur_x: int // last on-canvas cursor pixel (paste-at-cursor target)
+sel_h_cur_y: int
+sel_c_cur_x: int
+sel_c_cur_y: int
+
+// (real sel_h_* grid ops live in sel_height.odin)
+
+// (real sel_c_* grid ops live in sel_colour.odin)
+
+// sel_stop_drag clears live canvas state for a target (tool switch, source
+// switch, Esc disarm).
+sel_stop_drag :: proc(t: Sel_Target) {
+	if t == .Height {
+		sel_h_drag = false
+		sel_h_move = false
+	} else {
+		sel_c_drag = false
+		sel_c_move = false
+	}
+}
+
+// sel_float_at reports whether image point (x, y) lands inside the float.
+sel_float_at :: proc(s: ^Selection, x, y: int) -> bool {
+	if !s.floating {
+		return false
+	}
+	return x >= s.fx && x < s.fx + s.fw && y >= s.fy && y < s.fy + s.fh
+}
+
+// sel_track_cursor records the last on-canvas pixel per target so Paste
+// can drop the float at the cursor even from brush mode (armed handlers
+// may never run). Clamped on use; per-target so Height/Colour never mix.
+sel_track_cursor :: proc(ui: ^UI, r: Rect, g: ^hm.ImageRGBA, t: Sel_Target) {
+	if g.rgba == nil {
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(g, inner)
+	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
+	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
+	if px < 0 || py < 0 || px >= g.width || py >= g.height {
+		return
+	}
+	if t == .Height {
+		sel_h_cur_x = px
+		sel_h_cur_y = py
+	} else {
+		sel_c_cur_x = px
+		sel_c_cur_y = py
+	}
+}
+
+// sel_guard reports whether a selection op may run: the grid must exist,
+// and colour ops are refused while the biome worker runs (mirrors the
+// Auto-biome "biome paint running (Cancel first)" pattern). Sets status.
+sel_guard :: proc(app: ^App, t: Sel_Target) -> bool {
+	g := sel_grid_ptr(app, t)
+	if g.rgba == nil {
+		if t == .Height {
+			app.status = "selection needs a heightmap"
+		} else if app.colour_source == .Biome {
+			app.status = "selection needs a biome layer (Auto-biome first)"
+		} else {
+			app.status = "selection needs a colormap"
+		}
+		app.status_ok = false
+		return false
+	}
+	if t == .Colour && app.bm_busy {
+		app.status = "biome paint running (Cancel first)"
+		app.status_ok = false
+		return false
+	}
+	return true
+}
+
+sel_do_capture :: proc(app: ^App, t: Sel_Target, cut: bool) {
+	if !sel_guard(app, t) {
+		return
+	}
+	ok := sel_h_capture(app, cut) if t == .Height else sel_c_capture(app, cut)
+	if ok {
+		if cut {
+			app.status = "cut - drag inside float to move, Enter stamps"
+		} else {
+			app.status = "copied - drag inside float to move, Enter stamps"
+		}
+		app.status_ok = true
+	} else {
+		app.status = "nothing selected - drag a selection first"
+		app.status_ok = false
+	}
+}
+
+sel_do_stamp :: proc(app: ^App, t: Sel_Target) {
+	if !sel_guard(app, t) {
+		return
+	}
+	ok := sel_h_stamp(app) if t == .Height else sel_c_stamp(app)
+	if ok {
+		app.status = "stamped - Generate uses edited grid"
+		app.status_ok = true
+	} else {
+		app.status = "nothing to stamp (cut/copy first)"
+		app.status_ok = false
+	}
+}
+
+sel_do_delete :: proc(app: ^App, t: Sel_Target) {
+	if !sel_guard(app, t) {
+		return
+	}
+	ok := sel_h_delete(app) if t == .Height else sel_c_delete(app)
+	if ok {
+		app.status = "selection deleted"
+		app.status_ok = true
+	} else {
+		app.status = "nothing selected - drag a selection first"
+		app.status_ok = false
+	}
+}
+
+// sel_do_cancel drops the float but keeps the mask (Esc step 1); with no
+// float it clears the mask (Esc step 2), so the button always converges.
+sel_do_cancel :: proc(app: ^App, t: Sel_Target) {
+	s := sel_target_sel(app, t)
+	if s.floating {
+		if t == .Height {
+			sel_h_cancel(app)
+		} else {
+			sel_c_cancel(app)
+		}
+		app.status = "float cancelled (mask kept)"
+		app.status_ok = true
+	} else if s.active {
+		sel_deselect(s)
+		app.status = "selection cleared"
+		app.status_ok = true
+	} else {
+		app.status = "nothing to cancel"
+		app.status_ok = false
+	}
+}
+
+// sel_do_paste drops the existing float at the cursor and arms the Move
+// tool, so pasting is always visible (a copy held in place over identical
+// content otherwise reads as "nothing happened"). Floats live in-app
+// only, never touch the clipboard.
+sel_do_paste :: proc(app: ^App, t: Sel_Target) {
+	if !sel_guard(app, t) {
+		return
+	}
+	s := sel_target_sel(app, t)
+	g := sel_grid_ptr(app, t)
+	if s.floating && s.fw > 0 && s.fh > 0 {
+		cx := sel_h_cur_x if t == .Height else sel_c_cur_x
+		cy := sel_h_cur_y if t == .Height else sel_c_cur_y
+		s.fx = clamp(cx - s.fw / 2, -s.fw + 1, g.width - 1)
+		s.fy = clamp(cy - s.fh / 2, -s.fh + 1, g.height - 1)
+		s.kind = .Move
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "pasted at cursor - drag to move, Enter stamps"
+		app.status_ok = true
+	} else {
+		app.status = "nothing to paste"
+		app.status_ok = false
+	}
+}
+
+sel_do_all :: proc(app: ^App, t: Sel_Target) {
+	if !sel_guard(app, t) {
+		return
+	}
+	g := sel_grid_ptr(app, t)
+	s := sel_target_sel(app, t)
+	sel_select_all(s, g.width, g.height)
+	app.status = "selected all"
+	app.status_ok = true
+}
+
+sel_do_invert :: proc(app: ^App, t: Sel_Target) {
+	if !sel_guard(app, t) {
+		return
+	}
+	s := sel_target_sel(app, t)
+	if !s.active {
+		app.status = "nothing to invert"
+		app.status_ok = false
+		return
+	}
+	sel_invert(s)
+	app.status = "selection inverted"
+	app.status_ok = true
+}
+
+sel_do_none :: proc(app: ^App, t: Sel_Target) {
+	s := sel_target_sel(app, t)
+	if !s.active && !s.floating {
+		app.status = "nothing selected"
+		app.status_ok = false
+		return
+	}
+	sel_deselect(s)
+	app.status = "selection cleared"
+	app.status_ok = true
+}
+
+// sel_tool_block draws the Select section for one tab (Height drives
+// sel_h_*, Colour drives sel_c_* on the active source grid). Returns the y
+// below the block. 24px rows on the 30px rhythm + a 20px status line.
+sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> int {
+	yy := y
+	s := sel_target_sel(app, t)
+	draw_label("Select", r.x + 8, yy + 4, col_text_dim)
+	yy += 20
+
+	// Tool row: Box / Ellipse / Lasso / Move arm the tool, Brush disarms.
+	tool_names := [5]string{"Box", "Ellipse", "Lasso", "Move", "Brush"}
+	tool_w := (r.w - 16 - 16) / 5
+	for i in 0 ..< 5 {
+		b := Rect{x = r.x + 8 + i * (tool_w + 4), y = yy, w = tool_w, h = 24}
+		on := false
+		if i < 4 {
+			on = s.armed && s.kind == Sel_Kind(i + 1)
+		} else {
+			on = !s.armed
+		}
+		bg := col_accent if on else col_field_bg
+		fg := col_white if on else col_text_dim
+		if button(ui, b, tool_names[i], bg, fg) {
+			if i < 4 {
+				s.kind = Sel_Kind(i + 1)
+				s.armed = true
+				sel_stop_drag(t)
+				if Sel_Kind(i + 1) == .Move {
+					app.status = "move - drag inside the float (V)"
+				} else {
+					app.status = strings.clone(fmt.tprintf("select: %s - drag on the canvas", tool_names[i]))
+				}
+				app.status_ok = true
+			} else {
+				s.kind = .None
+				s.armed = false
+				sel_stop_drag(t)
+				app.status = "brush mode - drag paints"
+				app.status_ok = true
+			}
+		}
+	}
+	yy += 30
+
+	// Mode row: how the next drag combines with the existing mask.
+	op_names := [4]string{"Replace", "Add", "Sub", "Inter"}
+	for i in 0 ..< 4 {
+		b := Rect{x = r.x + 8 + i * (tool_w + 4), y = yy, w = tool_w, h = 24}
+		on := s.op == Sel_Op(i)
+		bg := col_accent if on else col_field_bg
+		fg := col_white if on else col_text_dim
+		if button(ui, b, op_names[i], bg, fg) {
+			s.op = Sel_Op(i)
+		}
+	}
+	yy += 30
+
+	old_feather := s.feather
+	paint_slider_row(ui, "Feather", &s.feather, ID_SEL_FEATHER, Rect{x = r.x + 8, y = yy, w = r.w - 16, h = 24}, 0, SEL_FEATHER_MAX, 64)
+	if s.feather != old_feather && s.floating && s.float_m != nil {
+		// Live re-soften: the pending float (re)grows under the new
+		// radius, so Feather visibly works after cut/copy too.
+		sel_rebake(app, t)
+	}
+	yy += 30
+
+	// Action rows: Cut / Copy / Paste, then Stamp / Cancel / Delete.
+	act_names := [3]string{"Cut", "Copy", "Paste"}
+	act_w := (r.w - 16 - 8) / 3
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
+		if button(ui, b, act_names[i], col_field_bg, col_text) {
+			if i == 0 {
+				sel_do_capture(app, t, true)
+			} else if i == 1 {
+				sel_do_capture(app, t, false)
+			} else {
+				sel_do_paste(app, t)
+			}
+		}
+	}
+	yy += 30
+	fin_names := [3]string{"Stamp", "Cancel", "Delete"}
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
+		// Stamp glows orange while a float is pending (paste/cut) so
+		// the next step is obvious.
+		hilite := i == 0 && s.floating
+		bg := col_warn if hilite else col_field_bg
+		fg := col_white if hilite else col_text
+		if button(ui, b, fin_names[i], bg, fg) {
+			if i == 0 {
+				sel_do_stamp(app, t)
+			} else if i == 1 {
+				sel_do_cancel(app, t)
+			} else {
+				sel_do_delete(app, t)
+			}
+		}
+	}
+	yy += 30
+
+	// All / Invert / None row.
+	set_names := [3]string{"All", "Invert", "None"}
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
+		if button(ui, b, set_names[i], col_field_bg, col_text) {
+			if i == 0 {
+				sel_do_all(app, t)
+			} else if i == 1 {
+				sel_do_invert(app, t)
+			} else {
+				sel_do_none(app, t)
+			}
+		}
+	}
+	yy += 30
+
+	// Status line: selection WxH + float size/offset.
+	found, x0, y0, x1, y1 := sel_mask_bbox(s)
+	if s.floating {
+		if found {
+			draw_label(fmt.tprintf("sel %dx%d - float %dx%d at %d,%d", x1 - x0 + 1, y1 - y0 + 1, s.fw, s.fh, s.fx, s.fy), r.x + 8, yy, col_text)
+		} else {
+			draw_label(fmt.tprintf("float %dx%d at %d,%d", s.fw, s.fh, s.fx, s.fy), r.x + 8, yy, col_text)
+		}
+	} else if found {
+		draw_label(fmt.tprintf("sel %dx%d", x1 - x0 + 1, y1 - y0 + 1), r.x + 8, yy, col_text)
+	} else if s.active {
+		draw_label("sel active (empty)", r.x + 8, yy, col_text_dim)
+	} else {
+		draw_label("no selection", r.x + 8, yy, col_text_dim)
+	}
+	yy += 20
+	draw_label("V move - M box - L lasso - Enter stamp - arrows nudge", r.x + 8, yy, col_text_dim)
+	yy += 16
+	return yy
+}
+
+// sel_canvas_handle runs one frame of the canvas selection state machine
+// over r for target t (Height tab calls it from paint_handle, Colour tab
+// from biome_handle / the Biome view). Press-inside-float moves it (fx/fy
+// live, no grid writes); press outside discards the float with a status
+// note and starts a new selection drag; release closes the drag.
+sel_canvas_handle :: proc(ui: ^UI, app: ^App, r: Rect, t: Sel_Target) {
+	g := sel_grid_ptr(app, t)
+	if g.rgba == nil {
+		return
+	}
+	s := sel_target_sel(app, t)
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(g, inner)
+	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
+	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
+	valid := px >= 0 && py >= 0 && px < g.width && py < g.height
+	dragging := &sel_h_drag if t == .Height else &sel_c_drag
+	moving := &sel_h_move if t == .Height else &sel_c_move
+	if valid {
+		if t == .Height {
+			sel_h_cur_x = px
+			sel_h_cur_y = py
+		} else {
+			sel_c_cur_x = px
+			sel_c_cur_y = py
+		}
+	}
+
+	if ui.mouse_clicked && valid {
+		if s.armed && s.kind == .Move {
+			// Move tool: only the float is draggable; anything else is
+			// a no-op so the float is never lost to a stray click.
+			if sel_float_at(s, px, py) {
+				moving^ = true
+				if t == .Height {
+					sel_h_grab_dx = px - s.fx
+					sel_h_grab_dy = py - s.fy
+				} else {
+					sel_c_grab_dx = px - s.fx
+					sel_c_grab_dy = py - s.fy
+				}
+			} else {
+				app.status = "Move: drag inside the float (Esc drops it)"
+				app.status_ok = false
+			}
+			return
+		}
+		if t == .Colour && app.bm_busy {
+			app.status = "biome paint running (Cancel first)"
+			app.status_ok = false
+			return
+		}
+		if sel_float_at(s, px, py) {
+			moving^ = true
+			if t == .Height {
+				sel_h_grab_dx = px - s.fx
+				sel_h_grab_dy = py - s.fy
+			} else {
+				sel_c_grab_dx = px - s.fx
+				sel_c_grab_dy = py - s.fy
+			}
+		} else {
+			if s.floating {
+				if t == .Height {
+					sel_h_cancel(app)
+				} else {
+					sel_c_cancel(app)
+				}
+				app.status = "float discarded - new selection started"
+				app.status_ok = true
+			}
+			if t == .Height {
+				sel_h_drag_begin(app, px, py)
+			} else {
+				sel_c_drag_begin(app, px, py)
+			}
+			dragging^ = true
+		}
+	} else if ui.mouse_down && (dragging^ || moving^) {
+		cx := clamp(px, 0, g.width - 1)
+		cy := clamp(py, 0, g.height - 1)
+		if moving^ {
+			gdx := sel_h_grab_dx if t == .Height else sel_c_grab_dx
+			gdy := sel_h_grab_dy if t == .Height else sel_c_grab_dy
+			s.fx = clamp(cx - gdx, -s.fw + 1, g.width - 1)
+			s.fy = clamp(cy - gdy, -s.fh + 1, g.height - 1)
+		} else {
+			if t == .Height {
+				sel_h_drag_update(app, cx, cy)
+			} else {
+				sel_c_drag_update(app, cx, cy)
+			}
+		}
+	}
+	if !ui.mouse_down && (dragging^ || moving^) {
+		was_drag := dragging^
+		dragging^ = false
+		moving^ = false
+		if was_drag {
+			if t == .Height {
+				sel_h_drag_finish(app)
+			} else {
+				sel_c_drag_finish(app)
+			}
+			found, x0, y0, x1, y1 := sel_mask_bbox(s)
+			if found {
+				app.status = strings.clone(fmt.tprintf("selected %dx%d (cut/copy to float)", x1 - x0 + 1, y1 - y0 + 1))
+				app.status_ok = true
+			} else {
+				app.status = "selection empty"
+				app.status_ok = false
+			}
+		}
+	}
+}
+
+// sel_dash_h / sel_dash_v draw one dashed edge (marching ants). bbox-only:
+// O(perimeter), never a full-mask trace, so 4033px canvases stay cheap.
+sel_dash_h :: proc(x0, x1, y, phase: int, color: rl.Color) {
+	DASH :: 7
+	GAP :: 5
+	PER := DASH + GAP
+	if x1 < x0 {
+		return
+	}
+	x := x0 - phase % PER
+	for x < x1 {
+		s0 := max(x, x0)
+		s1 := min(x + DASH, x1)
+		if s1 > s0 {
+			rl.DrawRectangle(c.int(s0), c.int(y - 1), c.int(s1 - s0), 2, color)
+		}
+		x += PER
+	}
+}
+
+sel_dash_v :: proc(x0, y0, y1, phase: int, color: rl.Color) {
+	DASH :: 7
+	GAP :: 5
+	PER := DASH + GAP
+	if y1 < y0 {
+		return
+	}
+	y := y0 - phase % PER
+	for y < y1 {
+		s0 := max(y, y0)
+		s1 := min(y + DASH, y1)
+		if s1 > s0 {
+			rl.DrawRectangle(c.int(x0 - 1), c.int(s0), 2, c.int(s1 - s0), color)
+		}
+		y += PER
+	}
+}
+
+// sel_overlay draws the selection indication over a canvas: animated
+// dashed bbox (white), the live drag outline while dragging (rect /
+// ellipse / lasso each draw their own shape), and the float ghost at
+// (fx, fy) (warm dashes, distinct from the mask). Everything is
+// bbox-limited for perf. Callers gate on the visible source grid.
+// (No dimmed exterior: dimming the unselected area read as the preview
+// shrinking — user verdict.)
+sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live: bool) {
+	if img.rgba == nil {
+		return
+	}
+	if !s.active && !s.floating && !live {
+		return
+	}
+	sel_frame += 1
+	phase := sel_frame / 4 % 12
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(img, inner)
+	found, x0, y0, x1, y1 := sel_mask_bbox(s)
+	if found {
+		bx0 := int(ox + f32(x0) * scale)
+		by0 := int(oy + f32(y0) * scale)
+		bx1 := int(ox + f32(x1 + 1) * scale)
+		by1 := int(oy + f32(y1 + 1) * scale)
+		sel_dash_h(bx0, bx1, by0, phase, col_white)
+		sel_dash_h(bx0, bx1, by1, phase, col_white)
+		sel_dash_v(bx0, by0, by1, phase, col_white)
+		sel_dash_v(bx1, by0, by1, phase, col_white)
+	}
+	if live && len(s.path) > 1 {
+		if s.kind == .Lasso {
+			for i in 1 ..< len(s.path) {
+				ax := int(ox + (f32(s.path[i-1][0]) + 0.5) * scale)
+				ay := int(oy + (f32(s.path[i-1][1]) + 0.5) * scale)
+				bx := int(ox + (f32(s.path[i][0]) + 0.5) * scale)
+				by := int(oy + (f32(s.path[i][1]) + 0.5) * scale)
+				rl.DrawLine(c.int(ax), c.int(ay), c.int(bx), c.int(by), col_white)
+			}
+		} else {
+			// Rect / Ellipse: anchor is path[0], cursor is path[1].
+			ax0 := min(s.path[0][0], s.path[1][0])
+			ay0 := min(s.path[0][1], s.path[1][1])
+			ax1 := max(s.path[0][0], s.path[1][0])
+			ay1 := max(s.path[0][1], s.path[1][1])
+			lx0 := int(ox + f32(ax0) * scale)
+			ly0 := int(oy + f32(ay0) * scale)
+			lx1 := int(ox + f32(ax1 + 1) * scale)
+			ly1 := int(oy + f32(ay1 + 1) * scale)
+			if s.kind == .Ellipse {
+				// Polygonal ellipse outline through the drag bbox.
+				cx := (f32(lx0) + f32(lx1)) / 2
+				cy := (f32(ly0) + f32(ly1)) / 2
+				rx := (f32(lx1) - f32(lx0)) / 2
+				ry := (f32(ly1) - f32(ly0)) / 2
+				segs := 48
+				px := cx + rx
+				py := cy
+				for i in 1 ..= segs {
+					a := 2 * math.PI * f64(i) / f64(segs)
+					qx := cx + rx * f32(math.cos(a))
+					qy := cy + ry * f32(math.sin(a))
+					rl.DrawLine(c.int(px), c.int(py), c.int(qx), c.int(qy), col_white)
+					px = qx
+					py = qy
+				}
+			} else {
+				sel_dash_h(lx0, lx1, ly0, phase, col_white)
+				sel_dash_h(lx0, lx1, ly1, phase, col_white)
+				sel_dash_v(lx0, ly0, ly1, phase, col_white)
+				sel_dash_v(lx1, ly0, ly1, phase, col_white)
+			}
+		}
+	}
+	if s.floating && s.fw > 0 && s.fh > 0 {
+		fx0 := int(ox + f32(s.fx) * scale)
+		fy0 := int(oy + f32(s.fy) * scale)
+		fx1 := int(ox + f32(s.fx + s.fw) * scale)
+		fy1 := int(oy + f32(s.fy + s.fh) * scale)
+		sel_dash_h(fx0, fx1, fy0, phase, col_warn)
+		sel_dash_h(fx0, fx1, fy1, phase, col_warn)
+		sel_dash_v(fx0, fy0, fy1, phase, col_warn)
+		sel_dash_v(fx1, fy0, fy1, phase, col_warn)
+	}
+}
+
+// sel_shortcuts polls the selection keys for the visible tab. Runs
+// alongside the existing frame() shortcuts (Ctrl+Z/Y untouched here) and
+// never while a text box is focused (typing wins). Make tab has no
+// selection: ignored there.
+sel_shortcuts :: proc(ui: ^UI, app: ^App) {
+	if ui.focus != 0 {
+		return
+	}
+	if app.paint_target == .Make {
+		return
+	}
+	t := Sel_Target.Height if app.paint_target == .Height else .Colour
+	s := sel_target_sel(app, t)
+	ctrl := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
+	if ctrl {
+		if rl.IsKeyPressed(rl.KeyboardKey.X) {
+			sel_do_capture(app, t, true)
+		} else if rl.IsKeyPressed(rl.KeyboardKey.C) {
+			sel_do_capture(app, t, false)
+		} else if rl.IsKeyPressed(rl.KeyboardKey.V) {
+			sel_do_paste(app, t)
+		} else if rl.IsKeyPressed(rl.KeyboardKey.D) {
+			sel_do_none(app, t)
+		} else if rl.IsKeyPressed(rl.KeyboardKey.A) {
+			sel_do_all(app, t)
+		}
+		return
+	}
+	alt := rl.IsKeyDown(rl.KeyboardKey.LEFT_ALT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_ALT)
+	if alt {
+		return
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) {
+		sel_do_stamp(app, t)
+	} else if rl.IsKeyPressed(rl.KeyboardKey.V) {
+		s.kind = .Move
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "move - drag inside the float"
+		app.status_ok = true
+	} else if rl.IsKeyPressed(rl.KeyboardKey.M) {
+		s.kind = .Rect
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "select: Box - drag on the canvas"
+		app.status_ok = true
+	} else if rl.IsKeyPressed(rl.KeyboardKey.L) {
+		s.kind = .Lasso
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "select: Lasso - drag on the canvas"
+		app.status_ok = true
+	} else if s.floating {
+		if !sel_guard(app, t) {
+			return
+		}
+		shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
+		step := 10 if shift else 1
+		if rl.IsKeyPressed(rl.KeyboardKey.LEFT) {
+			if t == .Height {
+				sel_h_nudge(app, -step, 0)
+			} else {
+				sel_c_nudge(app, -step, 0)
+			}
+		} else if rl.IsKeyPressed(rl.KeyboardKey.RIGHT) {
+			if t == .Height {
+				sel_h_nudge(app, step, 0)
+			} else {
+				sel_c_nudge(app, step, 0)
+			}
+		} else if rl.IsKeyPressed(rl.KeyboardKey.UP) {
+			if t == .Height {
+				sel_h_nudge(app, 0, -step)
+			} else {
+				sel_c_nudge(app, 0, -step)
+			}
+		} else if rl.IsKeyPressed(rl.KeyboardKey.DOWN) {
+			if t == .Height {
+				sel_h_nudge(app, 0, step)
+			} else {
+				sel_c_nudge(app, 0, step)
+			}
+		}
+	}
+}
+
+// sel_esc_handle implements the Esc hierarchy for selection state: cancel
+// float -> deselect -> disarm, and ONLY then does the undock stand.
+// frame() (gui.odin, not owned here) processes Esc before the editor pane
+// runs, so this is called from biome_poll: when Esc just undocked the
+// editor while selection state existed, one hierarchy step is consumed and
+// the editor re-docks (both resizes land in the same frame: no flicker).
+// Dropdowns keep precedence: their Esc closes the menu, the editor stays
+// open, no undock happens, and this sees nothing to do.
+sel_esc_handle :: proc(app: ^App) {
+	was_open := sel_prev_open
+	sel_prev_open = app.paint_open
+	if !rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
+		return
+	}
+	if !was_open || app.paint_open {
+		return
+	}
+	tt := [2]Sel_Target{.Height, .Colour}
+	if app.paint_target != .Height {
+		tt[0], tt[1] = tt[1], tt[0]
+	}
+	for i in 0 ..< 2 {
+		s := sel_target_sel(app, tt[i])
+		if s.floating {
+			if tt[i] == .Height {
+				sel_h_cancel(app)
+			} else {
+				sel_c_cancel(app)
+			}
+			app.status = "float cancelled (mask kept)"
+			app.status_ok = true
+			paint_set_open(app, true)
+			sel_prev_open = true
+			return
+		}
+	}
+	for i in 0 ..< 2 {
+		s := sel_target_sel(app, tt[i])
+		if s.active {
+			sel_deselect(s)
+			app.status = "selection cleared"
+			app.status_ok = true
+			paint_set_open(app, true)
+			sel_prev_open = true
+			return
+		}
+	}
+	for i in 0 ..< 2 {
+		s := sel_target_sel(app, tt[i])
+		if s.armed {
+			s.armed = false
+			s.kind = .None
+			sel_stop_drag(tt[i])
+			app.status = "select tool off (brush mode)"
+			app.status_ok = true
+			paint_set_open(app, true)
+			sel_prev_open = true
+			return
+		}
+	}
+}
+
 paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	draw_rect(r, col_panel)
 	draw_rect_outline(r, col_border)
@@ -1688,6 +2482,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 	}
 	y += 30
+	// Selection shortcuts for the visible tab (Ctrl+X/C/V/D/A, Enter,
+	// arrows; no-op on Make, silent while a text box is focused).
+	sel_shortcuts(ui, app)
 	if app.paint_target == .Make {
 		make_tab(ui, app, r, y)
 		return
@@ -1763,6 +2560,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
 		}
 		y += 20
+		// Armed hint row is always drawn (empty when disarmed) so arming a
+		// tool never shifts the canvas below.
+		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_h.armed else "", r.x + 8, y, col_text_dim)
+		y += 20
+		y = sel_tool_block(ui, app, r, y, .Height)
 
 		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 		if canvas.h < 100 {
@@ -1786,7 +2588,14 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			fg = col_white
 		}
 		if button(ui, b, src_names[i], bg, fg) {
-			app.colour_source = Colour_Source(i)
+			// Switching grids drops the colour selection (contract: one
+			// Selection per source; a File-space mask must never stamp
+			// Biome pixels or vice versa).
+			if app.colour_source != Colour_Source(i) {
+				sel_deselect(&app.sel_c)
+				sel_stop_drag(.Colour)
+				app.colour_source = Colour_Source(i)
+			}
 		}
 	}
 	y += 30
@@ -1835,16 +2644,26 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		y += 30
 
-		// Theme folders (shared with the brush: picks the auto-biome base).
-		// The list takes a bounded region so the canvas keeps its room.
-		list_h := r.y + r.h - 8 - y - 240
-		y = biome_folders(ui, app, r, y, max(120, list_h))
+		// Theme folders in a small fixed scroll view; the select block
+		// and canvas are static below with exact reserves, so nothing
+		// moves and the canvas can never leave the window.
+		bavail := r.y + r.h - 8 - y
+		// Static stack below folders: select 236 + armed line 20.
+		y = biome_folders(ui, app, r, y, max(100, bavail - 256 - SEL_CANVAS_RESERVE))
+		y += 5 // breathing room between the folder scroll and the tools
+		y = sel_tool_block(ui, app, r, y, .Colour)
+		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
+		y += 20
 
 		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 		if canvas.h < 60 {
 			return
 		}
 		bm_canvas(app, canvas)
+		// Armed: drags on the Biome layer select/move instead of painting.
+		if app.sel_c.armed {
+			sel_canvas_handle(ui, app, canvas, .Colour)
+		}
 		return
 	}
 
@@ -1864,9 +2683,13 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
-	// Biome folders: 2-column picker under collapsible headers.
-	list_h := r.y + r.h - 8 - y - 30 - 20 - 240
-	y = biome_folders(ui, app, r, y, max(120, list_h))
+	// Biome folders in a small fixed scroll view; brush rows, select
+	// block and canvas are static below with exact reserves, so nothing
+	// moves and the canvas can never leave the window.
+	favail := r.y + r.h - 8 - y
+	// Static stack below folders: undo 30 + hint 20 + armed 20 + select 252.
+	y = biome_folders(ui, app, r, y, max(100, favail - 322 - SEL_CANVAS_RESERVE))
+	y += 5 // breathing room between the folder scroll and Undo row
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !biome_undo_op(app) {
@@ -1889,6 +2712,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	y += 30
 	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
 	y += 20
+	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
+	y += 20
+	y = sel_tool_block(ui, app, r, y, .Colour)
 
 	canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 	if canvas.h < 60 {
