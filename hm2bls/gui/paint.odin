@@ -1829,20 +1829,6 @@ sel_do_stamp :: proc(app: ^App, t: Sel_Target) {
 	}
 }
 
-sel_do_merge :: proc(app: ^App, t: Sel_Target) {
-	if !sel_guard(app, t) {
-		return
-	}
-	ok := sel_h_merge(app) if t == .Height else sel_c_merge(app)
-	if ok {
-		app.status = "merged - Generate uses edited grid"
-		app.status_ok = true
-	} else {
-		app.status = "nothing to merge (cut/copy first)"
-		app.status_ok = false
-	}
-}
-
 sel_do_delete :: proc(app: ^App, t: Sel_Target) {
 	if !sel_guard(app, t) {
 		return
@@ -2019,21 +2005,18 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		}
 	}
 	yy += 30
-	fin_names := [4]string{"Stamp", "Merge", "Cancel", "Delete"}
-	fin_w := (r.w - 16 - 12) / 4
-	for i in 0 ..< 4 {
-		b := Rect{x = r.x + 8 + i * (fin_w + 4), y = yy, w = fin_w, h = 24}
-		// Stamp and Merge glow orange while a float is pending
-		// (paste/cut) so the next step is obvious.
-		hilite := (i == 0 || i == 1) && s.floating
+	fin_names := [3]string{"Stamp", "Cancel", "Delete"}
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
+		// Stamp glows orange while a float is pending (paste/cut) so
+		// the next step is obvious.
+		hilite := i == 0 && s.floating
 		bg := col_warn if hilite else col_field_bg
 		fg := col_white if hilite else col_text
 		if button(ui, b, fin_names[i], bg, fg) {
 			if i == 0 {
 				sel_do_stamp(app, t)
 			} else if i == 1 {
-				sel_do_merge(app, t)
-			} else if i == 2 {
 				sel_do_cancel(app, t)
 			} else {
 				sel_do_delete(app, t)
@@ -2074,7 +2057,7 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		draw_label("no selection", r.x + 8, yy, col_text_dim)
 	}
 	yy += 20
-	draw_label("V move - M box - L lasso - Enter stamp - Sh+Enter merge - arrows nudge", r.x + 8, yy, col_text_dim)
+	draw_label("V move - M box - L lasso - Enter stamp - arrows nudge", r.x + 8, yy, col_text_dim)
 	yy += 16
 	return yy
 }
@@ -2351,12 +2334,7 @@ sel_shortcuts :: proc(ui: ^UI, app: ^App) {
 		return
 	}
 	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) {
-		shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
-		if shift {
-			sel_do_merge(app, t)
-		} else {
-			sel_do_stamp(app, t)
-		}
+		sel_do_stamp(app, t)
 	} else if rl.IsKeyPressed(rl.KeyboardKey.V) {
 		s.kind = .Move
 		s.armed = true
