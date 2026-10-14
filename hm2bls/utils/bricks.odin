@@ -191,6 +191,233 @@ modter_layered_wedges :: proc(heights: []int, w, h: int, allocator := context.al
 	return wedge_angle
 }
 
+// modter_grid_at reads one height cell (ok = false outside the map).
+modter_grid_at :: proc(hs: []int, w, h, col, row: int) -> (v: int, ok: bool) {
+	if col < 0 || col >= w || row < 0 || row >= h {
+		return 0, false
+	}
+	return hs[row*w+col], true
+}
+
+// modter_flat_class_of maps a surface height to its flat-top height class
+// (full step when level, else the fractional piece matching the remainder).
+modter_flat_class_of :: proc(sz, step, unit, hv: int) -> int {
+	rem := hv % step
+	if rem == 0 {
+		return MT_HFULL
+	}
+	if class := modter_class_for_units(sz, rem / unit); class >= 0 {
+		return class
+	}
+	return MT_HFULL
+}
+
+// modter_full_topkinds runs the ModTerFull autotile candidate selection
+// (pass 1 + the CA pocket pass) as a pure function of the surface grid:
+// flat -> fractional/full cube; exactly one lower cardinal with a
+// piece-sized drop -> ramp; no lower cardinals + one exactly-low diagonal
+// -> CB pit bevel; perpendicular lower pair + lower diagonal forming a
+// convex corner with uniform toe height -> CC (closed pyramid), wedge
+// where CC doesn't ship (4x sub-step); CA owns level-pair pockets (facing
+// the heaviest relief); anything else -> flat cube. Shared by the
+// pipeline (which then runs the landing/flank + chain-breaking refines)
+// and the flora estimate (sloped-cell mask), so both agree on the
+// candidates. The refines only downgrade to cubes, so the mask over-covers
+// exactly the downgraded set (small; measured per case).
+// Caller owns the four returned arrays (parallel to heights).
+modter_full_topkinds :: proc(
+	heights: []int, w, h: int,
+	full_size: int,
+	pieces: ^ModTer_Pieces,
+	allocator := context.allocator,
+) -> (
+	kind: []u8,
+	cls: []int,
+	angle: []int,
+	variant: []u8,
+) {
+	sz := full_size
+	step := modter_step(sz)
+	unit := modter_unit(sz)
+	kind = make([]u8, w*h, allocator)
+	cls = make([]int, w*h, allocator)
+	angle = make([]int, w*h, allocator)
+	variant = make([]u8, w*h, allocator)
+	for row in 0 ..< h {
+		for col in 0 ..< w {
+			idx := row * w + col
+			hv := heights[idx]
+			flat := modter_flat_class_of(sz, step, unit, hv)
+			ndirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+			// gather lower cardinals
+			lxs := [4]int{0, 0, 0, 0}
+			lys := [4]int{0, 0, 0, 0}
+			lcount := 0
+			for d in ndirs {
+				nv, ok := modter_grid_at(heights, w, h, col+d[0], row+d[1])
+				if !ok || nv >= hv {
+					continue
+				}
+				lxs[lcount], lys[lcount] = d[0], d[1]
+				lcount += 1
+			}
+			placed := false
+			if lcount == 1 {
+				nv, _ := modter_grid_at(heights, w, h, col+lxs[0], row+lys[0])
+				if class := modter_class_for_units(sz, (hv-nv)/unit); class >= 0 {
+					kind[idx] = MT_RAMP
+					cls[idx] = class
+					angle[idx] = modter_ramp_angle(lxs[0], lys[0])
+					placed = true
+				}
+			} else if lcount == 0 {
+				// Diagonal pit: all cardinals high/level (established by
+				// lcount == 0, OOB counting as high), one diagonal
+				// exactly low. CB (closed concave fill, no backing)
+				// bevels the pit corner. First qualifying diagonal wins
+				// (deterministic loop order).
+				diags0 := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
+				for d in diags0 {
+					dv, dok := modter_grid_at(heights, w, h, col+d[0], row+d[1])
+					if !dok {
+						continue
+					}
+					if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
+						if pieces.corners[MT_CB][class].ui_name == "" {
+							continue
+						}
+						kind[idx] = MT_CORNER
+						variant[idx] = MT_CB
+						cls[idx] = class
+						angle[idx] = modter_wedge_angle(d[0], d[1])
+						placed = true
+						break
+					}
+				}
+			} else if lcount == 2 {
+				// perpendicular pair -> outside diagonal between them
+				ax, ay := lxs[0], lys[0]
+				bx, by := lxs[1], lys[1]
+				if (ax != 0 && by != 0) || (ay != 0 && bx != 0) {
+					dx := ax + bx // one addend is 0: the diagonal x sign
+					dy := ay + by // one addend is 0: the diagonal y sign
+					dv, dok := modter_grid_at(heights, w, h, col+dx, row+dy)
+					// inner cardinals continue the plateau (or map air)
+					iv1, iok1 := modter_grid_at(heights, w, h, col-dx, row)
+					iv2, iok2 := modter_grid_at(heights, w, h, col, row-dy)
+					inner_ok := (!iok1 || iv1 >= hv) && (!iok2 || iv2 >= hv)
+					// strict uniform toe: both outside cardinals and the
+					// diagonal sit exactly at the toe plane. The two
+					// cardinals are in-bounds lower by construction, so
+					// a qualifying diagonal is real lower terrain too —
+					// map-corner cells (all outside out-of-bounds) can
+					// never qualify and stay cubes.
+					av, aok := modter_grid_at(heights, w, h, col+dx, row)
+					bv, bok := modter_grid_at(heights, w, h, col, row+dy)
+					if dok && aok && bok && inner_ok && av == dv && bv == dv {
+						if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
+							// CC owns the convex trigger (closed pyramid,
+							// no backing, full-width toe edges); the
+							// wedge stays for depths CC doesn't ship
+							// (4x sub-step). CA is benched (dominated).
+							if pieces.corners[MT_CC][class].ui_name != "" {
+								kind[idx] = MT_CORNER
+								variant[idx] = MT_CC
+								cls[idx] = class
+								angle[idx] = modter_wedge_angle(dx, dy)
+								placed = true
+							} else {
+								kind[idx] = MT_WEDGE
+								cls[idx] = class
+								angle[idx] = modter_wedge_angle(dx, dy)
+								placed = true
+							}
+						}
+					}
+				}
+			}
+			if !placed {
+				kind[idx] = MT_CUBE
+				cls[idx] = flat
+				angle[idx] = 0
+			}
+		}
+	}
+
+	// --- CA pocket pass (never-candidates only): flat-bound cells whose
+	// two far cardinals are level cube/CB tops and at least one
+	// in-bounds near cell (cardinal or diagonal) is lower get the
+	// tetra tip facing the heaviest relief. In-game testing puts CA
+	// (not CD) on pockets: its slope faces the relief. CA's open faces
+	// sit against the pocket; its open half-bottom needs solid below
+	// (filler or a backing cube, like wedges). Runs before the ramp
+	// refine; CA tops are NOT mates (open faces, like wedges), so
+	// refine rejects mating with them and the single pass stays
+	// cascade-free: CA cells are terminal and downgrades only produce
+	// cubes.
+	for row in 0 ..< h {
+		for col in 0 ..< w {
+			idx := row * w + col
+			if kind[idx] != MT_CUBE {
+				continue
+			}
+			hv := heights[idx]
+			diags := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
+			best_dx, best_dy, best_class, best_score := 0, 0, -1, -1
+			for d in diags {
+				dx, dy := d[0], d[1]
+				// far (level) pair: in-bounds, level, flat-topped
+				// (cubes, or CB fills whose full faces meet our top
+				// edges exactly like cube walls)
+				n1, o1 := modter_grid_at(heights, w, h, col-dx, row)
+				n2, o2 := modter_grid_at(heights, w, h, col, row-dy)
+				if !o1 || !o2 || n1 != hv || n2 != hv {
+					continue
+				}
+				n1k := kind[row*w+col-dx]
+				n1v := variant[row*w+col-dx]
+				n2k := kind[(row-dy)*w+col]
+				n2v := variant[(row-dy)*w+col]
+				n1ok := n1k == MT_CUBE || (n1k == MT_CORNER && n1v == MT_CB)
+				n2ok := n2k == MT_CUBE || (n2k == MT_CORNER && n2v == MT_CB)
+				if !n1ok || !n2ok {
+					continue
+				}
+				// relief score: how many near-trio cells are lower
+				score := 0
+				du_best := -1
+				trio := [3][2]int{{dx, 0}, {0, dy}, {dx, dy}}
+				for t in trio {
+					tv, tok := modter_grid_at(heights, w, h, col+t[0], row+t[1])
+					if tok && tv < hv {
+						score += 1
+						if du := (hv - tv) / unit; du > du_best {
+							du_best = du
+						}
+					}
+				}
+				if du_best < 0 {
+					continue
+				}
+				if class := modter_class_for_units(sz, du_best); class >= 0 {
+					if pieces.corners[MT_CA][class].ui_name == "" {
+						continue
+					}
+					if score > best_score {
+						best_dx, best_dy, best_class, best_score = dx, dy, class, score
+					}
+				}
+			}
+			if best_score >= 0 {
+				kind[idx] = MT_CORNER
+				variant[idx] = MT_CA
+				cls[idx] = best_class
+				angle[idx] = modter_wedge_angle(best_dx, best_dy)
+			}
+		}
+	}
+	return kind, cls, angle, variant
+}
 // merge_ratio is how many small bricks fit across one large brick per axis.
 // The large brick merges ratio x ratio cells (pixels). All shipped presets
 // use 2x2; anything else (or a non-divisible pair) disables merging.

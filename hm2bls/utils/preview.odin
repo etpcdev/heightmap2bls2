@@ -22,6 +22,8 @@ Preview :: struct {
 	est_top:      int, // ...of which surface bricks (one per cell)
 	est_fill:     int, // ...of which gapfill filler below the surface
 	est_back:     int, // ...of which wedge/corner backing cubes (0 or Layered)
+	est_flora:    int, // extrapolated flora bricks at FULL res (0 when flora off)
+	flora_line_bytes: int, // mean measured flora line length (0 when est_flora == 0)
 	raw:          []ColorF, // raw colormap colours per cell (pre-mapping)
 	used_slots:   int, // distinct colorset slots hit by the mapping
 	dom:          [3]int, // top-3 slot indices by cell count (-1 when empty)
@@ -106,6 +108,10 @@ preview_compute :: proc(
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
 	modter_wedges: bool,
 	print_name: string,
+	flora: bool,
+	flora_biome: int,
+	flora_seed: u64,
+	flora_density: f32,
 	full_w, full_h: int,
 	hm_override := ImageRGBA{},
 	use_hm_override := false,
@@ -424,10 +430,49 @@ preview_compute :: proc(
 	est := top + fill + back
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
+	// Flora estimate (live preview): real biome_scatter over exact
+	// full-res heights, whole map when small else sampled windows
+	// extrapolated by area. Skipped entirely when flora is off (est_flora
+	// stays 0, so the terrain estimate reads exactly as before), and when
+	// the map exceeds the generation pixel guard (generate refuses those;
+	// nothing to predict, and the full-res rebuild would be huge).
+	est_flora, flora_lb := 0, 0
+	if flora && fw * fh <= MAX_PIXELS {
+		if preview_cancelled(cancel) {
+			return {}, false
+		}
+		// Exact full-res heights for the estimate: same source, dims and
+		// math as generate (shared finalize_heights), so the scatter sees
+		// the terrain it predicts. Load failures skip the flora part only.
+		fw_img: ImageRGBA
+		fw_ok := false
+		if (use_hm_override && hm_override.rgba != nil) {
+			fw_img = resize_image_rgba(hm_override, fw, fh)
+			fw_ok = fw_img.rgba != nil
+		} else {
+			fw_img, fw_ok = load_image_rgba(hm_path, i32(fw), i32(fh))
+		}
+		if fw_ok && fw_img.width == fw && fw_img.height == fh {
+			fh_heights, _ := heights_from_image_rgba(fw_img, context.temp_allocator)
+			finalize_heights(fh_heights, max_z, step, do_ground, preset, modter_size)
+			fe := flora_estimate(
+				fh_heights, fw, fh,
+				preset, modter_size,
+				&cs, bl_id, write_owner,
+				flora_biome, flora_seed, flora_density,
+				cancel,
+			)
+			est_flora, flora_lb = fe.bricks, fe.line_bytes
+		}
+		if fw_img.rgba != nil {
+			delete(fw_img.rgba)
+		}
+	}
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c, raw = out_raw,
 		est_bricks = est, est_top = top, est_fill = fill, est_back = back,
+		est_flora = est_flora, flora_line_bytes = flora_lb,
 		used_slots = used, dom = dom,
 		hist = hist, hmin = hmin, hmax = hmax,
 		hmean = f32(hsum) / f32(len(heights)),

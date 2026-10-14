@@ -34,6 +34,7 @@ ID_Z        :: 12
 ID_STEP     :: 13
 ID_BLID     :: 14
 ID_PRINT    :: 15
+ID_FLORA_DENSITY :: 16
 ID_PRESET   :: 22
 
 // Layout rhythm: labels occupy 18px above their box.
@@ -58,6 +59,8 @@ SLIDER_Z_MIN :: 10
 SLIDER_Z_MAX :: 1000
 SLIDER_STEP_MIN :: 1
 SLIDER_STEP_MAX :: 30
+SLIDER_FLORA_DENSITY_MIN :: 1
+SLIDER_FLORA_DENSITY_MAX :: 100
 
 DEFAULT_W :: 250
 DEFAULT_L :: 250
@@ -89,6 +92,8 @@ App :: struct {
 	gapfill:     bool,
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
+	flora:       bool, // flora post-process (trees & rocks, asset2bls)
+	flora_density: int, // flora thinning percent 1..100
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
@@ -146,7 +151,7 @@ App :: struct {
 	font:         rl.Font, // system monospace (see font.odin; ok=false = default)
 	font_ok:      bool,
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
-	est_break:    string, // live "top T · fill F · back B" split (sums to ~N)
+	est_break:    string, // live "top T · fill F · back B" split (sums to ~N; + "· flora L" when flora on)
 	stat_text:    string, // live "h min-max · mean · steep %" terrain stats
 	size_text:    string, // actual "name · X MiB" after Generate
 
@@ -171,7 +176,7 @@ App :: struct {
 	paint_redo:     [dynamic][]u8,
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
-	paint_target:   Paint_Target, // Height / Colour / Make tab in the editor
+	paint_target:   Paint_Target, // Height / Colour / Make / Flora tab in the editor
 	colour_source: Colour_Source, // File (loaded+painted grid) vs Biome (generated)
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
@@ -313,6 +318,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.gapfill = true
 	app.optimize = false
 	app.write_owner = false
+	app.flora = false
+	app.flora_density = 100
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -375,6 +382,8 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		modter_size = app.modter_size,
 		print_name = app.print_name,
 		pv_shade = app.pv_shade,
+		flora = app.flora,
+		flora_density = app.flora_density,
 	}
 }
 
@@ -410,6 +419,12 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.gapfill = s.gapfill
 	app.optimize = s.optimize
 	app.write_owner = s.write_owner
+	app.flora = s.flora
+	if s.flora_density >= 1 && s.flora_density <= 100 {
+		app.flora_density = s.flora_density
+	} else {
+		app.flora_density = 100
+	}
 	if s.preset >= 0 && s.preset <= 4 {
 		app.preset = hm.Brick_Preset(s.preset)
 	}
@@ -785,7 +800,7 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height/Make = heights;
+		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
 		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
@@ -1189,12 +1204,13 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source))
+		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
+		app.flora, app.flora_density, app.biome_idx, app.proc_seed)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -1516,6 +1532,10 @@ generate_bls :: proc(app: ^App) {
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
 		print_name = app.print_name,
+		flora = app.flora,
+		flora_biome = app.biome_idx,
+		flora_seed = hm.flora_seed(app.proc_seed),
+		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
 	}
 	// Painted edits feed generation directly (resampled to target dims
 	// inside generate); the source file on disk is never touched.

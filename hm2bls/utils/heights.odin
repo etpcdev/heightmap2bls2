@@ -46,6 +46,51 @@ clamp_step :: proc(h: []int, step: int) {
 	}
 }
 
+// finalize_heights applies the pipeline height math in place: resize_z,
+// clamp (ModTer overrides the step from the cell size; Full clamps to the
+// unit grid), grounding (forced for ModTer) and the Full surface lift.
+// Shared by generate and the flora-estimate height rebuild so both see
+// identical full-resolution heights. Returns the effective step + unit.
+finalize_heights :: proc(
+	h: []int,
+	max_z, step: int,
+	do_ground: bool,
+	preset: Brick_Preset,
+	modter_size: int,
+) -> (
+	estep, unit: int,
+) {
+	if max_z > 0 {
+		resize_z(h, max_z)
+	}
+	estep = step
+	uground := do_ground
+	unit = 1
+	if preset_is_modter(preset) {
+		s := modter_valid_size(modter_size)
+		probe, _ := modter_set(s)
+		estep = probe.shape_z
+		unit = modter_unit(s)
+		uground = true
+	}
+	if preset == .ModTerFull {
+		if unit > 1 {
+			clamp_step(h, unit)
+		}
+	} else if estep > 1 {
+		clamp_step(h, estep)
+	}
+	if uground {
+		ground_heights(h)
+	}
+	if preset == .ModTerFull {
+		for v, i in h {
+			h[i] = v + estep
+		}
+	}
+	return estep, unit
+}
+
 // ground subtracts the global minimum so the lowest column sits at plate 0.
 ground_heights :: proc(h: []int) {
 	if len(h) == 0 {

@@ -92,6 +92,10 @@ Voxel_Job :: struct {
 	optimize:    bool,
 	write_owner: bool,
 	modter_wedges: bool, // Layered wedge census for the backing estimate
+	flora:         bool, // flora post-process estimate (trees & rocks)
+	flora_density: int, // flora thinning percent 1..100
+	flora_biome:   int, // theme index, same IDs as the scatter biomes
+	flora_seed:    u64, // scatter seed derived from the proc seed
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -335,6 +339,7 @@ voxel_worker :: proc(data: rawptr) {
 		job.ground, job.gapfill, job.optimize, job.write_owner,
 		job.modter_wedges,
 		job.print_name,
+		job.flora, job.flora_biome, job.flora_seed, f32(job.flora_density) / 100,
 		job.full_w, job.full_h,
 		ov, job.use_hm_override,
 		cmov, job.use_cm_override,
@@ -415,6 +420,10 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.optimize = app.optimize
 	job.write_owner = app.write_owner
 	job.modter_wedges = app.modter_wedges
+	job.flora = app.flora
+	job.flora_density = app.flora_density
+	job.flora_biome = app.biome_idx
+	job.flora_seed = hm.flora_seed(app.proc_seed)
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade
@@ -479,13 +488,27 @@ voxel_finish :: proc(app: ^App) {
 				job.nverts, job.pitch)
 			app.pal_used = job.pv.used_slots
 			app.pal_dom = job.pv.dom
+			// Estimate line: total = terrain + flora (flora 0 when off,
+			// so the off path reads exactly as before). Split line gains
+			// the flora part only when this job had flora on.
+			total := app.pv.est_bricks + app.pv.est_flora
 			est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
+			if job.flora {
+				est_bytes = app.pv.est_bricks * app.pv.line_bytes +
+					app.pv.est_flora * app.pv.flora_line_bytes +
+					hm.header_bytes_for(total)
+			}
 			delete(app.est_text)
 			app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
-				app.pv.est_bricks, hm.format_bytes(est_bytes, context.temp_allocator)))
+				total, hm.format_bytes(est_bytes, context.temp_allocator)))
 			delete(app.est_break)
-			app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
-				app.pv.est_top, app.pv.est_fill, app.pv.est_back))
+			if job.flora {
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d · flora %d",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, app.pv.est_flora))
+			} else {
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back))
+			}
 			delete(app.stat_text)
 			app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
 				app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop))
@@ -592,13 +615,21 @@ brick_level :: proc(bricks: int) -> int {
 	return 0
 }
 
+// est_total_bricks is the live estimate including flora (est_flora is 0
+// when flora is off, so the off path is unchanged). Colour/warn levels
+// read the total; the MAX_BRICKS generation preflight stays terrain-only
+// by user decision (flora has no cap).
+est_total_bricks :: proc(app: ^App) -> int {
+	return app.pv.est_bricks + app.pv.est_flora
+}
+
 // est_line_color picks the estimate text colour from the preview's brick
 // estimate (unknown/-- reads normal text).
 est_line_color :: proc(app: ^App) -> rl.Color {
 	if app.est_text == "" {
 		return col_text
 	}
-	switch brick_level(app.pv.est_bricks) {
+	switch brick_level(est_total_bricks(app)) {
 	case 2:
 		return col_danger
 	case 1:
@@ -613,11 +644,24 @@ est_warn_suffix :: proc(app: ^App) -> string {
 	if app.est_text == "" {
 		return ""
 	}
-	switch brick_level(app.pv.est_bricks) {
+	switch brick_level(est_total_bricks(app)) {
 	case 2:
 		return "  — exceeds the game brick limit"
 	case 1:
 		return "  — may be unstable on non-dedicated servers"
+	}
+	return ""
+}
+
+// flora_warn_suffix is the short warning appended when the flora part of
+// the estimate passes the generate-time warn threshold (same spirit as
+// the generate warning, short enough for the header line).
+flora_warn_suffix :: proc(app: ^App) -> string {
+	if app.est_text == "" {
+		return ""
+	}
+	if app.pv.est_flora > hm.FLORA_WARN_BRICKS {
+		return "  — flora may be unstable (lower density)"
 	}
 	return ""
 }
@@ -638,7 +682,7 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	// the exact save size beside it always stays normal text.
 	est := app.est_text if app.est_text != "" else "Est: --"
 	size := app.size_text if app.size_text != "" else "Save: --"
-	eline := fmt.tprintf("%s%s", est, est_warn_suffix(app))
+	eline := fmt.tprintf("%s%s%s", est, est_warn_suffix(app), flora_warn_suffix(app))
 	draw_label(eline, r.x + 8, r.y + 22, est_line_color(app))
 	c_eline := strings.clone_to_cstring(eline, context.temp_allocator)
 	ew := fmeasure(c_eline)

@@ -9,6 +9,9 @@ import "core:time"
 
 MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns
 MAX_BRICKS :: 1000000 // refuse above ~1M emitted bricks (~64MB file)
+// Flora warning threshold: always written, but large flora counts warn
+// (terrain's own MAX_BRICKS refusal above stays as is).
+FLORA_WARN_BRICKS :: 150000
 
 // Gen_Times splits a run into stage seconds (load/map/emit/write) for the
 // panel breakdown. generate fills it when Generate_Params.times != nil;
@@ -45,6 +48,12 @@ Generate_Params :: struct {
 	// Biome-brush override: same idea for colours (resampled to WxH).
 	cm_override:     ImageRGBA,
 	use_cm_override: bool,
+	// Flora post-process (trees & rocks, asset2bls): scattered over the
+	// terrain after the emit loop; off = output unchanged.
+	flora:           bool,
+	flora_biome:     int, // theme index (0..37, same IDs as a2b.Biome)
+	flora_seed:      u64,
+	flora_density:   f32, // 0..1 thinning multiplier (callers pass [0.01, 1])
 	// Stage timing sink for the panel breakdown (nil = skip timing).
 	times:           ^Gen_Times,
 }
@@ -133,8 +142,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 
 	is_modter := preset_is_modter(p.preset)
 	is_full := p.preset == .ModTerFull
-	step := p.step
-	do_ground := p.do_ground
 	heights := heights_px
 	indices := indices_px
 	// Full-preset surface model: heights are SURFACE levels on a sub-step
@@ -142,36 +149,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// below its surface, so after grounding the whole field is lifted one
 	// full step: the lowest surface then sits exactly one full cube on the
 	// ground and no piece bottom ever goes below plate 0.
-	unit := 1
+	// One pixel = one brick cell. The cell size only sets brick
+	// dimensions (footprint, cube step) and world scale: W x H always
+	// means W x H bricks on the horizontal plane, for every preset.
+	// (Height math itself lives in finalize_heights, shared with the
+	// flora-estimate rebuild so both see identical full-res heights.)
 	full_size := 0
 	if is_modter {
-		// One pixel = one brick cell. The cell size only sets brick
-		// dimensions (footprint, cube step) and world scale: W x H always
-		// means W x H bricks on the horizontal plane, for every preset.
-		s := modter_valid_size(p.modter_size)
-		small_probe, _ := modter_set(s)
-		step = small_probe.shape_z
-		unit = modter_unit(s)
-		full_size = s
-		do_ground = true
+		full_size = modter_valid_size(p.modter_size)
 	}
+	step, unit := finalize_heights(heights, p.max_z, p.step, p.do_ground, p.preset, p.modter_size)
 	defer delete(heights)
 	defer delete(indices)
-	if is_full {
-		if unit > 1 {
-			clamp_step(heights, unit)
-		}
-	} else if step > 1 {
-		clamp_step(heights, step)
-	}
-	if do_ground {
-		ground_heights(heights)
-	}
-	if is_full {
-		for v, i in heights {
-			heights[i] = v + step
-		}
-	}
 
 	small, large := preset_bricks(p.preset)
 	wedge: BrickDef
@@ -383,195 +372,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 	if is_full {
+		// Candidate selection (pass 1 + CA pockets) is shared with the
+		// flora estimate's slope mask (modter_full_topkinds, bricks.odin);
+		// the landing/flank + chain-breaking refines below stay here.
+		// `at`/`flat_class_of` are thin shims over the same shared
+		// helpers so the refines read identically.
+		top_kind, top_class, top_angle, top_variant = modter_full_topkinds(heights, w, h, full_size, &pieces)
 		sz := full_size
 		at :: proc(hs: []int, w, h, col, row: int) -> (v: int, ok: bool) {
-			if col < 0 || col >= w || row < 0 || row >= h {
-				return 0, false
-			}
-			return hs[row*w+col], true
+			return modter_grid_at(hs, w, h, col, row)
 		}
 		flat_class_of :: proc(sz, step, unit, hv: int) -> int {
-			rem := hv % step
-			if rem == 0 {
-				return MT_HFULL
-			}
-			if class := modter_class_for_units(sz, rem / unit); class >= 0 {
-				return class
-			}
-			return MT_HFULL
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				hv := heights[idx]
-				flat := flat_class_of(sz, step, unit, hv)
-				ndirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
-				// gather lower cardinals
-				lxs := [4]int{0, 0, 0, 0}
-				lys := [4]int{0, 0, 0, 0}
-				lcount := 0
-				for d in ndirs {
-					nv, ok := at(heights, w, h, col+d[0], row+d[1])
-					if !ok || nv >= hv {
-						continue
-					}
-					lxs[lcount], lys[lcount] = d[0], d[1]
-					lcount += 1
-				}
-				placed := false
-				if lcount == 1 {
-					nv, _ := at(heights, w, h, col+lxs[0], row+lys[0])
-					if class := modter_class_for_units(sz, (hv-nv)/unit); class >= 0 {
-						top_kind[idx] = MT_RAMP
-						top_class[idx] = class
-						top_angle[idx] = modter_ramp_angle(lxs[0], lys[0])
-						placed = true
-					}
-				} else if lcount == 0 {
-					// Diagonal pit: all cardinals high/level (established by
-					// lcount == 0, OOB counting as high), one diagonal
-					// exactly low. CB (closed concave fill, no backing)
-					// bevels the pit corner. First qualifying diagonal wins
-					// (deterministic loop order).
-					diags0 := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
-					for d in diags0 {
-						dv, dok := at(heights, w, h, col+d[0], row+d[1])
-						if !dok {
-							continue
-						}
-						if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
-							if pieces.corners[MT_CB][class].ui_name == "" {
-								continue
-							}
-							top_kind[idx] = MT_CORNER
-							top_variant[idx] = MT_CB
-							top_class[idx] = class
-							top_angle[idx] = modter_wedge_angle(d[0], d[1])
-							placed = true
-							break
-						}
-					}
-				} else if lcount == 2 {
-					// perpendicular pair -> outside diagonal between them
-					ax, ay := lxs[0], lys[0]
-					bx, by := lxs[1], lys[1]
-					if (ax != 0 && by != 0) || (ay != 0 && bx != 0) {
-						dx := ax + bx // one addend is 0: the diagonal x sign
-						dy := ay + by // one addend is 0: the diagonal y sign
-						dv, dok := at(heights, w, h, col+dx, row+dy)
-						// inner cardinals continue the plateau (or map air)
-						iv1, iok1 := at(heights, w, h, col-dx, row)
-						iv2, iok2 := at(heights, w, h, col, row-dy)
-						inner_ok := (!iok1 || iv1 >= hv) && (!iok2 || iv2 >= hv)
-						// strict uniform toe: both outside cardinals and the
-						// diagonal sit exactly at the toe plane. The two
-						// cardinals are in-bounds lower by construction, so
-						// a qualifying diagonal is real lower terrain too —
-						// map-corner cells (all outside out-of-bounds) can
-						// never qualify and stay cubes.
-						av, aok := at(heights, w, h, col+dx, row)
-						bv, bok := at(heights, w, h, col, row+dy)
-						if dok && aok && bok && inner_ok && av == dv && bv == dv {
-							if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
-								// CC owns the convex trigger (closed pyramid,
-								// no backing, full-width toe edges); the
-								// wedge stays for depths CC doesn't ship
-								// (4x sub-step). CA is benched (dominated).
-								if pieces.corners[MT_CC][class].ui_name != "" {
-									top_kind[idx] = MT_CORNER
-									top_variant[idx] = MT_CC
-									top_class[idx] = class
-									top_angle[idx] = modter_wedge_angle(dx, dy)
-									placed = true
-								} else {
-									top_kind[idx] = MT_WEDGE
-									top_class[idx] = class
-									top_angle[idx] = modter_wedge_angle(dx, dy)
-									placed = true
-								}
-							}
-						}
-					}
-				}
-				if !placed {
-					top_kind[idx] = MT_CUBE
-					top_class[idx] = flat
-					top_angle[idx] = 0
-				}
-			}
-		}
-
-		// --- CA pocket pass (never-candidates only): flat-bound cells whose
-		// two far cardinals are level cube/CB tops and at least one
-		// in-bounds near cell (cardinal or diagonal) is lower get the
-		// tetra tip facing the heaviest relief. In-game testing puts CA
-		// (not CD) on pockets: its slope faces the relief. CA's open faces
-		// sit against the pocket; its open half-bottom needs solid below
-		// (filler or a backing cube, like wedges). Runs before the ramp
-		// refine; CA tops are NOT mates (open faces, like wedges), so
-		// refine rejects mating with them and the single pass stays
-		// cascade-free: CA cells are terminal and downgrades only produce
-		// cubes.
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				if top_kind[idx] != MT_CUBE {
-					continue
-				}
-				hv := heights[idx]
-				diags := [4][2]int{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}
-				best_dx, best_dy, best_class, best_score := 0, 0, -1, -1
-				for d in diags {
-					dx, dy := d[0], d[1]
-					// far (level) pair: in-bounds, level, flat-topped
-					// (cubes, or CB fills whose full faces meet our top
-					// edges exactly like cube walls)
-					n1, o1 := at(heights, w, h, col-dx, row)
-					n2, o2 := at(heights, w, h, col, row-dy)
-					if !o1 || !o2 || n1 != hv || n2 != hv {
-						continue
-					}
-					n1k := top_kind[row*w+col-dx]
-					n1v := top_variant[row*w+col-dx]
-					n2k := top_kind[(row-dy)*w+col]
-					n2v := top_variant[(row-dy)*w+col]
-					n1ok := n1k == MT_CUBE || (n1k == MT_CORNER && n1v == MT_CB)
-					n2ok := n2k == MT_CUBE || (n2k == MT_CORNER && n2v == MT_CB)
-					if !n1ok || !n2ok {
-						continue
-					}
-					// relief score: how many near-trio cells are lower
-					score := 0
-					du_best := -1
-					trio := [3][2]int{{dx, 0}, {0, dy}, {dx, dy}}
-					for t in trio {
-						tv, tok := at(heights, w, h, col+t[0], row+t[1])
-						if tok && tv < hv {
-							score += 1
-							if du := (hv - tv) / unit; du > du_best {
-								du_best = du
-							}
-						}
-					}
-					if du_best < 0 {
-						continue
-					}
-					if class := modter_class_for_units(sz, du_best); class >= 0 {
-						if pieces.corners[MT_CA][class].ui_name == "" {
-							continue
-						}
-						if score > best_score {
-							best_dx, best_dy, best_class, best_score = dx, dy, class, score
-						}
-					}
-				}
-				if best_score >= 0 {
-					top_kind[idx] = MT_CORNER
-					top_variant[idx] = MT_CA
-					top_class[idx] = best_class
-					top_angle[idx] = modter_wedge_angle(best_dx, best_dy)
-				}
-			}
+			return modter_flat_class_of(sz, step, unit, hv)
 		}
 
 		// --- pass 2: ramp landing + flank compatibility. Toes land exactly
@@ -904,6 +716,58 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	// --- flora post-process (trees & rocks, asset2bls) ---
+	// Scattered onto the finished terrain: assets rest on the surface grid,
+	// colours snap to the colorset, lines go into bb as regular bricks.
+	flora_n := 0
+	flora_viol := 0
+	flora_note := ""
+	if p.flora {
+		sloped: []bool
+		if is_full {
+			sloped = make([]bool, w * h)
+			for i in 0 ..< w * h {
+				sloped[i] = top_kind[i] != MT_CUBE
+			}
+		} else if is_modter {
+			sloped = make([]bool, w * h)
+			for i in 0 ..< w * h {
+				sloped[i] = wedge_angle[i] >= 0
+			}
+		}
+		violations := 0
+		fshape_x, fshape_z, fis_full := flora_shapes(p.preset, p.modter_size)
+		fctx := Flora_Ctx{
+			heights = heights,
+			w = w,
+			h = h,
+			shape_x = fshape_x,
+			shape_z = fshape_z,
+			is_full = fis_full,
+			sloped = sloped,
+			cs = &cs,
+			bl_id = p.bl_id,
+			write_owner = p.write_owner,
+			biome = p.flora_biome,
+			seed = p.flora_seed,
+			density = clamp(p.flora_density, 0.01, 1),
+			surface_violations = &violations,
+		}
+		fb := strings.builder_make(context.temp_allocator)
+		flora_n = flora_emit(&fb, fctx)
+		flora_viol = violations
+		strings.write_string(&bb, strings.to_string(fb))
+		brick_count += flora_n
+		if flora_n > FLORA_WARN_BRICKS || brick_count > MAX_BRICKS {
+			flora_note = fmt.tprintf(
+				" WARNING: %d flora bricks (total %d); large saves may lag or fail to load in Blockland; lower Flora density",
+				flora_n,
+				brick_count,
+			)
+		}
+		delete(sloped)
+	}
+
 	// --- write file (create parent dir if needed) ---
 	if p.times != nil {
 		p.times.emit = time.duration_seconds(time.since(t2))
@@ -921,5 +785,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		p.times.write = time.duration_seconds(time.since(t3))
 	}
 
-	return fmt.tprintf("%d bricks -> %s (%dx%d)", brick_count, p.out_path, w, h), true
+	if p.flora {
+		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
+	}
+	return fmt.tprintf("%d bricks -> %s (%dx%d)%s", brick_count, p.out_path, w, h, flora_note), true
 }

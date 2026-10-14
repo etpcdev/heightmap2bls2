@@ -81,11 +81,13 @@ Paint_Mode :: enum {
 
 // Paint_Target selects the editor tab: Height edits app.hm_img
 // (terrain), Colour edits app.cm_img (biome colours), Make generates
-// both grids from scratch (procedural, seeded).
+// both grids from scratch (procedural, seeded), Flora holds the flora
+// post-process options (trees & rocks on the terrain).
 Paint_Target :: enum {
 	Height,
 	Colour,
 	Make,
+	Flora,
 }
 
 // Biome_Mode selects the colour dab behaviour: Scatter replaces pixels
@@ -941,6 +943,42 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	draw_label("replaces height + colour grids", r.x + 8, y, col_text_dim)
 	y += 20
 	draw_label("same seed + sliders = same map", r.x + 8, y, col_text_dim)
+}
+
+// flora_tab holds the flora post-process options (trees & rocks): enable
+// checkbox, Density slider (same slider+number row as the Make tab's
+// Scale/Octaves rows), the shared Make-theme biome readout, the live
+// flora estimate from the preview, and a short help pair.
+flora_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
+	y := y0
+	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "Flora (trees & rocks)", &app.flora)
+	y += 30
+
+	paint_slider_row(ui, "Density", &app.flora_density, ID_FLORA_DENSITY, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, SLIDER_FLORA_DENSITY_MIN, SLIDER_FLORA_DENSITY_MAX, 72)
+	y += 30
+
+	cur := hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name
+	draw_label(fmt.tprintf("Biome: %s (Make theme)", cur), r.x + 8, y, col_text_dim)
+	y += 20
+
+	// Live flora estimate from the preview ("--" when flora is off or
+	// the preview is unknown/stale: no model yet, a rebuild pending or
+	// running). Stale reads pv_built_key vs pv_key, the same gate the
+	// 3D pane's estimate text uses implicitly via refresh_voxel.
+	fresh := app.flora && app.est_text != "" && !app.pv_busy && app.pv_built_key == app.pv_key
+	if fresh {
+		draw_label(fmt.tprintf("Flora: ~%d bricks", app.pv.est_flora), r.x + 8, y, col_text)
+	} else {
+		draw_label("Flora: --", r.x + 8, y, col_text)
+	}
+	y += 20
+	if fresh && app.pv.est_flora > hm.FLORA_WARN_BRICKS {
+		draw_label("heavy: lower density", r.x + 8, y, col_warn)
+		y += 20
+	}
+	draw_label("scattered on the generated terrain;", r.x + 8, y, col_text_dim)
+	y += 20
+	draw_label("steep spots stay bare", r.x + 8, y, col_text_dim)
 }
 // preview_fit maps an image onto a pane's inner rect (same math as
 // draw_preview): returns the uniform scale plus the letterbox origin.
@@ -2467,9 +2505,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 
 	y := r.y + 34
-	// Height | Colour | Make tabs (Height/Colour share Size/Str rows).
-	tab_names := [3]string{"Height", "Colour", "Make"}
-	for i in 0 ..< 3 {
+	// Height | Colour | Make | Flora tabs (Height/Colour share Size/Str
+	// rows; Make/Flora draw their own content below).
+	tab_names := [4]string{"Height", "Colour", "Make", "Flora"}
+	for i in 0 ..< 4 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
@@ -2487,6 +2526,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	sel_shortcuts(ui, app)
 	if app.paint_target == .Make {
 		make_tab(ui, app, r, y)
+		return
+	}
+	if app.paint_target == .Flora {
+		flora_tab(ui, app, r, y)
 		return
 	}
 	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)

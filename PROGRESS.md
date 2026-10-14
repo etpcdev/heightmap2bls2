@@ -639,3 +639,65 @@ AGENTS.md §16 points here; the §17+ section numbers there are unchanged.
   still wrong but ordered iteration stopped ("leave it, its fine") —
   polish deferred, roadmap item left open. Scratch branches/worktrees
   deleted; harness files removed.
+- 2026-10-14 (feat/flora, PR): host flora post-process review.
+  Kept the surface-violations status tweak (reports 0 on valid output).
+  Fixed brick_line_ex to write uiName/print as Latin-1 (was UTF-8, so
+  45° ramp bricks went unknown in bls_check); ASCII output unchanged.
+  VENDORED.md copy command no longer deletes itself. Validated: check
+  clean, CLI builds (branch+main), flora-off byte-identical, 4x3
+  flora matrix struct/overlap(0)/surface(0)/determinism OK (see report).
+- 2026-10-14 (feat/flora, PR): flora density control. Re-vendored
+  asset2bls at 6fbc368 (density param + 6 new asset kinds); Generate_Params/
+  Flora_Ctx carry flora_density (callers clamp to [0.01,1]), Settings/CLI/GUI
+  use percent 1..100 (factory 100, old files map 0->100); CLI
+  --flora-density 1..100; GUI slider under the Flora checkbox; flora-skip
+  branch removed (always write, warn when flora>150k or total>MAX_BRICKS).
+  Validated: check clean, CLI ok, flora-off identical, full-size density
+  sweep + bls_check(0)/determinism/monotonic/structural OK (see report).
+- 2026-10-14 (feat/flora, PR): live flora brick estimate
+  in the preview. `flora_estimate` (utils/flora.odin) runs the REAL
+  biome_scatter (same biome/seed/density/cache/terrain-fit via shared
+  Flora_Scatter setup, shared brick writer + line measurer) over exact
+  full-res heights (shared finalize_heights, heights.odin — preview and
+  generate now use one height math): whole map when small, else a
+  deterministic 3x3 grid of 128-stud windows (+32 apron, per-window
+  seeds) extrapolated by area, cancel-checked between windows; flora
+  line bytes averaged over sampled bricks via brick_line_ex. Slope
+  masks: exact Layered census; Full reuses the autotile pass-1+CA
+  selection via new shared modter_full_topkinds (bricks.odin), which
+  the pipeline now calls too (9-case make outputs byte-identical).
+  Preview gains est_flora/flora_line_bytes (0 when flora off);
+  job struct + pv_key carry flora/density/biome/seed; estimate line
+  shows terrain+flora total with "top T · fill F · back B · flora L"
+  split; brick colour/warn read the total + a flora>150k warning;
+  MAX_BRICKS preflight stays terrain-only. Measured deviations from
+  the first plan (with evidence): preview-grid upsampling
+  overestimated +43% (small flora fits on 0-1 plate tolerances the
+  downsampled grid cannot resolve) while exact heights hit +0.0%, so
+  the estimate rebuilds heights from source; nil Full mask
+  overestimated +41%, pass-1 mask lands -9.5% whole-map (refine
+  downgrades); margin 16->32 fixed large-tree border clipping
+  (d5 -42%->-8%). Accuracy (250x250, seed 1234, z 120): default
+  themes 2/3/31/36/29 d100 all +0.0%; layered cell-8 theme-2 d10
+  +11.6%; full cell-8 theme-3 d100/d25/d5 -19.9%/-17.6%/-8.2% — all
+  9 within ±20%. Estimate cost (real scatter, 50-130us/candidate):
+  134ms-2.1s across cases, so the 150ms target holds only for sparse
+  biomes (async worker + cancel keep the GUI interactive).
+  Validated: check clean (+cli), CLI + host-GUI builds ok, 9/9
+  flora makes byte-identical pre/post refactor, flora-off preview
+  values identical to main, no-flora make byte-identical to main
+   (worktree cmp, removed after), determinism PASS everywhere.
+   Big test outputs deleted; binaries removed.
+- 2026-10-14 (feat/flora, PR): flora options out of the left
+  panel into a fourth Paint editor tab. Left toggles-to-footer block now
+  diff-identical to main (content 660/730/704px vs 780px view, zero
+  scroll; the flora rows added net +74px, layered 730->804px overflowed
+  24px behind Generate). New Flora tab (same 84px/88-pitch buttons):
+  enable checkbox, Density paint_slider_row 1..100, Biome readout from
+  the Make theme, live Flora ~N/-- estimate (stale = off/unknown/busy/
+  key-moved) + warn-colour heavy line past FLORA_WARN_BRICKS, two-line
+  dim help. Wiring untouched (settings, pv_key, generate_bls). Validated:
+  check clean, CLI + host-GUI builds ok, make --flora --theme 2 --seed
+  1234 --z 120 byte-identical (67671 bricks). No headless/smoke mode in
+  repo (manual smoke refs only); layout verified at code level, no
+  display proof.
