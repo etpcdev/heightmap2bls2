@@ -2,6 +2,16 @@ package utils
 
 import "core:math"
 import "core:sync"
+import "core:time"
+
+// Paint_Times splits a biome paint run into stage seconds
+// (norms/moisture/main) for the CLI breakdown. biome_paint fills it
+// when the sink != nil; untouched fields stay 0 on early cancel.
+Paint_Times :: struct {
+	norms:    f64, // strided norm prepass + sea percentile
+	moisture: f64, // half-res downhill relaxation grid
+	main:     f64, // per-pixel paint loop
+}
 
 // Biome painting palettes: real-world RGB values go in, the pipeline's
 // colorset nearest-match sorts out what the save actually gets. Each biome
@@ -492,7 +502,7 @@ biome_moist_steer :: proc(mv, mean: f32) -> f32 {
 // cancel (nil = run to completion) is polled per row for the async
 // biome worker; an abort leaves `out` partial and the caller must
 // discard it, never commit — so cancellation can't alter output.
-biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil) {
+biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil, times: ^Paint_Times = nil) {
 	b := clamp(base, 0, BIOME_COUNT - 1)
 	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
 	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
@@ -500,17 +510,26 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 	}
 	tr := biome_tpi_radius(w, h)
 	shr := biome_shore_radius(w, h)
+	t0 := time.now()
 	nLap, nTpi, nSl, sea := biome_norms(heights, w, h, cancel)
+	if times != nil {
+		times.norms = time.duration_seconds(time.since(t0))
+	}
 	if cancel != nil && sync.atomic_load(cancel) {
 		return
 	}
+	t1 := time.now()
 	moist, mMean := biome_moisture(heights, w, h, cancel)
+	if times != nil {
+		times.moisture = time.duration_seconds(time.since(t1))
+	}
 	if moist == nil {
 		return // cancelled: partial out is discarded by the caller
 	}
 	defer delete(moist)
 	mw := max(2, (w + 1) / 2)
 	mh := max(2, (h + 1) / 2)
+	t2 := time.now()
 	for y in 0 ..< h {
 		if cancel != nil && sync.atomic_load(cancel) {
 			return
@@ -652,6 +671,9 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 			out[o+2] = pb
 			out[o+3] = 255
 		}
+	}
+	if times != nil {
+		times.main = time.duration_seconds(time.since(t2))
 	}
 }
 

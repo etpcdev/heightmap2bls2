@@ -349,11 +349,12 @@ Single window (1200×936, widened when the paint editor docks):
   seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
   `--size` (512), `--seed` (1234), `--scale` (3), `--octaves` (4),
   `--erosion` (12), `--sea` (50), `--hm-out/--cm-out PNG` grid exports.
-- `paint --hm H --out PNG [--theme NAME] [--seed N]` — heightmap straight to
-  colormap PNG (biome-paint benchmark/inspection; default seed = fixed
-  Auto-biome seed). `biomes` lists the 28 theme names + indices.
+- `paint --hm H --out PNG [--theme NAME] [--seed N] [--times]` — heightmap
+  straight to colormap PNG (biome-paint benchmark/inspection; default seed
+  = fixed Auto-biome seed). `biomes` lists the 28 theme names + indices.
 - `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
-  `make` adds procgen+paint; `paint` prints its own seconds).
+  `make` adds procgen + paint norms/moisture/main; `paint` prints paint
+  norms/moisture/main + png + wall).
 - `--settings REF` loads a GUI Settings JSON as the base (preset NAME from
   the shared `hm2bls/presets/` folder, or a direct `.json`/path); explicit
   flags win. `--save-settings REF` writes the final opts the same way
@@ -830,6 +831,19 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   paint_begin_stroke, shared brush_weight helper. Validated: check
   clean, build ok, headless bounded/distinct/deterministic proofs, GUI
   smoke clean, user approved in-app. Branch deleted; main clean.
+
+- 2026-10-14 (57): biome perf Phase 0 (branch feat/biome-perf,
+  unmerged): permanent `Paint_Times` sink on `biome_paint` (trailing
+  `times` param, default nil — old call sites untouched) + `paint
+  --times` breakdown (norms/moisture/main/png/wall; `make --times`
+  gains the paint split). Measured: 1024² norms 0.01 / moisture 0.06
+  / main 0.65 / png 0.08 (wall 0.80s); 4033² Jungle norms 0.11 /
+  moisture 2.1 / main 10.9 / png 3.1 (wall 16.2s). Verdict: the main
+  loop is ~67% — moisture is not the prime suspect after all; Phase 1
+  (stencil fusion, interior fast path, pick thresholds, snow/shore
+  early-outs) attacks the loop. Validated: check clean, CLI + GUI
+  builds ok, 1024² + 4033² deterministic (`cmp` byte-identical),
+  GUI smoke clean. No output change (timing-only).
 
 - 2026-10-13 (56): biome perf planning (no code): costed the
   `biome_paint` loop from source for the next branch. Prime suspect is
