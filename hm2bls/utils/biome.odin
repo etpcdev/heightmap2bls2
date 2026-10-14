@@ -51,9 +51,9 @@ Biome_Entry :: struct {
 	snow:   int,
 }
 
-BIOME_COUNT :: 28
+BIOME_COUNT :: 38
 
-// Naturals 0-15, exotics 16-27. Auto-biome only draws from the naturals.
+// Naturals 0-15, exotics 16-27, new worlds 28-37. Auto-biome only draws from the naturals.
 BIOME_GRASS     :: 0
 BIOME_MEADOW    :: 1
 BIOME_TEMPERATE :: 2
@@ -70,6 +70,16 @@ BIOME_SCREE     :: 12
 BIOME_CANYON    :: 13
 BIOME_MOOR      :: 14
 BIOME_RIVERBANK :: 15
+BIOME_GAS      :: 28
+BIOME_MOON     :: 29
+BIOME_ATOLL    :: 30
+BIOME_MUSHROOM :: 31
+BIOME_SHATTER  :: 32
+BIOME_GLASS    :: 33
+BIOME_STORM    :: 34
+BIOME_EMBER    :: 35
+BIOME_CREVASSE :: 36
+BIOME_PILLAR   :: 37
 
 BIOME_TABLE := [BIOME_COUNT]Biome_Entry{
 	{name = "Grasslands", n = 6, r = {106, 78, 123, 169, 139, 154}, g = {168, 138, 194, 184, 111, 154}, b = {79, 58, 94, 106, 71, 154}, w = {35, 25, 15, 12, 9, 4}, sr = 106, sg = 168, sb = 79, hi = 9, st = 12, lo = 6, ridge = 12, valley = 10, flat = 0, shore = 6, snow = 9},
@@ -100,6 +110,16 @@ BIOME_TABLE := [BIOME_COUNT]Biome_Entry{
 	{name = "Ice planet", n = 5, r = {168, 232, 42, 216, 58, 0}, g = {232, 244, 106, 242, 74, 0}, b = {242, 250, 154, 255, 90, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 168, sg = 232, sb = 242, exotic = true, hi = 9, st = 22, lo = 9, ridge = 22, valley = 9, flat = 25, shore = 9, snow = 9},
 	{name = "Blood marsh", n = 5, r = {122, 58, 200, 74, 216, 0}, g = {20, 10, 106, 42, 207, 0}, b = {32, 18, 90, 42, 192, 0}, w = {30, 25, 12, 20, 13, 0}, sr = 122, sg = 20, sb = 32, exotic = true, hi = 17, st = 11, lo = 26, ridge = 11, valley = 26, flat = 26, shore = 10, snow = 17},
 	{name = "Graveyard", n = 5, r = {122, 74, 74, 184, 46, 0}, g = {122, 107, 64, 184, 46, 0}, b = {114, 58, 56, 172, 52, 0}, w = {30, 20, 25, 15, 10, 0}, sr = 122, sg = 122, sb = 114, exotic = true, hi = 18, st = 11, lo = 27, ridge = 11, valley = 27, flat = 27, shore = 14, snow = 18},
+	{name = "Gas giant", n = 5, r = {232, 216, 194, 168, 230, 0}, g = {216, 178, 150, 120, 120, 0}, b = {184, 140, 110, 90, 60, 0}, w = {30, 25, 20, 15, 10, 0}, sr = 232, sg = 216, sb = 184, exotic = true, hi = 28, st = 13, lo = 28, ridge = 13, valley = 28, flat = 28, shore = 28, snow = 25},
+	{name = "Cratered moon", n = 5, r = {168, 200, 122, 90, 220, 0}, g = {168, 200, 122, 90, 220, 0}, b = {170, 200, 128, 96, 224, 0}, w = {40, 20, 15, 15, 10, 0}, sr = 168, sg = 168, sb = 170, exotic = true, hi = 29, st = 12, lo = 18, ridge = 12, valley = 18, flat = 29, shore = 29, snow = 29},
+	{name = "Coral atoll", n = 5, r = {242, 64, 150, 60, 250, 0}, g = {236, 200, 120, 160, 250, 0}, b = {210, 230, 90, 60, 240, 0}, w = {30, 25, 20, 15, 10, 0}, sr = 242, sg = 236, sb = 210, exotic = true, hi = 30, st = 6, lo = 30, ridge = 6, valley = 30, flat = 30, shore = 6, snow = 30},
+	{name = "Mushroom world", n = 5, r = {200, 240, 120, 250, 90, 0}, g = {60, 220, 180, 240, 60, 0}, b = {70, 200, 160, 250, 100, 0}, w = {30, 10, 8, 22, 30, 0}, sr = 200, sg = 60, sb = 70, exotic = true, hi = 21, st = 17, lo = 21, ridge = 17, valley = 21, flat = 31, shore = 15, snow = 22},
+	{name = "Shattered earth", n = 5, r = {30, 200, 120, 60, 20, 0}, g = {28, 120, 60, 50, 20, 0}, b = {30, 60, 40, 45, 24, 0}, w = {40, 20, 15, 15, 10, 0}, sr = 30, sg = 28, sb = 30, exotic = true, hi = 11, st = 23, lo = 23, ridge = 11, valley = 23, flat = 32, shore = 17, snow = 9},
+	{name = "Glass desert", n = 5, r = {220, 240, 200, 160, 250, 0}, g = {230, 240, 210, 200, 250, 0}, b = {200, 230, 180, 220, 255, 0}, w = {35, 25, 20, 12, 8, 0}, sr = 220, sg = 230, sb = 200, exotic = true, hi = 7, st = 7, lo = 7, ridge = 7, valley = 6, flat = 33, shore = 6, snow = 9},
+	{name = "Storm world", n = 5, r = {60, 150, 40, 200, 90, 0}, g = {64, 170, 44, 220, 110, 0}, b = {70, 190, 50, 240, 130, 0}, w = {35, 20, 15, 15, 15, 0}, sr = 60, sg = 64, sb = 70, exotic = true, hi = 34, st = 13, lo = 34, ridge = 13, valley = 34, flat = 34, shore = 34, snow = 25},
+	{name = "Ember wastes", n = 5, r = {25, 40, 150, 230, 255, 0}, g = {24, 36, 80, 130, 200, 0}, b = {28, 40, 60, 40, 80, 0}, w = {36, 28, 14, 14, 8, 0}, sr = 25, sg = 24, sb = 28, exotic = true, hi = 23, st = 23, lo = 23, ridge = 18, valley = 23, flat = 35, shore = 23, snow = 23},
+	{name = "Crevasse glacier", n = 5, r = {240, 200, 120, 170, 90, 0}, g = {248, 230, 170, 210, 140, 0}, b = {255, 245, 220, 240, 200, 0}, w = {35, 25, 15, 15, 10, 0}, sr = 240, sg = 248, sb = 255, exotic = true, hi = 36, st = 22, lo = 36, ridge = 22, valley = 36, flat = 36, shore = 22, snow = 36},
+	{name = "Pillar forest", n = 5, r = {60, 150, 130, 200, 80, 0}, g = {140, 160, 140, 190, 90, 0}, b = {70, 130, 135, 180, 95, 0}, w = {38, 15, 22, 8, 17, 0}, sr = 60, sg = 140, sb = 70, exotic = true, hi = 4, st = 4, lo = 4, ridge = 12, valley = 4, flat = 37, shore = 4, snow = 4},
 }
 
 // biome_pick resolves a weighted palette entry. roll should be uniform in

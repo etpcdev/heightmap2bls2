@@ -206,6 +206,8 @@ App :: struct {
 	proc_sea:     int, // water table 0..100 (50 neutral, 100 flooded)
 	biome_menu_open: bool, // Make-tab theme dropdown expanded (drawn last)
 	biome_btn_rect:  Rect, // dropdown button rect (anchors the menu)
+	folio_open:      [3]bool, // Colour-tab biome folders expanded (Natural/Exotic/Worlds)
+	folio_scroll:    f32, // Colour-tab folder list scroll offset (px)
 
 	// named JSON presets + last-session autosave (see utils/presets.odin)
 	preset_name:   string, // name box text (heap clone, text_box mutates)
@@ -274,6 +276,7 @@ new_app :: proc() -> App {
 		proc_octaves = 4,
 		proc_erosion = 12,
 		proc_sea = 50,
+		folio_open = {true, true, true},
 		pv_shade = true,
 		pv_show_pal = true,
 		pal_dom = {-1, -1, -1},
@@ -1042,7 +1045,7 @@ frame :: proc(app: ^App) {
 		// preset strip (wraps to a second row when the editor is docked)
 		paint_bar_h := 30
 		hdr_h := paint_bar_h
-		plabel := "Paint editor" if !app.paint_open else "Paint: ON"
+		plabel := "Editor" if !app.paint_open else "Editor: ON"
 		pbg := col_field_bg if !app.paint_open else col_accent
 		pfg := col_text_dim if !app.paint_open else col_white
 		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg) {

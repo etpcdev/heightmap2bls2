@@ -233,11 +233,17 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   11 naturals + Mars/Ash/Lava rework + Fungal/Blood/Graveyard fixes,
   6 exotics verified as-is, recipes no-change. User eye-tested every
   touched biome in-app (final sweep LGTM).
-- [ ] **Exotic world-gen environments** (L): planets, gas giants,
+- [x] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,
   floating-island fantasy, cratered moon). Acceptance: each new
   environment reads as its own world type in the 3D preview.
+  Shipped 2026-10-14 on feat/exotic-worlds: 10 worlds (gas giant
+  bands, cratered moon, coral atoll, mushroom, shattered, glass
+  desert, storm, ember, crevasse, pillar forest — sky islands cut:
+  true floating needs overhangs the column pipeline can't express;
+  pillar forest swapped in as a top-surface-native replacement).
+  User eye-tested all 10 in-app (LGTM).
 - [ ] **Flora & rocks generator** (L): trees, rocks, foliage and
   similar structures built from default bricks only (new post-process
   step over already-generated maps, seeded + deterministic); default
