@@ -2007,7 +2007,12 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 	fin_names := [3]string{"Stamp", "Cancel", "Delete"}
 	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
-		if button(ui, b, fin_names[i], col_field_bg, col_text) {
+		// Stamp glows while a float is pending (paste/cut) so the next
+		// step is obvious.
+		hilite := i == 0 && s.floating
+		bg := col_accent if hilite else col_field_bg
+		fg := col_white if hilite else col_text
+		if button(ui, b, fin_names[i], bg, fg) {
 			if i == 0 {
 				sel_do_stamp(app, t)
 			} else if i == 1 {
@@ -2210,10 +2215,13 @@ sel_dash_v :: proc(x0, y0, y1, phase: int, color: rl.Color) {
 	}
 }
 
-// sel_overlay draws the selection indication over a canvas: dimmed exterior
-// + animated dashed bbox (white), live lasso path while dragging, and the
-// float ghost at (fx, fy) (warm dashes, distinct from the mask). Everything
-// is bbox-limited for perf. Callers gate on the visible source grid.
+// sel_overlay draws the selection indication over a canvas: animated
+// dashed bbox (white), the live drag outline while dragging (rect /
+// ellipse / lasso each draw their own shape), and the float ghost at
+// (fx, fy) (warm dashes, distinct from the mask). Everything is
+// bbox-limited for perf. Callers gate on the visible source grid.
+// (No dimmed exterior: dimming the unselected area read as the preview
+// shrinking — user verdict.)
 sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live: bool) {
 	if img.rgba == nil {
 		return
@@ -2227,39 +2235,57 @@ sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live:
 	scale, ox, oy := preview_fit(img, inner)
 	found, x0, y0, x1, y1 := sel_mask_bbox(s)
 	if found {
-		dim := rl.Color{0, 0, 0, 70}
-		ix0 := int(ox)
-		iy0 := int(oy)
-		ix1 := int(ox + f32(img.width) * scale)
-		iy1 := int(oy + f32(img.height) * scale)
 		bx0 := int(ox + f32(x0) * scale)
 		by0 := int(oy + f32(y0) * scale)
 		bx1 := int(ox + f32(x1 + 1) * scale)
 		by1 := int(oy + f32(y1 + 1) * scale)
-		if by0 > iy0 {
-			rl.DrawRectangle(c.int(ix0), c.int(iy0), c.int(ix1 - ix0), c.int(by0 - iy0), dim)
-		}
-		if by1 < iy1 {
-			rl.DrawRectangle(c.int(ix0), c.int(by1), c.int(ix1 - ix0), c.int(iy1 - by1), dim)
-		}
-		if bx0 > ix0 && by1 > by0 {
-			rl.DrawRectangle(c.int(ix0), c.int(by0), c.int(bx0 - ix0), c.int(by1 - by0), dim)
-		}
-		if bx1 < ix1 && by1 > by0 {
-			rl.DrawRectangle(c.int(bx1), c.int(by0), c.int(ix1 - bx1), c.int(by1 - by0), dim)
-		}
 		sel_dash_h(bx0, bx1, by0, phase, col_white)
 		sel_dash_h(bx0, bx1, by1, phase, col_white)
 		sel_dash_v(bx0, by0, by1, phase, col_white)
 		sel_dash_v(bx1, by0, by1, phase, col_white)
 	}
 	if live && len(s.path) > 1 {
-		for i in 1 ..< len(s.path) {
-			ax := int(ox + (f32(s.path[i-1][0]) + 0.5) * scale)
-			ay := int(oy + (f32(s.path[i-1][1]) + 0.5) * scale)
-			bx := int(ox + (f32(s.path[i][0]) + 0.5) * scale)
-			by := int(oy + (f32(s.path[i][1]) + 0.5) * scale)
-			rl.DrawLine(c.int(ax), c.int(ay), c.int(bx), c.int(by), col_white)
+		if s.kind == .Lasso {
+			for i in 1 ..< len(s.path) {
+				ax := int(ox + (f32(s.path[i-1][0]) + 0.5) * scale)
+				ay := int(oy + (f32(s.path[i-1][1]) + 0.5) * scale)
+				bx := int(ox + (f32(s.path[i][0]) + 0.5) * scale)
+				by := int(oy + (f32(s.path[i][1]) + 0.5) * scale)
+				rl.DrawLine(c.int(ax), c.int(ay), c.int(bx), c.int(by), col_white)
+			}
+		} else {
+			// Rect / Ellipse: anchor is path[0], cursor is path[1].
+			ax0 := min(s.path[0][0], s.path[1][0])
+			ay0 := min(s.path[0][1], s.path[1][1])
+			ax1 := max(s.path[0][0], s.path[1][0])
+			ay1 := max(s.path[0][1], s.path[1][1])
+			lx0 := int(ox + f32(ax0) * scale)
+			ly0 := int(oy + f32(ay0) * scale)
+			lx1 := int(ox + f32(ax1 + 1) * scale)
+			ly1 := int(oy + f32(ay1 + 1) * scale)
+			if s.kind == .Ellipse {
+				// Polygonal ellipse outline through the drag bbox.
+				cx := (f32(lx0) + f32(lx1)) / 2
+				cy := (f32(ly0) + f32(ly1)) / 2
+				rx := (f32(lx1) - f32(lx0)) / 2
+				ry := (f32(ly1) - f32(ly0)) / 2
+				segs := 48
+				px := cx + rx
+				py := cy
+				for i in 1 ..= segs {
+					a := 2 * math.PI * f64(i) / f64(segs)
+					qx := cx + rx * f32(math.cos(a))
+					qy := cy + ry * f32(math.sin(a))
+					rl.DrawLine(c.int(px), c.int(py), c.int(qx), c.int(qy), col_white)
+					px = qx
+					py = qy
+				}
+			} else {
+				sel_dash_h(lx0, lx1, ly0, phase, col_white)
+				sel_dash_h(lx0, lx1, ly1, phase, col_white)
+				sel_dash_v(lx0, ly0, ly1, phase, col_white)
+				sel_dash_v(lx1, ly0, ly1, phase, col_white)
+			}
 		}
 	}
 	if s.floating && s.fw > 0 && s.fh > 0 {
