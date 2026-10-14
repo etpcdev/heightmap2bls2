@@ -5,6 +5,33 @@ import "core:fmt"
 import "core:strings"
 import stbi "vendor:stb/image"
 
+// PNG_LEVEL plumbing: stb exposes its encoder knobs as globals in the
+// same statically-linked archive our write_png call already uses, so we
+// declare (not define) the one we need against the always-linked C
+// library — the linker resolves it from the vendor archive already in
+// the link set. No new dependency, no vendor change, same behavior on
+// Linux/Windows (same stb source builds both archives).
+foreign import cghost "system:c"
+
+@(private)
+foreign cghost {
+	@(link_name="stbi_write_png_compression_level")
+	write_png_compression_level: c.int
+	@(link_name="stbi_write_force_png_filter")
+	write_force_png_filter: c.int
+}
+
+// PNG_LEVEL is stb's zlib level (default 8). Measured on 4033² noisy
+// biome output it barely matters (level 1 ≈ level 8 in both time and
+// bytes: the data is incompressible); the filter search dominates.
+PNG_LEVEL :: 1
+// PNG_FILTER forces the row filter (stb default -1 = adaptive search
+// over all 5 filters per row: most of our encode time on noisy maps).
+// 0 (None) skips the search. Measured 4033²: png 3.1 → 1.8s with the
+// file 45 → 35MB (adaptive picks wrong filters on noise, so None wins
+// both ways). Decodes to bit-identical pixels either way.
+PNG_FILTER :: 0
+
 ImageRGBA :: struct {
 	width:       int,
 	height:      int,
@@ -102,6 +129,8 @@ save_image_png :: proc(path: string, img: ImageRGBA) -> bool {
 	if img.rgba == nil || img.width <= 0 || img.height <= 0 {
 		return false
 	}
+	write_png_compression_level = PNG_LEVEL
+	write_force_png_filter = PNG_FILTER
 	c_path := strings.clone_to_cstring(path, context.temp_allocator)
 	rc := stbi.write_png(c_path, c.int(img.width), c.int(img.height), 4, raw_data(img.rgba), c.int(img.width * 4))
 	return rc != 0

@@ -220,7 +220,19 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   early-out, fused stencil + clamp-free interior, row-chunk threading
   over the runtime core count. 4033 wall 16.3 → 6.6s (~60% off; now
   PNG/moisture-bound). Proven headlessly (`cmp` clean incl. race
-  re-run); user eye-tested the trio twice in-app (LGTM).
+  re-run); user eye-tested the trio twice in-app (LGTM). Follow-ups
+  on feat/png-fast: forced-None PNG filter (png 3.1 → 1.8s, file
+  45 → 35MB, pixels identical) + moisture PMAX 24 → 12 (user
+  eye-tested, kept) — wall now ~4.4s (~73% off baseline).
+- [ ] **Biome quality parity** (M): bring all 28 biomes up to the
+  Jungle/Canyon/Snowfield standard — hand-tuned role companions
+  (ridge/valley/flat/shore/snow) + recipe review (arch, warp, amp,
+  terraces) per biome, engine untouched. Each biome keeps its own
+  identity (NOT homogenized toward the trio look) — parity means
+  craft, not sameness. Noted 2026-10-14: the trio
+  reads better because it got bespoke companions in Slice 5 and the
+  most dramatic recipes; the rest use fallback mappings. Acceptance:
+  each biome eye-tested in-app against the trio bar.
 - [ ] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,
