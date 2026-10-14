@@ -376,10 +376,70 @@ biome_tpi_radius :: proc(w, h: int) -> int {
 	return clamp(min(w, h) / BIOME_TPI_DIV, BIOME_TPI_RMIN, BIOME_TPI_RMAX)
 }
 
+// biome_stencil fuses the three per-pixel neighbourhood reads (Horn
+// gradient, Laplacian, ring-TPI) into one 3x3 load + one 8-tap ring.
+// Same reads, same float-op order as the three separate procs, so the
+// results are bit-identical — 17 reads instead of 23. Borders clamp
+// exactly like the originals.
+// Returns the center height first so the caller skips its own at().
+biome_stencil :: proc(hs: []f32, ww, hh, x, y, r: int) -> (c, slope, gx, gy, lap, tpi: f32) {
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	c = at(hs, ww, hh, x, y)
+	tl := at(hs, ww, hh, x-1, y-1)
+	t  := at(hs, ww, hh, x,   y-1)
+	tv := at(hs, ww, hh, x+1, y-1)
+	l  := at(hs, ww, hh, x-1, y)
+	rv := at(hs, ww, hh, x+1, y)
+	bl := at(hs, ww, hh, x-1, y+1)
+	b  := at(hs, ww, hh, x,   y+1)
+	br := at(hs, ww, hh, x+1, y+1)
+	gx = ((tv + 2*rv + br) - (tl + 2*l + bl)) / 8
+	gy = ((bl + 2*b + br) - (tl + 2*t + tv)) / 8
+	slope = math.sqrt(gx*gx + gy*gy)
+	lap = (l + rv + t + b) / 4 - c
+	d := int(f32(r) * 0.7071 + 0.5)
+	acc := at(hs, ww, hh, x-r, y) + at(hs, ww, hh, x+r, y) +
+		at(hs, ww, hh, x, y-r) + at(hs, ww, hh, x, y+r) +
+		at(hs, ww, hh, x-d, y-d) + at(hs, ww, hh, x+d, y-d) +
+		at(hs, ww, hh, x-d, y+d) + at(hs, ww, hh, x+d, y+d)
+	tpi = acc / 8 - c
+	return c, slope, gx, gy, lap, tpi
+}
+
+// biome_stencil_interior is biome_stencil for pixels whose whole ring
+// sits in-bounds (x-r..x+r, y-r..y+r): raw indexing, zero clamps.
+// The caller guarantees the bounds; out-of-range use is a bug.
+biome_stencil_interior :: proc(hs: []f32, ww, x, y, r: int) -> (c, slope, gx, gy, lap, tpi: f32) {
+	i := y*ww + x
+	c = hs[i]
+	tl := hs[i-ww-1]
+	t  := hs[i-ww]
+	tv := hs[i-ww+1]
+	l  := hs[i-1]
+	rv := hs[i+1]
+	bl := hs[i+ww-1]
+	b  := hs[i+ww]
+	br := hs[i+ww+1]
+	gx = ((tv + 2*rv + br) - (tl + 2*l + bl)) / 8
+	gy = ((bl + 2*b + br) - (tl + 2*t + tv)) / 8
+	slope = math.sqrt(gx*gx + gy*gy)
+	lap = (l + rv + t + b) / 4 - c
+	d := int(f32(r) * 0.7071 + 0.5)
+	acc := hs[i-r] + hs[i+r] +
+		hs[i-r*ww] + hs[i+r*ww] +
+		hs[i-d*ww-d] + hs[i-d*ww+d] +
+		hs[i+d*ww-d] + hs[i+d*ww+d]
+	tpi = acc / 8 - c
+	return c, slope, gx, gy, lap, tpi
+}
+
 // biome_tpi is a cheap topographic-position index: mean of 8 ring
 // samples at radius r minus the center (positive = cell sits below its
 // surroundings). Ring sampling costs 8 reads/px with no scratch grid,
-// unlike a full-window blur.
+// unlike a full-window blur. (Kept for the norms prepass; the paint
+// loop uses the fused biome_stencil instead.)
 biome_tpi :: proc(hs: []f32, ww, hh, x, y, r: int) -> f32 {
 	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
 		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
@@ -528,9 +588,6 @@ biome_moist_steer :: proc(mv, mean: f32) -> f32 {
 biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil, times: ^Paint_Times = nil) {
 	b := clamp(base, 0, BIOME_COUNT - 1)
 	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
-	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
-		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
-	}
 	tr := biome_tpi_radius(w, h)
 	shr := biome_shore_radius(w, h)
 	t0 := time.now()
@@ -567,12 +624,18 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 		if cancel != nil && sync.atomic_load(cancel) {
 			return
 		}
+		// Interior rows skip every clamp (ring fully in-bounds);
+		// border rows fall back to the clamping stencil. The y test
+		// hoists out of the x loop; ~97% of 4033² px go interior.
+		y_in := y >= tr && y < h - tr
 		for x in 0 ..< w {
-			h01 := at(heights, w, h, x, y)
-			slope, gx, gy := biome_horn(heights, w, h, x, y)
+			h01, slope, gx, gy, lap, tpi: f32
+			if y_in && x >= tr && x < w - tr {
+				h01, slope, gx, gy, lap, tpi = biome_stencil_interior(heights, w, x, y, tr)
+			} else {
+				h01, slope, gx, gy, lap, tpi = biome_stencil(heights, w, h, x, y, tr)
+			}
 			tier := biome_slope_tier(slope)
-			lap := biome_laplacian(heights, w, h, x, y)
-			tpi := biome_tpi(heights, w, h, x, y, tr)
 			ch := biome_character(lap, tpi, nLap, nTpi)
 			// Highland dry-shift: the upper base band reads slightly
 			// more barren (ramped, never a hard line).
