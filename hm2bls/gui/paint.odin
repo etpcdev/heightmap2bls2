@@ -1707,6 +1707,7 @@ biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
 // mask geometry in select.odin.
 
 SEL_FEATHER_MAX :: 64 // edge softness in px, baked into float weights at capture
+SEL_BM_CANVAS :: 220 // Biome-view canvas reserve: controls scroll above it
 
 // Per-target canvas drag state (file-local: the App struct is main-agent
 // owned, so live drag/move flags live here, one set per paint target).
@@ -1724,6 +1725,7 @@ sel_h_cur_x: int // last on-canvas cursor pixel (paste-at-cursor target)
 sel_h_cur_y: int
 sel_c_cur_x: int
 sel_c_cur_y: int
+sel_bm_scroll: f32 // Biome-view controls scroll offset (folders + select)
 
 // (real sel_h_* grid ops live in sel_height.odin)
 
@@ -2637,17 +2639,48 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		y += 30
 
-		// Theme folders (shared with the brush: picks the auto-biome base).
-		// The list takes a bounded region so the canvas keeps its room.
-		list_h := r.y + r.h - 8 - y - 240
-		y = biome_folders(ui, app, r, y, max(120, list_h))
-		y = sel_tool_block(ui, app, r, y, .Colour)
-		if app.sel_c.armed {
-			draw_label("sel: X cut C copy V paste Enter stamp D none A all", r.x + 8, y, col_text_dim)
-			y += 20
+		// Theme folders + select block share one wheel-scroll region so
+		// the canvas below always keeps its room (the stack used to
+		// overflow the pane and push the canvas off-screen).
+		avail := r.y + r.h - 8 - y
+		view_h := max(80, avail - SEL_BM_CANVAS)
+		view := Rect{x = r.x, y = y, w = r.w, h = view_h}
+		flos := [3]int{FOLIO_LO[0], FOLIO_LO[1], FOLIO_LO[2]}
+		fhis := [3]int{FOLIO_LO[1], FOLIO_LO[2], hm.BIOME_COUNT}
+		fcontent := 0
+		for g in 0 ..< 3 {
+			fcontent += 26
+			if app.folio_open[g] {
+				fcontent += ((fhis[g] - flos[g] + 1) / 2) * (24 + 4)
+			}
 		}
+		// Select rows: header 20 + 6x30 + status 20 + hint 16 (+20 armed).
+		scontent := 236
+		if app.sel_c.armed {
+			scontent += 20
+		}
+		content := fcontent + scontent
+		max_s := max(f32(0), f32(content - view_h))
+		if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, view) {
+			sel_bm_scroll = clamp(sel_bm_scroll - w * 36, 0, max_s)
+		}
+		sel_bm_scroll = clamp(sel_bm_scroll, 0, max_s)
+		draw_rect(view, col_panel)
+		rl.BeginScissorMode(c.int(view.x), c.int(view.y), c.int(view.w), c.int(view.h))
+		ui.clip_on = true
+		ui.clip = view
+		vyy := biome_folders(ui, app, r, y - int(sel_bm_scroll), fcontent)
+		ui.clip = view
+		if app.sel_c.armed {
+			draw_label("sel: X cut C copy V paste Enter stamp D none A all", r.x + 8, vyy, col_text_dim)
+			vyy += 20
+		}
+		vyy = sel_tool_block(ui, app, r, vyy, .Colour)
+		_ = vyy
+		ui.clip_on = false
+		rl.EndScissorMode()
 
-		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
+		canvas := Rect{x = r.x + 8, y = y + view_h, w = r.w - 16, h = r.y + r.h - 8 - (y + view_h)}
 		if canvas.h < 60 {
 			return
 		}
