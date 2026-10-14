@@ -34,6 +34,9 @@ Settings :: struct {
 	modter_size:   int, // validated on apply
 	print_name:    string,
 	pv_shade:      bool,
+	// Flora post-process (trees & rocks). Added without bumping
+	// SETTINGS_VERSION: old files load with flora off.
+	flora:         bool,
 }
 
 // presets_dir resolves the presets folder the same way res_path resolves

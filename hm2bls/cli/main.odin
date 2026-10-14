@@ -36,6 +36,7 @@ Gen_Opts :: struct {
 	gapfill:       bool,
 	optimize:      bool,
 	write_owner:   bool,
+	flora:         bool, // flora post-process (trees & rocks)
 	preset:        hm.Brick_Preset,
 	modter_wedges: bool,
 	modter_size:   int,
@@ -69,6 +70,7 @@ default_opts :: proc() -> Gen_Opts {
 		gapfill = true,
 		optimize = false,
 		write_owner = false,
+		flora = false,
 		preset = .Default,
 		modter_wedges = true,
 		modter_size = 8,
@@ -158,6 +160,7 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.gapfill = s.gapfill
 	o.optimize = s.optimize
 	o.write_owner = s.write_owner
+	o.flora = s.flora
 	if s.preset >= 0 && s.preset <= 4 {
 		o.preset = hm.Brick_Preset(s.preset)
 	}
@@ -182,6 +185,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		gapfill = o.gapfill,
 		optimize = o.optimize,
 		write_owner = o.write_owner,
+		flora = o.flora,
 		preset = int(o.preset),
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
@@ -240,6 +244,7 @@ usage :: proc() {
 	fmt.println("  --preset default|mini|minitall|layered|full (default)")
 	fmt.println("  --ground/--no-ground  --gapfill/--no-gapfill (on)  --optimize/--no-optimize")
 	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8)")
+	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
@@ -413,6 +418,10 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.write_owner = true
 		case "--no-owner":
 			o.write_owner = false
+		case "--flora":
+			o.flora = true
+		case "--no-flora":
+			o.flora = false
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
@@ -467,6 +476,9 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
 		print_name = o.print_name,
+		flora = o.flora,
+		flora_biome = o.theme,
+		flora_seed = hm.FLORA_SEED_GEN,
 	}
 	if o.times {
 		p.times = &t
@@ -585,6 +597,9 @@ run_make :: proc(o: Gen_Opts) -> int {
 		use_hm_override = true,
 		cm_override = cm_img,
 		use_cm_override = true,
+		flora = o.flora,
+		flora_biome = o.theme,
+		flora_seed = hm.flora_seed(o.proc_seed),
 	}
 	if o.times {
 		p.times = &t

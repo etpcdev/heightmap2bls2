@@ -89,6 +89,7 @@ App :: struct {
 	gapfill:     bool,
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
+	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
@@ -313,6 +314,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.gapfill = true
 	app.optimize = false
 	app.write_owner = false
+	app.flora = false
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -375,6 +377,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		modter_size = app.modter_size,
 		print_name = app.print_name,
 		pv_shade = app.pv_shade,
+		flora = app.flora,
 	}
 }
 
@@ -410,6 +413,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.gapfill = s.gapfill
 	app.optimize = s.optimize
 	app.write_owner = s.write_owner
+	app.flora = s.flora
 	if s.preset >= 0 && s.preset <= 4 {
 		app.preset = hm.Brick_Preset(s.preset)
 	}
@@ -920,10 +924,12 @@ frame :: proc(app: ^App) {
 	}
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Flora (trees & rocks)", &app.flora)
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
-	row.y += 24 // clear the owner checkbox above by 4
+	row.y += 24 // clear the flora checkbox above by 4
 	draw_label("Default", row.x, row.y, col_text_dim)
 	preset_btn_w := (row.w - 8) / 3
 	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w - 15, row.y, col_text_dim)
@@ -1516,6 +1522,9 @@ generate_bls :: proc(app: ^App) {
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
 		print_name = app.print_name,
+		flora = app.flora,
+		flora_biome = app.biome_idx,
+		flora_seed = hm.flora_seed(app.proc_seed),
 	}
 	// Painted edits feed generation directly (resampled to target dims
 	// inside generate); the source file on disk is never touched.
