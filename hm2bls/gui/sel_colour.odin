@@ -266,6 +266,114 @@ sel_c_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
+// sel_c_merge composites the float OVER the grid with its own alpha
+// (same eff formula as sel_h_merge: src_a * weight / 255). Translucent
+// float pixels blend; opaque ones copy exact. One undo, union reupload,
+// seq bump; the float persists.
+sel_c_merge :: proc(app: ^App) -> bool {
+	if sel_c_refuse_busy(app) {
+		return false
+	}
+	grid := sel_grid_ptr(app, .Colour)
+	if grid == nil || grid.rgba == nil {
+		app.status = "no colour grid — load a colormap or run Auto-biome"
+		app.status_ok = false
+		return false
+	}
+	s := &app.sel_c
+	if !s.floating || s.float_px == nil || s.float_w == nil {
+		app.status = "nothing to merge"
+		app.status_ok = false
+		return false
+	}
+	w := grid.width
+	h := grid.height
+	if s.img_w != w || s.img_h != h || len(s.float_px) != s.fw * s.fh * 4 || len(s.float_w) != s.fw * s.fh {
+		app.status = "float stale (image changed)"
+		app.status_ok = false
+		return false
+	}
+	ux0 := 0
+	uy0 := 0
+	ux1 := 0
+	uy1 := 0
+	hit := false
+	for j in 0 ..< s.fh {
+		gy := s.fy + j
+		if gy < 0 || gy >= h {
+			continue
+		}
+		for i in 0 ..< s.fw {
+			gx := s.fx + i
+			if gx < 0 || gx >= w {
+				continue
+			}
+			if s.float_w[j * s.fw + i] == 0 {
+				continue
+			}
+			if !hit {
+				ux0 = gx
+				uy0 = gy
+				ux1 = gx
+				uy1 = gy
+				hit = true
+			} else {
+				ux0 = min(ux0, gx)
+				uy0 = min(uy0, gy)
+				ux1 = max(ux1, gx)
+				uy1 = max(uy1, gy)
+			}
+		}
+	}
+	if !hit {
+		app.status = "float is off-grid (nudge it back)"
+		app.status_ok = false
+		return false
+	}
+	sel_push_undo(app, .Colour)
+	for j in 0 ..< s.fh {
+		gy := s.fy + j
+		if gy < 0 || gy >= h {
+			continue
+		}
+		for i in 0 ..< s.fw {
+			gx := s.fx + i
+			if gx < 0 || gx >= w {
+				continue
+			}
+			a := s.float_w[j * s.fw + i]
+			if a == 0 {
+				continue
+			}
+			src := (j * s.fw + i) * 4
+			dst := (gy * w + gx) * 4
+			eff := (int(s.float_px[src + 3]) * int(a) + 127) / 255
+			if eff == 0 {
+				continue
+			}
+			if eff == 255 {
+				grid.rgba[dst] = s.float_px[src]
+				grid.rgba[dst + 1] = s.float_px[src + 1]
+				grid.rgba[dst + 2] = s.float_px[src + 2]
+				grid.rgba[dst + 3] = s.float_px[src + 3]
+			} else {
+				ie := 255 - eff
+				for c in 0 ..< 3 {
+					v := int(s.float_px[src + c]) * eff + int(grid.rgba[dst + c]) * ie + 127
+					grid.rgba[dst + c] = u8(v / 255)
+				}
+				da := int(grid.rgba[dst + 3])
+				grid.rgba[dst + 3] = u8(eff + (da * ie + 127) / 255)
+			}
+		}
+	}
+	sel_reupload_rect(app, .Colour, ux0, uy0, ux1, uy1)
+	sel_bump_seq(app, .Colour)
+	app.status = strings.clone(fmt.tprintf("colour merged %dx%d", ux1 - ux0 + 1, uy1 - uy0 + 1))
+	app.status_ok = true
+	return true
+}
+
 // sel_c_cancel discards the float without touching the grid. A prior cut
 // stays cut (undo restores it) — the status says so. Mask stays active.
 sel_c_cancel :: proc(app: ^App) {

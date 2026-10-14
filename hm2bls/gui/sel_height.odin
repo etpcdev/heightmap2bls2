@@ -281,6 +281,78 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
+// sel_h_merge composites the float OVER the grid with its own alpha:
+// eff = src_a * weight / 255 per pixel; RGB lerps by eff, alpha is eff
+// over dst_a. Unlike stamp (exact copy at w 255), translucent float
+// pixels blend into what is there. One undo, union reupload, seq bump;
+// the float persists.
+sel_h_merge :: proc(app: ^App) -> bool {
+	grid := sel_h_grid(app)
+	if grid == nil {
+		return false
+	}
+	s := &app.sel_h
+	if !s.floating || s.float_px == nil || s.float_w == nil || s.fw <= 0 || s.fh <= 0 {
+		app.status = "nothing to merge (capture first)"
+		app.status_ok = false
+		return false
+	}
+	if len(s.float_px) != s.fw * s.fh * 4 || len(s.float_w) != s.fw * s.fh {
+		app.status = "float buffer mismatch (capture again)"
+		app.status_ok = false
+		return false
+	}
+	if !sel_h_commit_ok(app) {
+		return false
+	}
+	cx0 := max(s.fx, 0)
+	cy0 := max(s.fy, 0)
+	cx1 := min(s.fx + s.fw - 1, grid.width - 1)
+	cy1 := min(s.fy + s.fh - 1, grid.height - 1)
+	if cx0 > cx1 || cy0 > cy1 {
+		app.status = "float is off-grid (nudge it back)"
+		app.status_ok = false
+		return false
+	}
+	sel_push_undo(app, .Height)
+	for gy in cy0 ..= cy1 {
+		ly := gy - s.fy
+		for gx in cx0 ..= cx1 {
+			lx := gx - s.fx
+			w8 := s.float_w[ly * s.fw + lx]
+			if w8 == 0 {
+				continue
+			}
+			di := (gy * grid.width + gx) * 4
+			si := (ly * s.fw + lx) * 4
+			eff := (int(s.float_px[si + 3]) * int(w8) + 127) / 255
+			if eff == 0 {
+				continue
+			}
+			if eff == 255 {
+				grid.rgba[di] = s.float_px[si]
+				grid.rgba[di + 1] = s.float_px[si + 1]
+				grid.rgba[di + 2] = s.float_px[si + 2]
+				grid.rgba[di + 3] = s.float_px[si + 3]
+			} else {
+				ie := 255 - eff
+				for c in 0 ..< 3 {
+					sv := int(s.float_px[si + c])
+					dv := int(grid.rgba[di + c])
+					grid.rgba[di + c] = u8((sv * eff + dv * ie + 127) / 255)
+				}
+				da := int(grid.rgba[di + 3])
+				grid.rgba[di + 3] = u8(eff + (da * ie + 127) / 255)
+			}
+		}
+	}
+	sel_reupload_rect(app, .Height, cx0, cy0, cx1, cy1)
+	sel_bump_seq(app, .Height)
+	app.status = strings.clone(fmt.tprintf("merged %dx%d at %d,%d", cx1 - cx0 + 1, cy1 - cy0 + 1, s.fx, s.fy))
+	app.status_ok = true
+	return true
+}
+
 // sel_h_cancel discards the float buffer (multi-stamp over). The grid is
 // untouched: pixels removed by an earlier cut STAY removed (Ctrl+Z the cut
 // op itself to get them back). The mask selection stays active.

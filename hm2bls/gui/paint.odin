@@ -1707,7 +1707,7 @@ biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
 // mask geometry in select.odin.
 
 SEL_FEATHER_MAX :: 64 // edge softness in px, baked into float weights at capture
-SEL_BM_CANVAS :: 220 // Biome-view canvas reserve: controls scroll above it
+SEL_CANVAS_RESERVE :: 220 // colour-tab canvas reserve: controls scroll above it
 
 // Per-target canvas drag state (file-local: the App struct is main-agent
 // owned, so live drag/move flags live here, one set per paint target).
@@ -1726,6 +1726,7 @@ sel_h_cur_y: int
 sel_c_cur_x: int
 sel_c_cur_y: int
 sel_bm_scroll: f32 // Biome-view controls scroll offset (folders + select)
+sel_file_scroll: f32 // File-view controls scroll offset (folders + brush + select)
 
 // (real sel_h_* grid ops live in sel_height.odin)
 
@@ -1826,6 +1827,20 @@ sel_do_stamp :: proc(app: ^App, t: Sel_Target) {
 		app.status_ok = true
 	} else {
 		app.status = "nothing to stamp (cut/copy first)"
+		app.status_ok = false
+	}
+}
+
+sel_do_merge :: proc(app: ^App, t: Sel_Target) {
+	if !sel_guard(app, t) {
+		return
+	}
+	ok := sel_h_merge(app) if t == .Height else sel_c_merge(app)
+	if ok {
+		app.status = "merged - Generate uses edited grid"
+		app.status_ok = true
+	} else {
+		app.status = "nothing to merge (cut/copy first)"
 		app.status_ok = false
 	}
 }
@@ -2006,18 +2021,21 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		}
 	}
 	yy += 30
-	fin_names := [3]string{"Stamp", "Cancel", "Delete"}
-	for i in 0 ..< 3 {
-		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
-		// Stamp glows while a float is pending (paste/cut) so the next
-		// step is obvious.
-		hilite := i == 0 && s.floating
-		bg := col_accent if hilite else col_field_bg
+	fin_names := [4]string{"Stamp", "Merge", "Cancel", "Delete"}
+	fin_w := (r.w - 16 - 12) / 4
+	for i in 0 ..< 4 {
+		b := Rect{x = r.x + 8 + i * (fin_w + 4), y = yy, w = fin_w, h = 24}
+		// Stamp and Merge glow orange while a float is pending
+		// (paste/cut) so the next step is obvious.
+		hilite := (i == 0 || i == 1) && s.floating
+		bg := col_warn if hilite else col_field_bg
 		fg := col_white if hilite else col_text
 		if button(ui, b, fin_names[i], bg, fg) {
 			if i == 0 {
 				sel_do_stamp(app, t)
 			} else if i == 1 {
+				sel_do_merge(app, t)
+			} else if i == 2 {
 				sel_do_cancel(app, t)
 			} else {
 				sel_do_delete(app, t)
@@ -2058,7 +2076,7 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		draw_label("no selection", r.x + 8, yy, col_text_dim)
 	}
 	yy += 20
-	draw_label("V move - M box - L lasso - Enter stamp - arrows nudge", r.x + 8, yy, col_text_dim)
+	draw_label("V move - M box - L lasso - Enter stamp - Sh+Enter merge - arrows nudge", r.x + 8, yy, col_text_dim)
 	yy += 16
 	return yy
 }
@@ -2335,7 +2353,12 @@ sel_shortcuts :: proc(ui: ^UI, app: ^App) {
 		return
 	}
 	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) {
-		sel_do_stamp(app, t)
+		shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
+		if shift {
+			sel_do_merge(app, t)
+		} else {
+			sel_do_stamp(app, t)
+		}
 	} else if rl.IsKeyPressed(rl.KeyboardKey.V) {
 		s.kind = .Move
 		s.armed = true
@@ -2555,10 +2578,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
 		}
 		y += 20
-		if app.sel_h.armed {
-			draw_label("sel: X cut C copy V paste Enter stamp D none A all", r.x + 8, y, col_text_dim)
-			y += 20
-		}
+		// Armed hint row is always drawn (empty when disarmed) so arming a
+		// tool never shifts the canvas below.
+		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_h.armed else "", r.x + 8, y, col_text_dim)
+		y += 20
 		y = sel_tool_block(ui, app, r, y, .Height)
 
 		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
@@ -2643,7 +2666,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		// the canvas below always keeps its room (the stack used to
 		// overflow the pane and push the canvas off-screen).
 		avail := r.y + r.h - 8 - y
-		view_h := max(80, avail - SEL_BM_CANVAS)
+		view_h := max(80, avail - SEL_CANVAS_RESERVE)
 		view := Rect{x = r.x, y = y, w = r.w, h = view_h}
 		flos := [3]int{FOLIO_LO[0], FOLIO_LO[1], FOLIO_LO[2]}
 		fhis := [3]int{FOLIO_LO[1], FOLIO_LO[2], hm.BIOME_COUNT}
@@ -2654,11 +2677,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				fcontent += ((fhis[g] - flos[g] + 1) / 2) * (24 + 4)
 			}
 		}
-		// Select rows: header 20 + 6x30 + status 20 + hint 16 (+20 armed).
-		scontent := 236
-		if app.sel_c.armed {
-			scontent += 20
-		}
+		// Select rows: header 20 + 6x30 + status 20 + hint 16 + armed 20.
+		// The armed line is always drawn (empty when disarmed) so the
+		// content height never shifts under the scrollbar.
+		scontent := 256
 		content := fcontent + scontent
 		max_s := max(f32(0), f32(content - view_h))
 		if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, view) {
@@ -2671,10 +2693,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		ui.clip = view
 		vyy := biome_folders(ui, app, r, y - int(sel_bm_scroll), fcontent)
 		ui.clip = view
-		if app.sel_c.armed {
-			draw_label("sel: X cut C copy V paste Enter stamp D none A all", r.x + 8, vyy, col_text_dim)
-			vyy += 20
-		}
+		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, vyy, col_text_dim)
+		vyy += 20
 		vyy = sel_tool_block(ui, app, r, vyy, .Colour)
 		_ = vyy
 		ui.clip_on = false
@@ -2708,38 +2728,63 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
-	// Biome folders: 2-column picker under collapsible headers.
-	list_h := r.y + r.h - 8 - y - 30 - 20 - 240
-	y = biome_folders(ui, app, r, y, max(120, list_h))
-
-	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+	// Folders + brush rows + select block share one wheel-scroll region
+	// (same overflow the Biome view had); the canvas keeps a fixed
+	// reserve below and can never be pushed off-screen.
+	favail := r.y + r.h - 8 - y
+	fview_h := max(80, favail - SEL_CANVAS_RESERVE)
+	fview := Rect{x = r.x, y = y, w = r.w, h = fview_h}
+	fflos := [3]int{FOLIO_LO[0], FOLIO_LO[1], FOLIO_LO[2]}
+	ffhis := [3]int{FOLIO_LO[1], FOLIO_LO[2], hm.BIOME_COUNT}
+	ffcontent := 0
+	for g in 0 ..< 3 {
+		ffcontent += 26
+		if app.folio_open[g] {
+			ffcontent += ((ffhis[g] - fflos[g] + 1) / 2) * (24 + 4)
+		}
+	}
+	// Undo row 30 + hint 20 + armed line 20 (always drawn) + select 252.
+	fcontent := ffcontent + 322
+	fmax := max(f32(0), f32(fcontent - fview_h))
+	if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, fview) {
+		sel_file_scroll = clamp(sel_file_scroll - w * 36, 0, fmax)
+	}
+	sel_file_scroll = clamp(sel_file_scroll, 0, fmax)
+	draw_rect(fview, col_panel)
+	rl.BeginScissorMode(c.int(fview.x), c.int(fview.y), c.int(fview.w), c.int(fview.h))
+	ui.clip_on = true
+	ui.clip = fview
+	fyy := biome_folders(ui, app, r, y - int(sel_file_scroll), ffcontent)
+	ui.clip = fview
+	if button(ui, Rect{x = r.x + 8, y = fyy, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !biome_undo_op(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 92, y = fyy, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
 		if !biome_redo_op(app) {
 			app.status = "nothing to redo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 180, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 180, y = fyy, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
 		biome_export(app)
 	}
 	if app.cm_edited {
-		draw_label("*edited", r.x + 298, y + 4, col_warn)
+		draw_label("*edited", r.x + 298, fyy + 4, col_warn)
 	}
-	y += 30
-	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
-	y += 20
-	if app.sel_c.armed {
-		draw_label("sel: X cut C copy V paste Enter stamp D none A all", r.x + 8, y, col_text_dim)
-		y += 20
-	}
-	y = sel_tool_block(ui, app, r, y, .Colour)
+	fyy += 30
+	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, fyy, col_text_dim)
+	fyy += 20
+	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, fyy, col_text_dim)
+	fyy += 20
+	fyy = sel_tool_block(ui, app, r, fyy, .Colour)
+	_ = fyy
+	ui.clip_on = false
+	rl.EndScissorMode()
 
-	canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
+	canvas := Rect{x = r.x + 8, y = y + fview_h, w = r.w - 16, h = r.y + r.h - 8 - (y + fview_h)}
 	if canvas.h < 60 {
 		return
 	}
