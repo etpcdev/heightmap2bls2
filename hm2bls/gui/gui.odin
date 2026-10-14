@@ -176,7 +176,7 @@ App :: struct {
 	paint_redo:     [dynamic][]u8,
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
-	paint_target:   Paint_Target, // Height / Colour / Make tab in the editor
+	paint_target:   Paint_Target, // Height / Colour / Make / Flora tab in the editor
 	colour_source: Colour_Source, // File (loaded+painted grid) vs Biome (generated)
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
@@ -800,7 +800,7 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height/Make = heights;
+		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
 		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
@@ -935,15 +935,10 @@ frame :: proc(app: ^App) {
 	}
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
-	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Flora (trees & rocks)", &app.flora)
-	row.y += ROW_TO_LABEL // clear the 20px checkbox + room for the density label
-	flora_dens_manual := 0 // no Auto state; slider min is 1
-	slider_num_row(&ui, fmt.tprintf("Flora density %d%%", app.flora_density), &app.flora_density, &flora_dens_manual, ID_FLORA_DENSITY, row, SLIDER_FLORA_DENSITY_MIN, SLIDER_FLORA_DENSITY_MAX, false)
-	row.y += 28 // clear the 24px slider box above by 4
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
+	row.y += 24 // clear the owner checkbox above by 4
 	draw_label("Default", row.x, row.y, col_text_dim)
 	preset_btn_w := (row.w - 8) / 3
 	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w - 15, row.y, col_text_dim)
