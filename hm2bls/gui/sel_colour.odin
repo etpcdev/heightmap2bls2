@@ -266,9 +266,9 @@ sel_c_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_c_merge adds the float onto the grid (additive blend, same formula
-// as sel_h_merge: out = dst + src*weight/255 clamped, RGB only, alpha
-// untouched). One undo, union reupload, seq bump; the float persists.
+// sel_c_merge stamps the float with a soft edge (same border-ramp formula
+// as sel_h_merge, driven by the Feather slider; 0 == stamp). One undo,
+// union reupload, seq bump; the float persists.
 sel_c_merge :: proc(app: ^App) -> bool {
 	if sel_c_refuse_busy(app) {
 		return false
@@ -346,10 +346,39 @@ sel_c_merge :: proc(app: ^App) -> bool {
 			}
 			src := (j * s.fw + i) * 4
 			dst := (gy * w + gx) * 4
-			sw := int(a)
-			for c in 0 ..< 3 {
-				v := int(grid.rgba[dst + c]) * 255 + int(s.float_px[src + c]) * sw
-				grid.rgba[dst + c] = u8(min(v / 255, 255))
+			eff := int(a)
+			f := s.feather
+			if f > 0 {
+				d := i
+				if j < d {
+					d = j
+				}
+				if s.fw - 1 - i < d {
+					d = s.fw - 1 - i
+				}
+				if s.fh - 1 - j < d {
+					d = s.fh - 1 - j
+				}
+				ramp := 255
+				if d < f {
+					ramp = d * 255 / f
+				}
+				eff = (eff * ramp + 127) / 255
+			}
+			if eff == 0 {
+				continue
+			}
+			if eff == 255 {
+				grid.rgba[dst] = s.float_px[src]
+				grid.rgba[dst + 1] = s.float_px[src + 1]
+				grid.rgba[dst + 2] = s.float_px[src + 2]
+				grid.rgba[dst + 3] = s.float_px[src + 3]
+			} else {
+				ie := 255 - eff
+				for c in 0 ..< 4 {
+					v := int(s.float_px[src + c]) * eff + int(grid.rgba[dst + c]) * ie + 127
+					grid.rgba[dst + c] = u8(v / 255)
+				}
 			}
 		}
 	}

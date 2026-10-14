@@ -281,11 +281,11 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_h_merge adds the float onto the grid (additive blend): out =
-// dst + src*weight/255 clamped to 255, on R=G=B alike so the canvas
-// stays grey (the height loader reads R). Alpha is untouched. Feather
-// ramps the addition at the edges. One undo, union reupload, seq bump;
-// the float persists.
+// sel_h_merge stamps the float with a soft edge: interior pixels replace
+// exactly, but within feather px of the float border the weight ramps
+// linearly to 0 (distance-to-border falloff, baked weight multiplied
+// in). feather = 0 behaves exactly like stamp. One undo, union
+// reupload, seq bump; the float persists.
 sel_h_merge :: proc(app: ^App) -> bool {
 	grid := sel_h_grid(app)
 	if grid == nil {
@@ -325,11 +325,41 @@ sel_h_merge :: proc(app: ^App) -> bool {
 			}
 			di := (gy * grid.width + gx) * 4
 			si := (ly * s.fw + lx) * 4
-			// Full-strength add, feather-modulated: out = dst + src*w/255.
-			w := int(w8)
-			for c in 0 ..< 3 {
-				v := int(grid.rgba[di + c]) * 255 + int(s.float_px[si + c]) * w
-				grid.rgba[di + c] = u8(min(v / 255, 255))
+			// Soft edge: ramp to 0 within feather px of the float border.
+			eff := int(w8)
+			f := s.feather
+			if f > 0 {
+				d := lx
+				if ly < d {
+					d = ly
+				}
+				if s.fw - 1 - lx < d {
+					d = s.fw - 1 - lx
+				}
+				if s.fh - 1 - ly < d {
+					d = s.fh - 1 - ly
+				}
+				ramp := 255
+				if d < f {
+					ramp = d * 255 / f
+				}
+				eff = (eff * ramp + 127) / 255
+			}
+			if eff == 0 {
+				continue
+			}
+			if eff == 255 {
+				grid.rgba[di] = s.float_px[si]
+				grid.rgba[di + 1] = s.float_px[si + 1]
+				grid.rgba[di + 2] = s.float_px[si + 2]
+				grid.rgba[di + 3] = s.float_px[si + 3]
+			} else {
+				ie := 255 - eff
+				for c in 0 ..< 4 {
+					sv := int(s.float_px[si + c])
+					dv := int(grid.rgba[di + c])
+					grid.rgba[di + c] = u8((sv * eff + dv * ie + 127) / 255)
+				}
 			}
 		}
 	}
