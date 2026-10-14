@@ -1698,15 +1698,11 @@ biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
 // ---------------------------------------------------------------------------
 // Selection editor (roadmap "Image editing tools"; contract in select.odin)
 // ---------------------------------------------------------------------------
-// UI worker owns everything below. The sel_h_*/sel_c_* grid ops belong to
-// the height/colour workers (sel_height.odin / sel_colour.odin); the
-// versions here are TEMPORARY stubs so `odin check` stays green and every
-// UI path (buttons, drags, shortcuts, Esc) is exercisable now. The workers
-// REPLACE the stub section (sel_drop_float + all sel_h_*/sel_c_* below) at
-// integration: same signatures, real behaviour (undo snapshot, cut-hole
-// fill, texture reupload, seq bump all live inside the real ops). Drags
-// already route into the core mask geometry; nudge/cancel move local float
-// state; capture/stamp/delete report false until the real ops land.
+// UI worker owns the tool block, canvas drag routing, overlay and
+// shortcuts below. The sel_h_*/sel_c_* grid ops live in sel_height.odin
+// / sel_colour.odin (undo snapshot, cut-hole fill, texture reupload and
+// seq bump all happen inside the real ops). Drags route into the core
+// mask geometry in select.odin.
 
 SEL_FEATHER_MAX :: 64 // edge softness in px, baked into float weights at capture
 
@@ -1723,93 +1719,9 @@ sel_c_grab_dy: int
 sel_frame: int // overlay animation counter (marching-ants phase source)
 sel_prev_open: bool // editor open last frame (Esc undock-edge detector)
 
-// sel_drop_float tears down the float buffer but keeps the mask (stub
-// Cancel semantics; the height worker replaces it at integration).
-sel_drop_float :: proc(s: ^Selection) {
-	if s.float_px != nil {
-		delete(s.float_px)
-		s.float_px = nil
-	}
-	if s.float_w != nil {
-		delete(s.float_w)
-		s.float_w = nil
-	}
-	s.floating = false
-	s.cut_hole = false
-	s.fw = 0
-	s.fh = 0
-	s.fx = 0
-	s.fy = 0
-}
+// (real sel_h_* grid ops live in sel_height.odin)
 
-// STUBS (height worker replaces; Height grid = app.hm_img).
-sel_h_drag_begin :: proc(app: ^App, x, y: int) {
-	if app.hm_img.rgba == nil {
-		return
-	}
-	sel_drag_begin(&app.sel_h, app.hm_img.width, app.hm_img.height, x, y)
-}
-sel_h_drag_update :: proc(app: ^App, x, y: int) {
-	sel_drag_update(&app.sel_h, x, y)
-}
-sel_h_drag_finish :: proc(app: ^App) {
-	sel_drag_finish(&app.sel_h)
-}
-sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
-	return false
-}
-sel_h_stamp :: proc(app: ^App) -> bool {
-	return false
-}
-sel_h_cancel :: proc(app: ^App) {
-	sel_drop_float(&app.sel_h)
-}
-sel_h_delete :: proc(app: ^App) -> bool {
-	return false
-}
-sel_h_nudge :: proc(app: ^App, dx, dy: int) {
-	s := &app.sel_h
-	if !s.floating {
-		return
-	}
-	s.fx += dx
-	s.fy += dy
-}
-
-// STUBS (colour worker replaces; grid = active source via sel_grid_ptr).
-sel_c_drag_begin :: proc(app: ^App, x, y: int) {
-	g := sel_grid_ptr(app, .Colour)
-	if g.rgba == nil {
-		return
-	}
-	sel_drag_begin(&app.sel_c, g.width, g.height, x, y)
-}
-sel_c_drag_update :: proc(app: ^App, x, y: int) {
-	sel_drag_update(&app.sel_c, x, y)
-}
-sel_c_drag_finish :: proc(app: ^App) {
-	sel_drag_finish(&app.sel_c)
-}
-sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
-	return false
-}
-sel_c_stamp :: proc(app: ^App) -> bool {
-	return false
-}
-sel_c_cancel :: proc(app: ^App) {
-	sel_drop_float(&app.sel_c)
-}
-sel_c_delete :: proc(app: ^App) -> bool {
-	return false
-}
-sel_c_nudge :: proc(app: ^App, dx, dy: int) {
-	s := &app.sel_c
-	if !s.floating {
-		return
-	}
-	s.fx += dx
-	s.fy += dy
-}
+// (real sel_c_* grid ops live in sel_colour.odin)
 
 // sel_stop_drag clears live canvas state for a target (tool switch, source
 // switch, Esc disarm).
