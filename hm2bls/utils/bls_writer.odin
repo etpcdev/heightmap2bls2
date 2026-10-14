@@ -44,14 +44,40 @@ brick_line :: proc(
 	write_owner: bool,
 	print_name := "",
 ) {
-	// <uiName>" <x:.2f> <y:.2f> <z:.1f> <angle> 0 <color> <print> 0 0 1 1 1
+	brick_line_ex(b, ui_name, x, y, z, angle, color_index, bl_id, write_owner, print_name, 0, 0, true, true, true)
+}
+
+// brick_line_ex is brick_line with the brick's own colorFx, shapeFx and
+// raycast/collision/render flags (flora: glowing flowers, walk-through
+// plants). brick_line passes 0 0 1 1 1, the terrain defaults.
+brick_line_ex :: proc(
+	b: ^strings.Builder,
+	ui_name: string,
+	x, y: f32,
+	z: f32,
+	angle: int,
+	color_index: int,
+	bl_id: int,
+	write_owner: bool,
+	print_name: string,
+	color_fx: int,
+	shape_fx: int,
+	raycast: bool,
+	collision: bool,
+	render: bool,
+) {
+	// <uiName>" <x:.2f> <y:.2f> <z:.1f> <angle> 0 <color> <print> <fx> <sfx> <ray> <col> <ren>
 	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f %d 0 %d ", ui_name, x, y, z, angle, color_index)
 	if print_name != "" {
 		fmt.sbprintf(b, "%s ", print_name)
 	} else {
 		fmt.sbprintf(b, " ")
 	}
-	fmt.sbprintf(b, "0 0 1 1 1\r\n")
+	if color_fx == 0 && shape_fx == 0 && raycast && collision && render {
+		strings.write_string(b, "0 0 1 1 1\r\n")
+	} else {
+		fmt.sbprintf(b, "%d %d %d %d %d\r\n", color_fx, shape_fx, int(raycast), int(collision), int(render))
+	}
 	if write_owner {
 		fmt.sbprintf(b, "+-OWNER %d\r\n", bl_id)
 	}

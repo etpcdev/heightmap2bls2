@@ -45,6 +45,11 @@ Generate_Params :: struct {
 	// Biome-brush override: same idea for colours (resampled to WxH).
 	cm_override:     ImageRGBA,
 	use_cm_override: bool,
+	// Flora post-process (trees & rocks, asset2bls): scattered over the
+	// terrain after the emit loop; off = output unchanged.
+	flora:           bool,
+	flora_biome:     int, // theme index (0..37, same IDs as a2b.Biome)
+	flora_seed:      u64,
 	// Stage timing sink for the panel breakdown (nil = skip timing).
 	times:           ^Gen_Times,
 }
@@ -904,6 +909,55 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	// --- flora post-process (trees & rocks, asset2bls) ---
+	// Scattered onto the finished terrain: assets rest on the surface grid,
+	// colours snap to the colorset, lines go into bb as regular bricks.
+	flora_n := 0
+	flora_note := ""
+	if p.flora {
+		sloped: []bool
+		if is_full {
+			sloped = make([]bool, w * h)
+			for i in 0 ..< w * h {
+				sloped[i] = top_kind[i] != MT_CUBE
+			}
+		} else if is_modter {
+			sloped = make([]bool, w * h)
+			for i in 0 ..< w * h {
+				sloped[i] = wedge_angle[i] >= 0
+			}
+		}
+		violations := 0
+		fctx := Flora_Ctx{
+			heights = heights,
+			w = w,
+			h = h,
+			shape_x = small.shape_x,
+			shape_z = small.shape_z,
+			is_full = is_full,
+			sloped = sloped,
+			cs = &cs,
+			bl_id = p.bl_id,
+			write_owner = p.write_owner,
+			biome = p.flora_biome,
+			seed = p.flora_seed,
+			surface_violations = &violations,
+		}
+		fb := strings.builder_make(context.temp_allocator)
+		flora_n = flora_emit(&fb, fctx)
+		if brick_count + flora_n <= MAX_BRICKS {
+			strings.write_string(&bb, strings.to_string(fb))
+			brick_count += flora_n
+		} else {
+			flora_note = fmt.tprintf(" (flora skipped: %d would exceed %d bricks)", flora_n, MAX_BRICKS)
+			flora_n = 0
+		}
+		if violations > 0 {
+			flora_note = fmt.tprintf("%s (flora surface violations: %d)", flora_note, violations)
+		}
+		delete(sloped)
+	}
+
 	// --- write file (create parent dir if needed) ---
 	if p.times != nil {
 		p.times.emit = time.duration_seconds(time.since(t2))
@@ -921,5 +975,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		p.times.write = time.duration_seconds(time.since(t3))
 	}
 
-	return fmt.tprintf("%d bricks -> %s (%dx%d)", brick_count, p.out_path, w, h), true
+	if p.flora {
+		flora_note = fmt.tprintf(" (flora %d)%s", flora_n, flora_note)
+	}
+	return fmt.tprintf("%d bricks -> %s (%dx%d)%s", brick_count, p.out_path, w, h, flora_note), true
 }
