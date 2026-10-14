@@ -408,6 +408,15 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
   and local-only: never pushed, deleted when done. Subagents never
   touch `main`, never push, never merge — the main agent reviews the
   diff and carries anything worth keeping into the real (pushed) branch.
+- Preferred workflow for multi-part features is plan-then-orchestrate:
+  the main agent plans the work in detail first (scope, file ownership,
+  contracts between pieces, verification per slice), then parallelizes
+  via subagents — one git worktree + local scratch branch per agent,
+  each with a bounded spec-scoped task. Same-file conflicts are avoided
+  by construction: new logic in new files where possible, a single
+  writer for any shared file, narrow interfaces fixed before parallel
+  implementation, and serial integration by the main agent (review each
+  diff, merge in dependency order, `odin check` after every promotion).
 - Dev binaries are untracked build artifacts: build with
   `odin build hm2bls -out:<name>` beside AGENTS.md or into `hm2bls/`
   (both ignored); the app locates `hm2bls/resources/` from its own path,
