@@ -639,14 +639,14 @@ AGENTS.md §16 points here; the §17+ section numbers there are unchanged.
   still wrong but ordered iteration stopped ("leave it, its fine") —
   polish deferred, roadmap item left open. Scratch branches/worktrees
   deleted; harness files removed.
-- 2026-10-14 (agent/flora, unmerged): host flora post-process review.
+- 2026-10-14 (feat/flora, PR): host flora post-process review.
   Kept the surface-violations status tweak (reports 0 on valid output).
   Fixed brick_line_ex to write uiName/print as Latin-1 (was UTF-8, so
   45° ramp bricks went unknown in bls_check); ASCII output unchanged.
   VENDORED.md copy command no longer deletes itself. Validated: check
   clean, CLI builds (branch+main), flora-off byte-identical, 4x3
   flora matrix struct/overlap(0)/surface(0)/determinism OK (see report).
-- 2026-10-14 (agent/flora, unmerged): flora density control. Re-vendored
+- 2026-10-14 (feat/flora, PR): flora density control. Re-vendored
   asset2bls at 6fbc368 (density param + 6 new asset kinds); Generate_Params/
   Flora_Ctx carry flora_density (callers clamp to [0.01,1]), Settings/CLI/GUI
   use percent 1..100 (factory 100, old files map 0->100); CLI
@@ -654,7 +654,7 @@ AGENTS.md §16 points here; the §17+ section numbers there are unchanged.
   branch removed (always write, warn when flora>150k or total>MAX_BRICKS).
   Validated: check clean, CLI ok, flora-off identical, full-size density
   sweep + bls_check(0)/determinism/monotonic/structural OK (see report).
-- 2026-10-14 (agent/flora-estimate, unmerged): live flora brick estimate
+- 2026-10-14 (feat/flora, PR): live flora brick estimate
   in the preview. `flora_estimate` (utils/flora.odin) runs the REAL
   biome_scatter (same biome/seed/density/cache/terrain-fit via shared
   Flora_Scatter setup, shared brick writer + line measurer) over exact
@@ -688,7 +688,7 @@ AGENTS.md §16 points here; the §17+ section numbers there are unchanged.
   values identical to main, no-flora make byte-identical to main
    (worktree cmp, removed after), determinism PASS everywhere.
    Big test outputs deleted; binaries removed.
-- 2026-10-14 (agent/flora-tab, unmerged): flora options out of the left
+- 2026-10-14 (feat/flora, PR): flora options out of the left
   panel into a fourth Paint editor tab. Left toggles-to-footer block now
   diff-identical to main (content 660/730/704px vs 780px view, zero
   scroll; the flora rows added net +74px, layered 730->804px overflowed
