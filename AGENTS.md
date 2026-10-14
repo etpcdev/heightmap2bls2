@@ -1033,16 +1033,18 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   (both ignored); the app locates `hm2bls/resources/` from its own path,
   never from the working directory. Never commit a binary.
 - A branch merges to `main` only after it is tested and working,
-  via a GitHub PR (`gh pr create`, merged with `gh pr merge` once the
-  gates pass — setup: `sudo pacman -S github-cli`, then `gh auth
-  login`; `gh` sits beside git and never touches your git config):
+  via a GitHub PR (`gh pr create`, description carries the headless
+  proofs + eye-test verdict). PRs are accepted only by a human (never
+  self-merged by the author, human or agent): the agent opens the PR
+  and stops; a human reviews and presses merge. Setup: `sudo pacman
+  -S github-cli`, then `gh auth login` (`gh` sits beside git and never
+  touches your git config):
   1. `odin check hm2bls` clean + full `odin build hm2bls` succeeds;
   2. headless generation succeeds for every affected preset and the output
       passes the structural checks (header, 64 colours, `Linecount`,
       field counts, CRLF, zero brick-volume overlaps);
   3. GUI smoke: window runs and exits with no segfault.
-  The PR description carries the headless proofs + eye-test verdict;
-  delete the branch (local + remote) after merge.
+  Delete the branch (local + remote) after merge.
 - Commit after each completed piece of work with a descriptive message;
   never commit a red tree. Commit the AGENTS.md progress-log update
   together with the change it describes.
