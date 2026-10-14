@@ -820,14 +820,16 @@ procgen_undo :: proc(app: ^App) -> bool {
 }
 
 // biome_menu_rect anchors the theme dropdown under its button (2-column
-// grid, 14 rows, clamped inside the window).
+// grid, one row per pair, clamped inside the window).
 biome_menu_rect :: proc(app: ^App) -> Rect {
 	b := app.biome_btn_rect
+	rows := (hm.BIOME_COUNT + 1) / 2
 	x := min(b.x, int(rl.GetScreenWidth()) - 2 * 160 - 8)
-	return Rect{x = x, y = b.y + b.h, w = 2 * 160, h = 14 * 26}
+	y := min(b.y + b.h, int(rl.GetScreenHeight()) - rows * 26 - 8)
+	return Rect{x = x, y = y, w = 2 * 160, h = rows * 26}
 }
 
-// biome_menu_draw renders the 28-biome theme list last (on top).
+// biome_menu_draw renders the theme list last (on top).
 // Selecting sets the shared theme (Colour tab grid mirrors it).
 biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 	r := biome_menu_rect(app)
@@ -856,7 +858,7 @@ biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 // with Dice, size buttons, Scale/Octaves/Erosion/Sea sliders, Generate.
 make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	y := y0
-	// Theme dropdown (modal list of all 28 biomes, drawn last).
+	// Theme dropdown (modal list of all biomes, drawn last).
 	draw_label("Theme", r.x + 8, y + 4, col_text_dim)
 	cur := hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name
 	app.biome_btn_rect = Rect{x = r.x + 72, y = y, w = r.w - 72 - 8, h = 24}
@@ -1582,6 +1584,54 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 // biome_grid draws a 2-column button grid for biomes [lo, hi). Returns the
 // y below the grid. The selected biome highlights; each button gets a
 // solid-tone dot at its left edge.
+// FOLIO groups for the Colour-tab biome list (collapsible folders).
+FOLIO_NAMES := [3]string{"Natural", "Exotic", "Worlds"}
+FOLIO_LO    := [3]int{0, 16, 28}
+
+// biome_folders draws the grouped biome picker in a fixed-height,
+// wheel-scrollable region (scissor-clipped like the left panel), so the
+// preview canvas below always keeps its room. Headers toggle their
+// folder; rows reuse biome_grid. Returns the y below the region.
+biome_folders :: proc(ui: ^UI, app: ^App, r: Rect, y: int, list_h: int) -> int {
+	los := [3]int{FOLIO_LO[0], FOLIO_LO[1], FOLIO_LO[2]}
+	his := [3]int{FOLIO_LO[1], FOLIO_LO[2], hm.BIOME_COUNT}
+	content := 0
+	for g in 0 ..< 3 {
+		content += 26
+		if app.folio_open[g] {
+			content += ((his[g] - los[g] + 1) / 2) * (24 + 4)
+		}
+	}
+	view := Rect{x = r.x, y = y, w = r.w, h = list_h}
+	max_s := max(f32(0), f32(content - list_h))
+	if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, view) {
+		app.folio_scroll = clamp(app.folio_scroll - w * 36, 0, max_s)
+	}
+	app.folio_scroll = clamp(app.folio_scroll, 0, max_s)
+	draw_rect(view, col_panel)
+	rl.BeginScissorMode(c.int(view.x), c.int(view.y), c.int(view.w), c.int(view.h))
+	ui.clip_on = true
+	ui.clip = view
+	yy := y - int(app.folio_scroll)
+	for g in 0 ..< 3 {
+		mark := "-" if app.folio_open[g] else "+"
+		hbg := col_accent if app.folio_open[g] else col_field_bg
+		hfg := col_white if app.folio_open[g] else col_text_dim
+		if button(ui, Rect{x = r.x + 8, y = yy, w = r.w - 16, h = 24},
+			fmt.tprintf("[%s] %s (%d)", mark, FOLIO_NAMES[g], his[g] - los[g]),
+			hbg, hfg) {
+			app.folio_open[g] = !app.folio_open[g]
+		}
+		yy += 26
+		if app.folio_open[g] {
+			yy = biome_grid(ui, app, r, yy, los[g], his[g])
+		}
+	}
+	ui.clip_on = false
+	rl.EndScissorMode()
+	return y + list_h
+}
+
 biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
 	row_h := 24
 	col_w := (r.w - 16 - 8) / 2
@@ -1785,13 +1835,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		y += 30
 
-		// Theme grid (shared with the brush: picks the auto-biome base).
-		draw_label("Natural", r.x + 8, y, col_text_dim)
-		y += 18
-		y = biome_grid(ui, app, r, y, 0, 16)
-		draw_label("Exotic", r.x + 8, y, col_text_dim)
-		y += 18
-		y = biome_grid(ui, app, r, y, 16, hm.BIOME_COUNT)
+		// Theme folders (shared with the brush: picks the auto-biome base).
+		// The list takes a bounded region so the canvas keeps its room.
+		list_h := r.y + r.h - 8 - y - 240
+		y = biome_folders(ui, app, r, y, max(120, list_h))
 
 		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 		if canvas.h < 60 {
@@ -1817,13 +1864,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
-	// Biome grid: 2 columns under section headers. Dots preview the tone.
-	draw_label("Natural", r.x + 8, y, col_text_dim)
-	y += 18
-	y = biome_grid(ui, app, r, y, 0, 16)
-	draw_label("Exotic", r.x + 8, y, col_text_dim)
-	y += 18
-	y = biome_grid(ui, app, r, y, 16, hm.BIOME_COUNT)
+	// Biome folders: 2-column picker under collapsible headers.
+	list_h := r.y + r.h - 8 - y - 30 - 20 - 240
+	y = biome_folders(ui, app, r, y, max(120, list_h))
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !biome_undo_op(app) {
