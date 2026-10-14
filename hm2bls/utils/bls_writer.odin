@@ -47,6 +47,20 @@ brick_line :: proc(
 	brick_line_ex(b, ui_name, x, y, z, angle, color_index, bl_id, write_owner, print_name, 0, 0, true, true, true)
 }
 
+// write_latin1 appends s as Latin-1 (Blockland's save encoding): runes
+// < 256 become a single byte (so "°" U+00B0 writes 0xB0, not its 2-byte
+// UTF-8 form), anything else becomes '?'. ASCII output is byte-identical
+// to writing the string directly.
+write_latin1 :: proc(b: ^strings.Builder, s: string) {
+	for r in s {
+		if r < 256 {
+			strings.write_byte(b, u8(r))
+		} else {
+			strings.write_byte(b, '?')
+		}
+	}
+}
+
 // brick_line_ex is brick_line with the brick's own colorFx, shapeFx and
 // raycast/collision/render flags (flora: glowing flowers, walk-through
 // plants). brick_line passes 0 0 1 1 1, the terrain defaults.
@@ -67,9 +81,13 @@ brick_line_ex :: proc(
 	render: bool,
 ) {
 	// <uiName>" <x:.2f> <y:.2f> <z:.1f> <angle> 0 <color> <print> <fx> <sfx> <ray> <col> <ren>
-	fmt.sbprintf(b, "%s\" %.2f %.2f %.1f %d 0 %d ", ui_name, x, y, z, angle, color_index)
+	// uiName (and print) go out as Latin-1 like real saves; ASCII stays
+	// byte-identical, "°" in ramp names becomes a single 0xB0 byte.
+	write_latin1(b, ui_name)
+	fmt.sbprintf(b, "\" %.2f %.2f %.1f %d 0 %d ", x, y, z, angle, color_index)
 	if print_name != "" {
-		fmt.sbprintf(b, "%s ", print_name)
+		write_latin1(b, print_name)
+		strings.write_string(b, " ")
 	} else {
 		fmt.sbprintf(b, " ")
 	}

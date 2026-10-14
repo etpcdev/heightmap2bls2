@@ -9,6 +9,6 @@ Do not edit here. Change upstream and re-copy.
 Copy command (from the host repo root):
 
 ```sh
-rm -rf hm2bls/asset2bls && mkdir hm2bls/asset2bls
+rm hm2bls/asset2bls/*.odin
 cp ~/Projects/asset2bls/asset2bls/*.odin hm2bls/asset2bls/
 ```

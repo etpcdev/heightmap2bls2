@@ -913,6 +913,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// Scattered onto the finished terrain: assets rest on the surface grid,
 	// colours snap to the colorset, lines go into bb as regular bricks.
 	flora_n := 0
+	flora_viol := 0
 	flora_note := ""
 	if p.flora {
 		sloped: []bool
@@ -945,15 +946,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 		fb := strings.builder_make(context.temp_allocator)
 		flora_n = flora_emit(&fb, fctx)
+		flora_viol = violations
 		if brick_count + flora_n <= MAX_BRICKS {
 			strings.write_string(&bb, strings.to_string(fb))
 			brick_count += flora_n
 		} else {
 			flora_note = fmt.tprintf(" (flora skipped: %d would exceed %d bricks)", flora_n, MAX_BRICKS)
 			flora_n = 0
-		}
-		if violations > 0 {
-			flora_note = fmt.tprintf("%s (flora surface violations: %d)", flora_note, violations)
 		}
 		delete(sloped)
 	}
@@ -976,7 +975,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	if p.flora {
-		flora_note = fmt.tprintf(" (flora %d)%s", flora_n, flora_note)
+		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
 	}
 	return fmt.tprintf("%d bricks -> %s (%dx%d)%s", brick_count, p.out_path, w, h, flora_note), true
 }
