@@ -1986,7 +1986,13 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 	}
 	yy += 30
 
+	old_feather := s.feather
 	paint_slider_row(ui, "Feather", &s.feather, ID_SEL_FEATHER, Rect{x = r.x + 8, y = yy, w = r.w - 16, h = 24}, 0, SEL_FEATHER_MAX, 64)
+	if s.feather != old_feather && s.floating && s.float_m != nil {
+		// Live re-soften: the pending float (re)grows under the new
+		// radius, so Feather visibly works after cut/copy too.
+		sel_rebake(app, t)
+	}
 	yy += 30
 
 	// Action rows: Cut / Copy / Paste, then Stamp / Cancel / Delete.

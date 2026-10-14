@@ -80,10 +80,12 @@ sel_c_drag_finish :: proc(app: ^App) {
 	sel_c_report(app)
 }
 
-// sel_c_capture bakes the mask into the float buffer: float_px holds
-// exact source bytes (zero where unmasked), float_w holds the baked
-// sel_weight coverage. cut clears the hole to black (undo + black-fill + reupload
-// + seq bump); copy leaves the grid alone. Re-capture replaces the float.
+// sel_c_capture bakes the mask into the float buffer, EXPANDED by the
+// feather radius on each side (clamped) so Feather softens outward:
+// float_px holds exact source bytes (zero where unmasked), float_m the
+// mask over the expanded region, float_w the separable-blur weights.
+// cut clears the hole to black (undo + black-fill + reupload + seq
+// bump); copy leaves the grid alone. Re-capture replaces the float.
 sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 	if sel_c_refuse_busy(app) {
 		return false
@@ -113,8 +115,16 @@ sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 		app.status_ok = false
 		return false
 	}
-	fw := x1 - x0 + 1
-	fh := y1 - y0 + 1
+	f := s.feather
+	if f < 0 {
+		f = 0
+	}
+	ex0 := max(x0 - f, 0)
+	ey0 := max(y0 - f, 0)
+	ex1 := min(x1 + f, w - 1)
+	ey1 := min(y1 + f, h - 1)
+	fw := ex1 - ex0 + 1
+	fh := ey1 - ey0 + 1
 	if s.float_px != nil {
 		delete(s.float_px)
 		s.float_px = nil
@@ -123,13 +133,18 @@ sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 		delete(s.float_w)
 		s.float_w = nil
 	}
+	if s.float_m != nil {
+		delete(s.float_m)
+		s.float_m = nil
+	}
 	px := make([]u8, fw * fh * 4)
 	wt := make([]u8, fw * fh)
+	mm := make([]u8, fw * fh)
 	for j in 0 ..< fh {
-		gy := y0 + j
+		gy := ey0 + j
 		for i in 0 ..< fw {
-			gx := x0 + i
-			wt[j * fw + i] = sel_weight(s, gx, gy)
+			gx := ex0 + i
+			mm[j * fw + i] = s.mask[gy * w + gx]
 			if s.mask[gy * w + gx] == 0 {
 				continue
 			}
@@ -143,10 +158,15 @@ sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 	}
 	s.float_px = px
 	s.float_w = wt
+	s.float_m = mm
+	sel_bake_weights(s)
+	s.cap_exp = f
+	s.cap_sfx = ex0
+	s.cap_sfy = ey0
 	s.fw = fw
 	s.fh = fh
-	s.fx = x0
-	s.fy = y0
+	s.fx = ex0
+	s.fy = ey0
 	s.floating = true
 	s.cut_hole = cut
 	if cut {
@@ -160,6 +180,7 @@ sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 		app.status = strings.clone(fmt.tprintf("colour copied %dx%d", fw, fh))
 	}
 	app.status_ok = true
+	s.cap_seq = sel_seq(app, .Colour)
 	return true
 }
 
@@ -283,6 +304,10 @@ sel_c_cancel :: proc(app: ^App) {
 	if s.float_w != nil {
 		delete(s.float_w)
 		s.float_w = nil
+	}
+	if s.float_m != nil {
+		delete(s.float_m)
+		s.float_m = nil
 	}
 	s.floating = false
 	s.cut_hole = false

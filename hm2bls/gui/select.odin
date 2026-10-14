@@ -22,8 +22,11 @@ import hm "../utils"
 // - Mask is full-image bytes (1 = selected), allocated on drag begin,
 //   freed on deselect/clear/image change. All raster loops stay inside
 //   the dirty bbox so 4033px canvases stay interactive.
-// - Feather is baked into float weights at capture; the feather=0 path
-//   copies exact bytes (that path is the lossless guarantee).
+// - Feather is baked into float weights at capture; the capture bbox is
+//   grown by the feather radius so softening extends OUTWARD
+//   Photoshop-style (rect floats gain a halo, not just an inner fade).
+//   Moving Feather while floating regrows/re-bakes via sel_rebake; the
+//   feather=0 path copies exact bytes (the lossless guarantee).
 // - Float drag/nudge never touches the grid; stamp commits through the
 //   baked weights. One undo snapshot per cut/stamp/delete (never per
 //   nudge/drag). Cut/delete fill the hole with black (RGB zeroed, alpha
@@ -72,6 +75,11 @@ Selection :: struct {
 	fy:       int,
 	float_px: []u8, // fw*fh*4 exact source pixels (zero where unmasked)
 	float_w:  []u8, // fw*fh baked weights 0..255 (feather applied)
+	float_m:  []u8, // fw*fh capture-time mask (re-bake source for Feather)
+	cap_exp:  int, // feather expansion the float geometry was built with
+	cap_seq:  int, // target seq at capture (grid-touched gate for regrowth)
+	cap_sfx:  int, // float placement at capture (nudge-shift reference)
+	cap_sfy:  int,
 	cut_hole: bool, // source cleared on capture (cut) vs intact (copy)
 }
 
@@ -94,6 +102,10 @@ sel_deselect :: proc(s: ^Selection) {
 	if s.float_w != nil {
 		delete(s.float_w)
 		s.float_w = nil
+	}
+	if s.float_m != nil {
+		delete(s.float_m)
+		s.float_m = nil
 	}
 	if s.path != nil {
 		delete(s.path)
@@ -539,49 +551,180 @@ sel_mask_bbox :: proc(s: ^Selection) -> (found: bool, x0, y0, x1, y1: int) {
 	return true, lo_x, lo_y, hi_x, hi_y
 }
 
-// sel_weight returns feathered coverage 0..255 at image (x, y):
-// 255 inside, 0 outside, box-falloff ramp over feather px at edges.
-// The ramp is a box average over the (2*feather+1) square clipped to
-// the image, so a fully-selected image still reads 255 everywhere.
-sel_weight :: proc(s: ^Selection, x, y: int) -> u8 {
-	if s.mask == nil || !s.active {
-		return 0
+// sel_bake_weights (re)computes float_w from the capture-time mask
+// float_m under the LIVE feather radius: separable sliding box blur
+// (edges replicated, full-area divide, so select-all stays 255 at any
+// feather). Called at capture and whenever Feather moves while a float
+// is pending — the slider visibly softens the live float instead of
+// doing nothing until the next cut. Main-agent owned.
+sel_bake_weights :: proc(s: ^Selection) {
+	if s.float_m == nil || s.float_w == nil || s.fw <= 0 || s.fh <= 0 {
+		return
 	}
-	if s.img_w <= 0 || s.img_h <= 0 {
-		return 0
+	if len(s.float_m) != s.fw * s.fh || len(s.float_w) != s.fw * s.fh {
+		return
 	}
-	if len(s.mask) != s.img_w * s.img_h {
-		return 0
-	}
-	if x < 0 || y < 0 || x >= s.img_w || y >= s.img_h {
-		return 0
-	}
+	fw := s.fw
+	fh := s.fh
 	f := s.feather
 	if f <= 0 {
-		if s.mask[y * s.img_w + x] != 0 {
-			return 255
+		for i in 0 ..< len(s.float_m) {
+			if s.float_m[i] != 0 {
+				s.float_w[i] = 255
+			} else {
+				s.float_w[i] = 0
+			}
 		}
-		return 0
+		return
 	}
-	lo_x := max(x - f, 0)
-	hi_x := min(x + f, s.img_w - 1)
-	lo_y := max(y - f, 0)
-	hi_y := min(y + f, s.img_h - 1)
-	count := 0
-	area := 0
-	for yy in lo_y ..= hi_y {
-		base := yy * s.img_w
-		for xx in lo_x ..= hi_x {
-			area += 1
-			if s.mask[base + xx] != 0 {
-				count += 1
+	area := (2 * f + 1) * (2 * f + 1)
+	tmp := make([]int, fw * fh, context.temp_allocator)
+	for y in 0 ..< fh {
+		sum := 0
+		for k in -f ..= f {
+			xx := x_clamp(k, fw)
+			if s.float_m[y * fw + xx] != 0 {
+				sum += 1
+			}
+		}
+		for x in 0 ..< fw {
+			tmp[y * fw + x] = sum
+			if s.float_m[y * fw + x_clamp(x - f, fw)] != 0 {
+				sum -= 1
+			}
+			if s.float_m[y * fw + x_clamp(x + f + 1, fw)] != 0 {
+				sum += 1
 			}
 		}
 	}
-	if area <= 0 {
-		return 0
+	for x in 0 ..< fw {
+		sum := 0
+		for k in -f ..= f {
+			yy := y_clamp(k, fh)
+			sum += tmp[yy * fw + x]
+		}
+		for y in 0 ..< fh {
+			s.float_w[y * fw + x] = u8((sum * 255 + area / 2) / area)
+			sum -= tmp[y_clamp(y - f, fh) * fw + x]
+			sum += tmp[y_clamp(y + f + 1, fh) * fw + x]
+		}
 	}
-	return u8((count * 255 + area / 2) / area)
+}
+
+// sel_seq reports the edit counter of a target grid (capture stamps it;
+// a mismatch means the grid moved on without the float).
+sel_seq :: proc(app: ^App, t: Sel_Target) -> int {
+	if t == .Height {
+		return app.paint_seq
+	}
+	if app.colour_source == .Biome {
+		return app.bm_seq
+	}
+	return app.cm_seq
+}
+
+// sel_rebake rebuilds float_w under the LIVE feather radius so the
+// slider softens (or hardens) the pending float after cut/copy:
+// - shrink/equal: weights recomputed in place (exact);
+// - growth: the float geometry regrows around its current placement and
+//   the new ring pulls source pixels from the grid when it is untouched
+//   since capture (cap_seq match), else zeros (status notes the fringe
+//   risk; recapture to fully refresh).
+// Beyond the capture mask the value is 0 by tight-bbox construction, so
+// regrowth never needs the live mask. Silent on success.
+sel_rebake :: proc(app: ^App, t: Sel_Target) -> bool {
+	s := sel_target_sel(app, t)
+	g := sel_grid_ptr(app, t)
+	if !s.floating || s.float_m == nil || s.float_w == nil || s.float_px == nil {
+		return false
+	}
+	if g.rgba == nil || s.img_w != g.width || s.img_h != g.height {
+		return false
+	}
+	if s.fw <= 0 || s.fh <= 0 || len(s.float_m) != s.fw * s.fh {
+		return false
+	}
+	f := s.feather
+	if f < 0 {
+		f = 0
+	}
+	if f <= s.cap_exp {
+		sel_bake_weights(s)
+		return true
+	}
+	d := f - s.cap_exp
+	w := g.width
+	h := g.height
+	nx0 := max(s.fx - d, 0)
+	ny0 := max(s.fy - d, 0)
+	nx1 := min(s.fx + s.fw - 1 + d, w - 1)
+	ny1 := min(s.fy + s.fh - 1 + d, h - 1)
+	nfw := nx1 - nx0 + 1
+	nfh := ny1 - ny0 + 1
+	if nfw <= 0 || nfh <= 0 {
+		return false
+	}
+	nm := make([]u8, nfw * nfh)
+	np := make([]u8, nfw * nfh * 4)
+	nw := make([]u8, nfw * nfh)
+	shx := s.fx - s.cap_sfx
+	shy := s.fy - s.cap_sfy
+	grid_ok := sel_seq(app, t) == s.cap_seq
+	ofw := s.fw
+	ofh := s.fh
+	for ly in 0 ..< nfh {
+		for lx in 0 ..< nfw {
+			olx := lx + nx0 - s.fx
+			oly := ly + ny0 - s.fy
+			di := ly * nfw + lx
+			if olx >= 0 && oly >= 0 && olx < ofw && oly < ofh {
+				oi := oly * ofw + olx
+				nm[di] = s.float_m[oi]
+				npx := oi * 4
+				nnp := di * 4
+				np[nnp] = s.float_px[npx]
+				np[nnp + 1] = s.float_px[npx + 1]
+				np[nnp + 2] = s.float_px[npx + 2]
+				np[nnp + 3] = s.float_px[npx + 3]
+			} else if grid_ok {
+				sx := clamp(nx0 + lx - shx, 0, w - 1)
+				sy := clamp(ny0 + ly - shy, 0, h - 1)
+				gi := (sy * w + sx) * 4
+				nnp := di * 4
+				np[nnp] = g.rgba[gi]
+				np[nnp + 1] = g.rgba[gi + 1]
+				np[nnp + 2] = g.rgba[gi + 2]
+				np[nnp + 3] = g.rgba[gi + 3]
+			}
+		}
+	}
+	delete(s.float_m)
+	delete(s.float_px)
+	delete(s.float_w)
+	s.float_m = nm
+	s.float_px = np
+	s.float_w = nw
+	s.fw = nfw
+	s.fh = nfh
+	s.fx = nx0
+	s.fy = ny0
+	s.cap_exp = f
+	if !grid_ok {
+		app.status = "grid changed - feather widened from stored mask (recapture to refresh)"
+		app.status_ok = false
+	}
+	sel_bake_weights(s)
+	return true
+}
+
+// x_clamp / y_clamp fold an out-of-range blur tap back onto the edge
+// (replicated border, so full masks stay full).
+x_clamp :: proc(x, w: int) -> int {
+	return clamp(x, 0, w - 1)
+}
+
+y_clamp :: proc(y, h: int) -> int {
+	return clamp(y, 0, h - 1)
 }
 
 // sel_edge_fill fills masked rect pixels of px with the nearest

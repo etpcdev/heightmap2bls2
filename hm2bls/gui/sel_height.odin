@@ -8,7 +8,7 @@ import hm "../utils"
 //
 // All ops resolve the grid via sel_grid_ptr(app, .Height) and refuse on a
 // nil grid (status + false / early return). Core geometry (sel_drag_*,
-// sel_weight, sel_edge_fill, sel_mask_bbox) lives in select.odin; this file
+// sel_mask_bbox) lives in select.odin; this file
 // only sequences grid reads/writes, undo snapshots, reuploads and seq bumps.
 //
 // Conventions assumed (core bodies are stubs at the time of writing):
@@ -138,12 +138,15 @@ sel_h_drag_finish :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_h_capture bakes the masked bbox into the float buffer (fw/fh size,
-// fx/fy origin): float_px holds exact source RGBA bytes where the mask is
-// set (zero elsewhere), float_w holds sel_weight per pixel (feather baked
-// here). Re-capture replaces any existing float. When cut is true the hole
-// is zeroed to black (one undo snapshot taken FIRST); a copy leaves the grid,
-// undo stack and seq untouched.
+// sel_h_capture bakes the masked bbox into the float buffer, EXPANDED by
+// the feather radius on each side (clamped to the grid) so Feather
+// softens outward Photoshop-style: float_px holds exact source RGBA
+// bytes where the mask is set (zero elsewhere), float_m holds the mask
+// over the expanded region, float_w holds separable-blur weights from
+// float_m under the live feather radius. Re-capture replaces any
+// existing float. When cut is true the hole is zeroed to black (one
+// undo snapshot taken FIRST); a copy leaves the grid, undo stack and
+// seq untouched.
 sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 	grid := sel_h_grid(app)
 	if grid == nil {
@@ -157,8 +160,16 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 	if cut && !sel_h_commit_ok(app) {
 		return false
 	}
-	fw := x1 - x0 + 1 // BBOX: assumes inclusive bounds
-	fh := y1 - y0 + 1
+	f := s.feather
+	if f < 0 {
+		f = 0
+	}
+	ex0 := max(x0 - f, 0)
+	ey0 := max(y0 - f, 0)
+	ex1 := min(x1 + f, grid.width - 1)
+	ey1 := min(y1 + f, grid.height - 1)
+	fw := ex1 - ex0 + 1
+	fh := ey1 - ey0 + 1
 	if fw <= 0 || fh <= 0 {
 		app.status = "nothing selected"
 		app.status_ok = false
@@ -172,14 +183,19 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 		delete(s.float_w)
 		s.float_w = nil
 	}
+	if s.float_m != nil {
+		delete(s.float_m)
+		s.float_m = nil
+	}
 	fpx := make([]u8, fw * fh * 4)
 	fwt := make([]u8, fw * fh)
+	fmm := make([]u8, fw * fh)
 	for ly in 0 ..< fh {
 		for lx in 0 ..< fw {
-			gx := x0 + lx
-			gy := y0 + ly
+			gx := ex0 + lx
+			gy := ey0 + ly
 			mi := gy * s.img_w + gx
-			fwt[ly * fw + lx] = sel_weight(s, gx, gy)
+			fmm[ly * fw + lx] = s.mask[mi]
 			if s.mask[mi] != 0 {
 				si := (ly * fw + lx) * 4
 				di := (gy * grid.width + gx) * 4
@@ -199,10 +215,15 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 	}
 	s.fw = fw
 	s.fh = fh
-	s.fx = x0
-	s.fy = y0
+	s.fx = ex0
+	s.fy = ey0
 	s.float_px = fpx
 	s.float_w = fwt
+	s.float_m = fmm
+	sel_bake_weights(s)
+	s.cap_exp = f
+	s.cap_sfx = ex0
+	s.cap_sfy = ey0
 	s.floating = true
 	s.cut_hole = cut
 	if cut {
@@ -211,6 +232,7 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 		app.status = strings.clone(fmt.tprintf("copied %dx%d", fw, fh))
 	}
 	app.status_ok = true
+	s.cap_seq = sel_seq(app, .Height)
 	return true
 }
 
@@ -299,6 +321,10 @@ sel_h_cancel :: proc(app: ^App) {
 	if s.float_w != nil {
 		delete(s.float_w)
 		s.float_w = nil
+	}
+	if s.float_m != nil {
+		delete(s.float_m)
+		s.float_m = nil
 	}
 	s.floating = false
 	s.cut_hole = false
