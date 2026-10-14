@@ -268,6 +268,11 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   GUI, `--times` stage breakdown). Acceptance: CLI output byte-identical
   to direct `hm.generate` (proven headlessly), `make`/`paint`
   deterministic, usage errors exit 2, structure/CRLF checks pass.
+- [ ] **Colorset generation** (M): derive a colorset file from the
+  loaded colormap (dominant-colour extraction, capped at 64 entries)
+  so custom-painted maps can ship a matching palette. Acceptance: the
+  generated colorset covers the colormap's dominant colours and the
+  save maps cleanly against it.
 
 ## Explicitly dropped (do not re-propose)
 
