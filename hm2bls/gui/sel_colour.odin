@@ -266,9 +266,9 @@ sel_c_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_c_merge blends the float into the grid 50/50 (same average formula
-// as sel_h_merge: eff = (w+1)/2, all four channels). Visible on any
-// content. One undo, union reupload, seq bump; the float persists.
+// sel_c_merge adds the float onto the grid (additive blend, same formula
+// as sel_h_merge: out = dst + src*weight/255 clamped, RGB only, alpha
+// untouched). One undo, union reupload, seq bump; the float persists.
 sel_c_merge :: proc(app: ^App) -> bool {
 	if sel_c_refuse_busy(app) {
 		return false
@@ -346,11 +346,10 @@ sel_c_merge :: proc(app: ^App) -> bool {
 			}
 			src := (j * s.fw + i) * 4
 			dst := (gy * w + gx) * 4
-			eff := (int(a) + 1) / 2
-			ie := 255 - eff
-			for c in 0 ..< 4 {
-				v := int(s.float_px[src + c]) * eff + int(grid.rgba[dst + c]) * ie + 127
-				grid.rgba[dst + c] = u8(v / 255)
+			sw := int(a)
+			for c in 0 ..< 3 {
+				v := int(grid.rgba[dst + c]) * 255 + int(s.float_px[src + c]) * sw
+				grid.rgba[dst + c] = u8(min(v / 255, 255))
 			}
 		}
 	}

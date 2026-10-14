@@ -2666,6 +2666,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		bavail := r.y + r.h - 8 - y
 		// Static stack below folders: select 236 + armed line 20.
 		y = biome_folders(ui, app, r, y, max(100, bavail - 256 - SEL_CANVAS_RESERVE))
+		y += 2 // breathing room between the folder scroll and the tools
 		y = sel_tool_block(ui, app, r, y, .Colour)
 		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
 		y += 20
@@ -2704,6 +2705,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	favail := r.y + r.h - 8 - y
 	// Static stack below folders: undo 30 + hint 20 + armed 20 + select 252.
 	y = biome_folders(ui, app, r, y, max(100, favail - 322 - SEL_CANVAS_RESERVE))
+	y += 2 // breathing room between the folder scroll and Undo row
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !biome_undo_op(app) {

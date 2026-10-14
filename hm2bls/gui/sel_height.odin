@@ -281,11 +281,11 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_h_merge blends the float into the grid 50/50 (average of src over
-// dst, modulated by the baked feather weight: eff = (w+1)/2). Unlike
-// stamp (replace), the destination always shows through — a visible
-// blend on any content, opaque or not. One undo, union reupload, seq
-// bump; the float persists.
+// sel_h_merge adds the float onto the grid (additive blend): out =
+// dst + src*weight/255 clamped to 255, on R=G=B alike so the canvas
+// stays grey (the height loader reads R). Alpha is untouched. Feather
+// ramps the addition at the edges. One undo, union reupload, seq bump;
+// the float persists.
 sel_h_merge :: proc(app: ^App) -> bool {
 	grid := sel_h_grid(app)
 	if grid == nil {
@@ -325,12 +325,11 @@ sel_h_merge :: proc(app: ^App) -> bool {
 			}
 			di := (gy * grid.width + gx) * 4
 			si := (ly * s.fw + lx) * 4
-			eff := (int(w8) + 1) / 2
-			ie := 255 - eff
-			for c in 0 ..< 4 {
-				sv := int(s.float_px[si + c])
-				dv := int(grid.rgba[di + c])
-				grid.rgba[di + c] = u8((sv * eff + dv * ie + 127) / 255)
+			// Full-strength add, feather-modulated: out = dst + src*w/255.
+			w := int(w8)
+			for c in 0 ..< 3 {
+				v := int(grid.rgba[di + c]) * 255 + int(s.float_px[si + c]) * w
+				grid.rgba[di + c] = u8(min(v / 255, 255))
 			}
 		}
 	}
