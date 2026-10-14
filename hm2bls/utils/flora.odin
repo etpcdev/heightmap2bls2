@@ -97,6 +97,93 @@ flora_colorset :: proc(cs: ^Colorset) -> a2b.Colorset {
 	return out
 }
 
+// flora_scatter_begin builds the shared scatter context (colorset table,
+// options, terrain procs, seeded asset cache) from a Flora_Ctx. Both
+// flora_emit (whole map) and flora_estimate (sample windows) go through
+// here so the estimate runs the REAL biome_scatter path, not a model of
+// it. The returned struct borrows ctx memory (heights/sloped/cs); the
+// caller must keep those alive until flora_scatter_end.
+Flora_Scatter :: struct {
+	c:       Flora_Ctx,
+	acs:     a2b.Colorset,
+	opts:    a2b.Generate_Options,
+	terrain: a2b.Terrain,
+	cache:   a2b.Asset_Cache,
+}
+
+// flora_scatter_begin fills a caller-owned Flora_Scatter in place (NOT
+// returned by value: opts/terrain hold pointers into the struct itself,
+// so a by-value copy would leave them dangling at the old frame).
+flora_scatter_begin :: proc(fs: ^Flora_Scatter, ctx: Flora_Ctx) {
+	fs.c = ctx
+	fs.acs = flora_colorset(ctx.cs)
+	fs.opts = a2b.Generate_Options{colorset = &fs.acs}
+	fs.terrain = a2b.Terrain{
+		height = flora_height,
+		sloped = nil,
+		allow = flora_allow,
+		user = &fs.c,
+	}
+	a2b.cache_init(&fs.cache, ctx.seed)
+}
+
+flora_scatter_end :: proc(fs: ^Flora_Scatter) {
+	a2b.cache_destroy(&fs.cache)
+}
+
+// flora_write_brick appends one placed asset brick as a host brick line
+// (own colorFx/shapeFx and raycast/collision/render flags; small plants
+// are no-collide).
+flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_owner: bool) {
+	wpos := a2b.brick_world_center(b)
+	brick_line_ex(
+		bb,
+		a2b.BRICK_DATA[b.id].ui_name,
+		wpos.x,
+		wpos.y,
+		wpos.z,
+		int(b.angle),
+		int(b.color),
+		bl_id,
+		write_owner,
+		b.print,
+		int(b.color_fx),
+		int(b.shape_fx),
+		!b.no_raycast,
+		!b.no_collide,
+		!b.no_render,
+	)
+}
+
+// flora_brick_line_len measures the exact line length flora_write_brick
+// would emit for a placed brick (flora lines differ in length by uiName,
+// print and flags, so the estimate averages these instead of reusing the
+// terrain sample).
+flora_brick_line_len :: proc(b: a2b.Brick, bl_id: int, write_owner: bool) -> int {
+	bb := strings.builder_make(context.temp_allocator)
+	defer strings.builder_destroy(&bb)
+	flora_write_brick(&bb, b, bl_id, write_owner)
+	return len(bb.buf)
+}
+
+// flora_biome_ok reports whether the biome index selects a real scatter
+// biome (same gate as flora_emit).
+flora_biome_ok :: proc(biome: int) -> bool {
+	return biome >= int(a2b.Biome.Grasslands) && biome <= int(a2b.Biome.Pillar_Forest)
+}
+
+// flora_shapes derives the stud footprint / top-brick height / Full flag
+// for a preset, mirroring the pipeline's Flora_Ctx setup.
+flora_shapes :: proc(preset: Brick_Preset, modter_size: int) -> (shape_x, shape_z: int, is_full: bool) {
+	small, _ := preset_bricks(preset)
+	shape_x, shape_z = small.shape_x, small.shape_z
+	if preset_is_modter(preset) {
+		cube, _ := modter_set(modter_valid_size(modter_size))
+		shape_x, shape_z = cube.shape_x, cube.shape_z
+	}
+	return shape_x, shape_z, preset == .ModTerFull
+}
+
 // flora_emit scatters one biome over the whole map rectangle and appends the
 // resulting bricks to `bb` as host brick lines (own colorFx/shapeFx and
 // raycast/collision/render flags; small plants are no-collide). Returns the
@@ -106,26 +193,21 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	if c.surface_violations != nil {
 		c.surface_violations^ = 0
 	}
-	if c.biome < int(a2b.Biome.Grasslands) || c.biome > int(a2b.Biome.Pillar_Forest) {
+	if !flora_biome_ok(c.biome) {
 		return 0
 	}
-	acs := flora_colorset(c.cs)
-	opts := a2b.Generate_Options{colorset = &acs}
-	terrain := a2b.Terrain{
-		height = flora_height,
-		sloped = nil,
-		allow = flora_allow,
-		user = &c,
-	}
-	cache: a2b.Asset_Cache
-	a2b.cache_init(&cache, c.seed)
+	fs: Flora_Scatter
+	flora_scatter_begin(&fs, c)
+	defer flora_scatter_end(&fs)
 	occ: a2b.Occupancy
 	a2b.occupancy_init(&occ)
+	defer a2b.occupancy_destroy(&occ)
 	s: a2b.Save
-	a2b.save_init(&s, acs)
+	a2b.save_init(&s, fs.acs)
+	defer a2b.save_destroy(&s)
 
-	hi := [2]i32{i32(c.w * c.shape_x), i32(c.h * c.shape_x)}
-	a2b.biome_scatter(&s, &occ, a2b.Biome(c.biome), [2]i32{0, 0}, hi, c.seed, opts, 0, nil, nil, nil, &terrain, &cache, c.density)
+	hi := [2]i32{i32(fs.c.w * fs.c.shape_x), i32(fs.c.h * fs.c.shape_x)}
+	a2b.biome_scatter(&s, &occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.opts, 0, nil, nil, nil, &fs.terrain, &fs.cache, fs.c.density)
 
 	// Surface check: every flora brick must rest at or above the terrain
 	// surface of every cell it covers (modTer slope add-ons are invisible
@@ -136,7 +218,7 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 			sz := a2b.brick_size(b)
 			for y in b.pos.y ..< b.pos.y + sz.y {
 				for x in b.pos.x ..< b.pos.x + sz.x {
-					if b.pos.z < flora_height(x, y, &c) {
+					if b.pos.z < flora_height(x, y, &fs.c) {
 						bad += 1
 					}
 				}
@@ -146,29 +228,192 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	}
 
 	for b in s.bricks {
-		wpos := a2b.brick_world_center(b)
-		brick_line_ex(
-			bb,
-			a2b.BRICK_DATA[b.id].ui_name,
-			wpos.x,
-			wpos.y,
-			wpos.z,
-			int(b.angle),
-			int(b.color),
-			c.bl_id,
-			c.write_owner,
-			b.print,
-			int(b.color_fx),
-			int(b.shape_fx),
-			!b.no_raycast,
-			!b.no_collide,
-			!b.no_render,
-		)
+		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner)
 		bricks += 1
 	}
 
-	a2b.save_destroy(&s)
-	a2b.occupancy_destroy(&occ)
-	a2b.cache_destroy(&cache)
 	return bricks
+}
+
+// Estimate tuning: sample windows tile a 3x3 grid over the map (fewer
+// along an axis that fits in one window); each core window scatters with
+// a FLORA_EST_MARGIN apron so border assets see real neighbour terrain,
+// but only bricks fully inside the core count toward the extrapolation.
+// Maps fitting FLORA_EST_WHOLE studs per axis scatter whole (no sampling
+// error: same rectangle as flora_emit, heights aside).
+FLORA_EST_WINDOW :: 128
+FLORA_EST_GRID   :: 3
+FLORA_EST_MARGIN :: 32
+FLORA_EST_WHOLE  :: 256
+
+Flora_Estimate :: struct {
+	bricks:     int, // extrapolated full-map flora brick count
+	line_bytes: int, // mean measured flora line length (0 when bricks == 0)
+	sampled:    int, // core-window bricks actually scattered (whole path: all)
+	windows:    int, // sample windows scattered (whole path: 1)
+}
+
+// flora_estimate predicts the full-map flora brick count by running the
+// REAL biome_scatter (same biome, seed, density, Asset_Cache behaviour
+// and terrain fit as flora_emit) over full-resolution FINAL heights
+// (finalize_heights applied, identical to what generate scatters on):
+// whole map when small, else deterministic sample windows extrapolated
+// by area.
+//
+// Why exact heights instead of upsampling the preview grid: the preview
+// grid is a 2x-downsampled smoothing, and small flora fits on 0-1 plate
+// tolerances — measured on a 250x250 map, upsampled heights overestimated
+// by +43% while exact heights hit +0.0% on the same seed/rect. No
+// interpolation recovers the lost 1-plate relief, so the estimate
+// rebuilds the heights from source (cheap: one image load + the shared
+// height math; the scatter itself dominates).
+//
+// Slope masking: classic presets need none (exact, emit passes nil too);
+// Layered reuses the exact wedge census on the same grid generate uses;
+// Full reuses the autotile candidate selection (shared proc with the
+// pipeline; the refines only downgrade to cubes, so the mask over-covers
+// exactly the downgraded set — small, measured per case). Returns zeros on bad input or when cancel fires
+// between windows (the preview worker discards the job either way).
+flora_estimate :: proc(
+	heights: []int, w, h: int,
+	preset: Brick_Preset, modter_size: int,
+	cs: ^Colorset, bl_id: int, write_owner: bool,
+	biome: int, seed: u64, density: f32,
+	cancel: ^bool = nil,
+) -> (
+	est: Flora_Estimate,
+) {
+	if !flora_biome_ok(biome) {
+		return {}
+	}
+	if w <= 0 || h <= 0 || len(heights) != w*h {
+		return {}
+	}
+	if cs == nil || cs.count <= 0 {
+		return {}
+	}
+	shape_x, shape_z, is_full := flora_shapes(preset, modter_size)
+
+	sloped: []bool
+	if preset == .ModTerLayered {
+		wa := modter_layered_wedges(heights, w, h, context.temp_allocator)
+		sl := make([]bool, len(heights), context.temp_allocator)
+		for a, i in wa {
+			sl[i] = a >= 0
+		}
+		sloped = sl
+	} else if preset == .ModTerFull {
+		// Same candidates as the pipeline autotile (shared proc); the
+		// landing/flank + chain-breaking refines only downgrade to
+		// cubes, so this over-covers exactly the downgraded set.
+		sz := modter_valid_size(modter_size)
+		pc := modter_pieces(sz)
+		modter_pieces_corners(sz, &pc)
+		tk, _, _, _ := modter_full_topkinds(heights, w, h, sz, &pc, context.temp_allocator)
+		sl := make([]bool, len(heights), context.temp_allocator)
+		for k, i in tk {
+			sl[i] = k != MT_CUBE
+		}
+		sloped = sl
+	}
+	ctx := Flora_Ctx{
+		heights = heights,
+		w = w,
+		h = h,
+		shape_x = shape_x,
+		shape_z = shape_z,
+		is_full = is_full,
+		sloped = sloped,
+		cs = cs,
+		bl_id = bl_id,
+		write_owner = write_owner,
+		biome = biome,
+		seed = seed,
+		density = clamp(density, 0.01, 1),
+	}
+	fs: Flora_Scatter
+	flora_scatter_begin(&fs, ctx)
+	defer flora_scatter_end(&fs)
+
+	map_w := i32(w * shape_x)
+	map_h := i32(h * shape_x)
+	// Whole-map fast path: same rectangle as flora_emit, so the only
+	// approximation left is gone too when heights match generate's (the
+	// estimate is then exact up to the Full anchor-mask note above).
+	if w*shape_x <= FLORA_EST_WHOLE && h*shape_x <= FLORA_EST_WHOLE {
+		if preview_cancelled(cancel) {
+			return {}
+		}
+		occ: a2b.Occupancy
+		a2b.occupancy_init(&occ)
+		defer a2b.occupancy_destroy(&occ)
+		s: a2b.Save
+		a2b.save_init(&s, fs.acs)
+		defer a2b.save_destroy(&s)
+		a2b.biome_scatter(&s, &occ, a2b.Biome(biome), [2]i32{0, 0}, [2]i32{map_w, map_h}, seed, fs.opts, 0, nil, nil, nil, &fs.terrain, &fs.cache, ctx.density)
+		byte_sum := 0
+		for b in s.bricks {
+			byte_sum += flora_brick_line_len(b, bl_id, write_owner)
+		}
+		n := len(s.bricks)
+		est = Flora_Estimate{
+			bricks = n,
+			line_bytes = byte_sum / max(n, 1) if n > 0 else 0,
+			sampled = n,
+			windows = 1,
+		}
+		return est
+	}
+
+	// Sampled path: core windows on a 3x3 grid, each scattered with an
+	// apron; only bricks fully inside the core count.
+	win := i32(min(FLORA_EST_WINDOW, min(int(map_w), int(map_h))))
+	nx := FLORA_EST_GRID if map_w > win else 1
+	ny := FLORA_EST_GRID if map_h > win else 1
+	margin := i32(FLORA_EST_MARGIN)
+	total_bricks := 0
+	byte_sum := 0
+	core_area := i64(0)
+	windows := 0
+	for jy in 0 ..< ny {
+		cy0 := i32(jy) * (map_h - win) / i32(max(ny - 1, 1)) if ny > 1 else 0
+		for jx in 0 ..< nx {
+			if preview_cancelled(cancel) {
+				return {}
+			}
+			cx0 := i32(jx) * (map_w - win) / i32(max(nx - 1, 1)) if nx > 1 else 0
+			lo := [2]i32{max(cx0 - margin, 0), max(cy0 - margin, 0)}
+			hi := [2]i32{min(cx0 + win + margin, map_w), min(cy0 + win + margin, map_h)}
+			core := [4]i32{cx0, cy0, cx0 + win, cy0 + win}
+			seed_w := seed + u64(windows + 1) * 0x9E3779B97F4A7C15
+			occ: a2b.Occupancy
+			a2b.occupancy_init(&occ)
+			s: a2b.Save
+			a2b.save_init(&s, fs.acs)
+			a2b.biome_scatter(&s, &occ, a2b.Biome(biome), lo, hi, seed_w, fs.opts, 0, nil, nil, nil, &fs.terrain, &fs.cache, ctx.density)
+			for b in s.bricks {
+				sz := a2b.brick_size(b)
+				if b.pos.x >= core[0] && b.pos.y >= core[1] &&
+					b.pos.x + sz.x <= core[2] && b.pos.y + sz.y <= core[3] {
+					total_bricks += 1
+					byte_sum += flora_brick_line_len(b, bl_id, write_owner)
+				}
+			}
+			a2b.save_destroy(&s)
+			a2b.occupancy_destroy(&occ)
+			core_area += i64(win) * i64(win)
+			windows += 1
+		}
+	}
+	if core_area <= 0 || total_bricks == 0 {
+		return Flora_Estimate{sampled = total_bricks, windows = windows}
+	}
+	map_area := i64(map_w) * i64(map_h)
+	est = Flora_Estimate{
+		bricks = int((i64(total_bricks) * map_area + core_area / 2) / core_area),
+		line_bytes = byte_sum / total_bricks,
+		sampled = total_bricks,
+		windows = windows,
+	}
+	return est
 }

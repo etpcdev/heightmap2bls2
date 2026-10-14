@@ -151,7 +151,7 @@ App :: struct {
 	font:         rl.Font, // system monospace (see font.odin; ok=false = default)
 	font_ok:      bool,
 	est_text:     string, // live "~N bricks · ~X MiB" estimate
-	est_break:    string, // live "top T · fill F · back B" split (sums to ~N)
+	est_break:    string, // live "top T · fill F · back B" split (sums to ~N; + "· flora L" when flora on)
 	stat_text:    string, // live "h min-max · mean · steep %" terrain stats
 	size_text:    string, // actual "name · X MiB" after Generate
 
@@ -1209,12 +1209,13 @@ frame :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
-		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source))
+		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
+		app.flora, app.flora_density, app.biome_idx, app.proc_seed)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
