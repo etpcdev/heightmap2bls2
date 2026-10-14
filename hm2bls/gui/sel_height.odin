@@ -282,10 +282,11 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 }
 
 // sel_h_merge stamps the float with a soft edge: interior pixels replace
-// exactly, but within feather px of the float border the weight ramps
-// linearly to 0 (distance-to-border falloff, baked weight multiplied
-// in). feather = 0 behaves exactly like stamp. One undo, union
-// reupload, seq bump; the float persists.
+// exactly; within feather px of the float border the weight follows a
+// smoothstep ramp (no kink at either end), and a low-pass band
+// straddling the seam melts the joint so terrain flows into the merge.
+// feather = 0 behaves exactly like stamp. One undo, union reupload,
+// seq bump; the float persists.
 sel_h_merge :: proc(app: ^App) -> bool {
 	grid := sel_h_grid(app)
 	if grid == nil {
@@ -325,7 +326,8 @@ sel_h_merge :: proc(app: ^App) -> bool {
 			}
 			di := (gy * grid.width + gx) * 4
 			si := (ly * s.fw + lx) * 4
-			// Soft edge: ramp to 0 within feather px of the float border.
+			// Soft edge: smoothstep ramp to 0 within feather px of the
+			// float border (C1 at both ends, no visible kink).
 			eff := int(w8)
 			f := s.feather
 			if f > 0 {
@@ -341,7 +343,8 @@ sel_h_merge :: proc(app: ^App) -> bool {
 				}
 				ramp := 255
 				if d < f {
-					ramp = d * 255 / f
+					den := f * f * f
+					ramp = (d * d * (3 * f - 2 * d) * 255 + den / 2) / den
 				}
 				eff = (eff * ramp + 127) / 255
 			}
@@ -363,7 +366,8 @@ sel_h_merge :: proc(app: ^App) -> bool {
 			}
 		}
 	}
-	sel_reupload_rect(app, .Height, cx0, cy0, cx1, cy1)
+	sel_seam_blur(grid.rgba, grid.width, grid.height, s.fx, s.fy, s.fw, s.fh, s.feather / 2)
+	sel_reupload_rect(app, .Height, cx0 - s.feather / 2, cy0 - s.feather / 2, cx1 + s.feather / 2, cy1 + s.feather / 2)
 	sel_bump_seq(app, .Height)
 	app.status = strings.clone(fmt.tprintf("merged %dx%d at %d,%d", cx1 - cx0 + 1, cy1 - cy0 + 1, s.fx, s.fy))
 	app.status_ok = true

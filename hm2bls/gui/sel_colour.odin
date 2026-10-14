@@ -266,9 +266,9 @@ sel_c_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_c_merge stamps the float with a soft edge (same border-ramp formula
-// as sel_h_merge, driven by the Feather slider; 0 == stamp). One undo,
-// union reupload, seq bump; the float persists.
+// sel_c_merge stamps the float with a soft edge (smoothstep border ramp
+// + low-pass seam band, same as sel_h_merge; feather = 0 == stamp).
+// One undo, union reupload, seq bump; the float persists.
 sel_c_merge :: proc(app: ^App) -> bool {
 	if sel_c_refuse_busy(app) {
 		return false
@@ -361,7 +361,8 @@ sel_c_merge :: proc(app: ^App) -> bool {
 				}
 				ramp := 255
 				if d < f {
-					ramp = d * 255 / f
+					den := f * f * f
+					ramp = (d * d * (3 * f - 2 * d) * 255 + den / 2) / den
 				}
 				eff = (eff * ramp + 127) / 255
 			}
@@ -382,7 +383,9 @@ sel_c_merge :: proc(app: ^App) -> bool {
 			}
 		}
 	}
-	sel_reupload_rect(app, .Colour, ux0, uy0, ux1, uy1)
+	sel_seam_blur(grid.rgba, w, h, s.fx, s.fy, s.fw, s.fh, s.feather / 2)
+	rad := s.feather / 2
+	sel_reupload_rect(app, .Colour, max(ux0 - rad, 0), max(uy0 - rad, 0), min(ux1 + rad, w - 1), min(uy1 + rad, h - 1))
 	sel_bump_seq(app, .Colour)
 	app.status = strings.clone(fmt.tprintf("colour merged %dx%d", ux1 - ux0 + 1, uy1 - uy0 + 1))
 	app.status_ok = true
