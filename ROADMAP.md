@@ -279,6 +279,48 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   Acceptance: 64-entry file loads in-game and the save maps cleanly
   against it.
 
+### Product polish — end-user release (agreed 2026-10-14; docs first, then input QOL, then safety/feedback)
+- [ ] **End-user usage guide** (M): `README.md` walkthrough (install,
+  pick files, Generate, paint, presets) with screenshots. Acceptance:
+  a fresh user generates a save following only the doc.
+- [ ] **CLI reference** (S): flags/examples/exit codes for
+  `gen`/`make`/`paint`/`biomes` plus `--times` and `--settings`.
+  Acceptance: every flag documented, matches `--help` output.
+- [ ] **In-app help panel** (S): own Help button opening a modal
+  panel/tab (Quick start, Tabs, Shortcuts, Selection-float workflow,
+  Troubleshooting), no extra floating labels. Acceptance: all
+  shortcuts + workflows discoverable without reading source.
+- [ ] **Tab through map-settings numerics** (S): `Tab`/`Shift+Tab`
+  cycles Width→Length→MaxH→Step→BL_ID with type-immediately focus.
+  Acceptance: type width, hit Tab, type length, no mouse.
+- [ ] **Focus ring for Tab nav** (S): visible outline on the focused
+  numeric box. Acceptance: keyboard position always obvious in-app.
+- [ ] **Dropdown keyboard nav** (S): arrows + Enter/Esc drive Theme /
+  preset / biome pickers. Acceptance: full selection without a mouse.
+- [ ] **File-dialog auto-detect** (M): probe the session
+  (`XDG_CURRENT_DESKTOP`, portal, `zenity`/`qarma`/`kdialog`, Win32
+  `GetOpenFileName`) and use the system default with a graceful
+  fallback chain, never telling the user to install anything.
+  Acceptance: GNOME→GTK picker, KDE→KDE picker, Windows→native,
+  no missing-tool error. Rewrites `gui/dialog.odin` + `AGENTS.md` §2.
+- [ ] **Contextual button colours** (S): buttons change colour where it
+  matters — Generate green when ready / grey when preflight fails,
+  Cancel + destructive actions red while armed, active tool
+  highlighted. Acceptance: state readable by colour alone in-app.
+- [ ] **Destructive-action confirms** (S): Clear/Reset/Delete preset
+  need a two-press arm. Acceptance: no one-press data loss in-app.
+- [ ] **Output-overwrite guard** (S): Generate warns when `map.bls`
+  exists and is newer than inputs. Acceptance: clobbering needs a
+  second press.
+- [ ] **Generate progress + cancel** (S): Generate gains the same
+  Cancel + busy status treatment biome/voxel jobs have. Acceptance:
+  long gens abort cleanly mid-run.
+- [ ] **Status history** (S): last ~5 status lines kept in the Help
+  panel. Acceptance: an error survives the next action.
+- [ ] **First-run defaults check** (S): missing Blockland roots explain
+  where to point, not just red text. Acceptance: fresh install
+  recovers without source knowledge.
+
 ## Explicitly dropped (do not re-propose)
 
 - **Batch export profiles**: superseded by JSON presets (named,
