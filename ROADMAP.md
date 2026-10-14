@@ -197,7 +197,7 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   plus canvas zoom for detail painting on large layers (strokes land on
   the right pixels, overlay + brush ring track the zoom). Acceptance:
   hand-painting biomes against landforms by eye is practical at 4033px.
-- [x] **Biome terrain logic** (L, spec: `hm2bls/BIOME_LOGIC.md`):
+- [x] **Biome terrain logic** (L, spec: `heightmap2bls/BIOME_LOGIC.md`):
   curvature (ridge/valley), aspect, flatness, moisture flow, snowline
   with slope shedding, shorelines, five elevation bands, per-biome
   ridge/valley/flat/shore/snow companions. Shipped on
@@ -268,11 +268,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   GUI, `--times` stage breakdown). Acceptance: CLI output byte-identical
   to direct `hm.generate` (proven headlessly), `make`/`paint`
   deterministic, usage errors exit 2, structure/CRLF checks pass.
-- [ ] **Colorset generation** (M): derive a colorset file from the
-  loaded colormap (dominant-colour extraction, capped at 64 entries)
-  so custom-painted maps can ship a matching palette. Acceptance: the
-  generated colorset covers the colormap's dominant colours and the
-  save maps cleanly against it.
+- [ ] **Colorset generation** (M, spec: `heightmap2bls/COLORSET_GEN.md`):
+  derive a Blockland-compatible colorset with 55 fixed optimal colours
+  (nature + general builds) plus 9 free slots filled by sampling the
+  biome for its 9 most useful colours, behind a button in the editor.
+  Acceptance: 64-entry file loads in-game and the save maps cleanly
+  against it.
 
 ## Explicitly dropped (do not re-propose)
 
