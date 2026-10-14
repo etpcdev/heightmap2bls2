@@ -196,6 +196,10 @@ App :: struct {
 	bm_job:         ^Biome_Job, // worker input/output (owned until finish)
 	bm_thread:      ^thread.Thread, // live paint worker (nil when idle)
 
+	// selection tools (image editing; see select.odin for the contract)
+	sel_h:          Selection, // Height-tab selection + float state
+	sel_c:          Selection, // Colour-tab selection (active source grid)
+
 	// procedural map generator (Make tab; see utils/procgen.odin).
 	// Session-local like brush settings (never persisted to presets).
 	proc_seed:    int, // noise + colour seed (Dice randomizes)

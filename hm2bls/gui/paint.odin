@@ -122,6 +122,8 @@ paint_clear :: proc(app: ^App) {
 	app.painting = false
 	biome_clear(app)
 	bm_clear(app)
+	sel_reset(&app.sel_h)
+	sel_reset(&app.sel_c)
 }
 
 // biome_clear drops colour-layer edit state. Called from paint_clear and

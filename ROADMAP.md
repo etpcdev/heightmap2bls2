@@ -189,8 +189,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   seeded deterministic colours. Proven headlessly (byte-identical,
   archetype/range/sea/erosion asserts); user approved in-app.
 - [ ] **Image editing tools** (L): lasso/box/circle selection with
-  copy/paste/cut (float, move, stamp down) on both paint layers.
-  Acceptance: a region can be selected, moved and stamped losslessly.
+  copy/paste/cut (float, move, stamp down) on both paint layers —
+  Height grid plus both colour sources (File colormap and generated
+  Biome layer), with Replace/Add/Subtract/Intersect modes and
+  feather control (lossless guarantee applies to the feather=0 path).
+  Acceptance: a region can be selected, moved and stamped losslessly
+  on the Height grid, the File colormap, and the Biome layer.
 - [ ] **Biome canvas helpers** (M, low priority): translucent heightmap
   overlay on the Biome-layer canvas with a transparency slider (view-only,
   never touches either grid; 0% = pure biome colours, 100% = heightmap),
