@@ -285,6 +285,12 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   refactor — verify `clamp_step`/`finalize_heights` still receive the
   GUI/CLI step on every preset and restore it. Acceptance: Step 1 vs
   Step 3 gens differ exactly by plate-quantization on all presets.
+- [ ] **Per-biome flora placement tuning** (M): flora rules are global
+  today, so nonsense placements slip through (e.g. trees on waterbed
+  sand) — gate each asset class per biome by habitat (no trees on
+  submerged/shore sand, no cacti in snow, etc.). Acceptance: a sweep
+  over all biomes shows zero trees on waterbed sand with land forests
+  intact.
 
 ### Product polish — end-user release (agreed 2026-10-14; docs first, then input QOL, then safety/feedback)
 - [ ] **End-user usage guide** (M): `README.md` walkthrough (install,
