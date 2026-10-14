@@ -1017,6 +1017,16 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 - `main` must always build (`odin check hm2bls` clean) and generate valid saves.
 - New features and fixes are developed on short-lived branches
   (`feat/<name>`, `fix/<name>`) cut from `main`.
+- Push every human branch to origin (`git push -u origin <branch>`) so
+  work is visible to collaborators and backed up; one branch per
+  person per task, never commit on someone else's branch without
+  asking. Sync before branching (`checkout main && pull`); rebase a
+  drifting branch onto `main` rather than merging `main` into it.
+  Never force-push `main` (or anyone else's branch).
+- Subagent scratch (`scratch/<task>`, `agent/<task>`) is disposable
+  and local-only: never pushed, deleted when done. Subagents never
+  touch `main`, never push, never merge — the main agent reviews the
+  diff and carries anything worth keeping into the real branch.
 - Dev binaries are untracked build artifacts: build with
   `odin build hm2bls -out:<name>` beside AGENTS.md or into `hm2bls/`
   (both ignored); the app locates `hm2bls/resources/` from its own path,
