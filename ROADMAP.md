@@ -224,15 +224,15 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   on feat/png-fast: forced-None PNG filter (png 3.1 → 1.8s, file
   45 → 35MB, pixels identical) + moisture PMAX 24 → 12 (user
   eye-tested, kept) — wall now ~4.4s (~73% off baseline).
-- [ ] **Biome quality parity** (M): bring all 28 biomes up to the
+- [x] **Biome quality parity** (M): bring all 28 biomes up to the
   Jungle/Canyon/Snowfield standard — hand-tuned role companions
   (ridge/valley/flat/shore/snow) + recipe review (arch, warp, amp,
   terraces) per biome, engine untouched. Each biome keeps its own
   identity (NOT homogenized toward the trio look) — parity means
-  craft, not sameness. Noted 2026-10-14: the trio
-  reads better because it got bespoke companions in Slice 5 and the
-  most dramatic recipes; the rest use fallback mappings. Acceptance:
-  each biome eye-tested in-app against the trio bar.
+  craft, not sameness. Shipped 2026-10-14 on feat/biome-parity:
+  11 naturals + Mars/Ash/Lava rework + Fungal/Blood/Graveyard fixes,
+  6 exotics verified as-is, recipes no-change. User eye-tested every
+  touched biome in-app (final sweep LGTM).
 - [ ] **Exotic world-gen environments** (L): planets, gas giants,
   fantasy-style worlds — new biome entries each with a unique
   generation recipe (not just a repaint: e.g. banded gas-giant flow,
