@@ -232,7 +232,7 @@ usage :: proc() {
 	fmt.println("Usage:")
 	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
-	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]")
+	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
@@ -555,7 +555,8 @@ run_make :: proc(o: Gen_Opts) -> int {
 		rgba = make([]u8, size * size * 4),
 	}
 	defer delete(cm_img.rgba)
-	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba)
+	pt: hm.Paint_Times
+	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt)
 	el_paint := time.since(t_proc)
 	if o.cm_out != "" {
 		if !hm.save_image_png(o.cm_out, cm_img) {
@@ -594,8 +595,11 @@ run_make :: proc(o: Gen_Opts) -> int {
 	fmt.println(status)
 	if o.times {
 		fmt.printf(
-			"times: procgen+paint %.2fs load %.2fs mapping %.2fs emit %.2fs write %.2fs wall %.2fs\n",
+			"times: procgen+paint %.2fs (paint norms %.2fs moisture %.2fs main %.2fs) load %.2fs mapping %.2fs emit %.2fs write %.2fs wall %.2fs\n",
 			time.duration_seconds(el_paint),
+			pt.norms,
+			pt.moisture,
+			pt.main,
 			t.load,
 			t.mapping,
 			t.emit,
@@ -632,20 +636,33 @@ run_paint :: proc(o: Gen_Opts) -> int {
 	}
 	defer delete(out.rgba)
 	wall := time.now()
-	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba)
-	el := time.since(wall)
+	pt: hm.Paint_Times
+	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba, nil, &pt)
+	el_paint := time.since(wall)
+	t_png := time.now()
 	if !hm.save_image_png(o.out_path, out) {
 		fmt.printf("error: cannot write %s\n", o.out_path)
 		return 1
 	}
+	el_png := time.since(t_png)
 	fmt.printf(
 		"painted %dx%d (%s) -> %s in %.2fs\n",
 		img.width,
 		img.height,
 		hm.BIOME_TABLE[o.theme].name,
 		o.out_path,
-		time.duration_seconds(el),
+		time.duration_seconds(el_paint) + time.duration_seconds(el_png),
 	)
+	if o.times {
+		fmt.printf(
+			"times: norms %.2fs moisture %.2fs main %.2fs png %.2fs wall %.2fs\n",
+			pt.norms,
+			pt.moisture,
+			pt.main,
+			time.duration_seconds(el_png),
+			time.duration_seconds(time.since(wall)),
+		)
+	}
 	return 0
 }
 
@@ -760,6 +777,9 @@ main :: proc() {
 				}
 				o.paint_seed = n
 				i += 2
+			case "--times":
+				o.times = true
+				i += 1
 			case:
 				fmt.printf("error: unknown flag '%s'\n", a)
 				os.exit(2)

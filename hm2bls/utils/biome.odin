@@ -1,7 +1,19 @@
 package utils
 
 import "core:math"
+import "core:os"
 import "core:sync"
+import "core:thread"
+import "core:time"
+
+// Paint_Times splits a biome paint run into stage seconds
+// (norms/moisture/main) for the CLI breakdown. biome_paint fills it
+// when the sink != nil; untouched fields stay 0 on early cancel.
+Paint_Times :: struct {
+	norms:    f64, // strided norm prepass + sea percentile
+	moisture: f64, // half-res downhill relaxation grid
+	main:     f64, // per-pixel paint loop
+}
 
 // Biome painting palettes: real-world RGB values go in, the pipeline's
 // colorset nearest-match sorts out what the save actually gets. Each biome
@@ -101,6 +113,24 @@ biome_pick :: proc(biome_idx: int, roll: int) -> (r, g, b: u8) {
 	return e.r[0], e.g[0], e.b[0]
 }
 
+// biome_pick_cum is biome_pick over a precomputed cumulative-weight
+// table (built once per paint; see biome_paint). Same mapping,
+// byte-identical output: the accumulation just moves out of the loop.
+biome_pick_cum :: proc(biome_idx: int, roll: int, cum: ^[BIOME_COUNT][6]int) -> (r, g, b: u8) {
+	bi := clamp(biome_idx, 0, BIOME_COUNT - 1)
+	e := BIOME_TABLE[bi]
+	n := e.n
+	if roll < cum[bi][0] {
+		return e.r[0], e.g[0], e.b[0]
+	}
+	for i in 1 ..< n {
+		if roll < cum[bi][i] {
+			return e.r[i], e.g[i], e.b[i]
+		}
+	}
+	return e.r[0], e.g[0], e.b[0]
+}
+
 // biome_rng is a tiny xorshift64* for deterministic auto-biome scatter
 // (manual painting uses the global RNG; auto-biome must be byte-identical
 // across runs, so it carries its own seeded state, no context dependency).
@@ -172,6 +202,11 @@ BIOME_MOIST_GAIN :: f32(0.3)
 BIOME_SNOW_LINE   :: f32(0.84) // above the hi edge-blend top (0.815)
 BIOME_SNOW_EDGE   :: f32(0.03) // hard 50/50 border blend, zone style
 BIOME_SNOW_WANDER :: f32(0.10) // peak-to-peak line wander (own fbm stream)
+// Lowest h01 that can touch snow: the wandering line bottoms at
+// LINE - WANDER/2 (fbm in [0, 1]) and the border reaches EDGE below
+// it. Pixels at/below this skip the snowline fbm + shed outright
+// (byte-identical: both tests they feed can only fail down there).
+BIOME_SNOW_MIN    :: f32(0.76)
 BIOME_SHED_K      :: f32(2.0) // shed when slope > K * mean slope...
 BIOME_SHED_ABS    :: f32(0.01) // ...and above this absolute floor
 // Shoreline ring (slice 4): flat + at/near the water table paints sand
@@ -343,10 +378,70 @@ biome_tpi_radius :: proc(w, h: int) -> int {
 	return clamp(min(w, h) / BIOME_TPI_DIV, BIOME_TPI_RMIN, BIOME_TPI_RMAX)
 }
 
+// biome_stencil fuses the three per-pixel neighbourhood reads (Horn
+// gradient, Laplacian, ring-TPI) into one 3x3 load + one 8-tap ring.
+// Same reads, same float-op order as the three separate procs, so the
+// results are bit-identical — 17 reads instead of 23. Borders clamp
+// exactly like the originals.
+// Returns the center height first so the caller skips its own at().
+biome_stencil :: proc(hs: []f32, ww, hh, x, y, r: int) -> (c, slope, gx, gy, lap, tpi: f32) {
+	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
+		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
+	}
+	c = at(hs, ww, hh, x, y)
+	tl := at(hs, ww, hh, x-1, y-1)
+	t  := at(hs, ww, hh, x,   y-1)
+	tv := at(hs, ww, hh, x+1, y-1)
+	l  := at(hs, ww, hh, x-1, y)
+	rv := at(hs, ww, hh, x+1, y)
+	bl := at(hs, ww, hh, x-1, y+1)
+	b  := at(hs, ww, hh, x,   y+1)
+	br := at(hs, ww, hh, x+1, y+1)
+	gx = ((tv + 2*rv + br) - (tl + 2*l + bl)) / 8
+	gy = ((bl + 2*b + br) - (tl + 2*t + tv)) / 8
+	slope = math.sqrt(gx*gx + gy*gy)
+	lap = (l + rv + t + b) / 4 - c
+	d := int(f32(r) * 0.7071 + 0.5)
+	acc := at(hs, ww, hh, x-r, y) + at(hs, ww, hh, x+r, y) +
+		at(hs, ww, hh, x, y-r) + at(hs, ww, hh, x, y+r) +
+		at(hs, ww, hh, x-d, y-d) + at(hs, ww, hh, x+d, y-d) +
+		at(hs, ww, hh, x-d, y+d) + at(hs, ww, hh, x+d, y+d)
+	tpi = acc / 8 - c
+	return c, slope, gx, gy, lap, tpi
+}
+
+// biome_stencil_interior is biome_stencil for pixels whose whole ring
+// sits in-bounds (x-r..x+r, y-r..y+r): raw indexing, zero clamps.
+// The caller guarantees the bounds; out-of-range use is a bug.
+biome_stencil_interior :: proc(hs: []f32, ww, x, y, r: int) -> (c, slope, gx, gy, lap, tpi: f32) {
+	i := y*ww + x
+	c = hs[i]
+	tl := hs[i-ww-1]
+	t  := hs[i-ww]
+	tv := hs[i-ww+1]
+	l  := hs[i-1]
+	rv := hs[i+1]
+	bl := hs[i+ww-1]
+	b  := hs[i+ww]
+	br := hs[i+ww+1]
+	gx = ((tv + 2*rv + br) - (tl + 2*l + bl)) / 8
+	gy = ((bl + 2*b + br) - (tl + 2*t + tv)) / 8
+	slope = math.sqrt(gx*gx + gy*gy)
+	lap = (l + rv + t + b) / 4 - c
+	d := int(f32(r) * 0.7071 + 0.5)
+	acc := hs[i-r] + hs[i+r] +
+		hs[i-r*ww] + hs[i+r*ww] +
+		hs[i-d*ww-d] + hs[i-d*ww+d] +
+		hs[i+d*ww-d] + hs[i+d*ww+d]
+	tpi = acc / 8 - c
+	return c, slope, gx, gy, lap, tpi
+}
+
 // biome_tpi is a cheap topographic-position index: mean of 8 ring
 // samples at radius r minus the center (positive = cell sits below its
 // surroundings). Ring sampling costs 8 reads/px with no scratch grid,
-// unlike a full-window blur.
+// unlike a full-window blur. (Kept for the norms prepass; the paint
+// loop uses the fused biome_stencil instead.)
 biome_tpi :: proc(hs: []f32, ww, hh, x, y, r: int) -> f32 {
 	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
 		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
@@ -482,97 +577,111 @@ biome_moist_steer :: proc(mv, mean: f32) -> f32 {
 	return clamp(rel - 1.0, -1, 1) * BIOME_MOIST_GAIN
 }
 
-// biome_paint fills an RGBA grid (alpha forced opaque) from normalized
-// heights with ZONED, coherent colour: altitude bands (shore/base/peak
-// companions) with noise-perturbed borders so shores wander like real
-// coastlines, low-frequency patchiness INSIDE each band (clumps, not
-// confetti), 50/50 blended transition cells at band borders, and hard
-// steep-companion cliffs over everything. Deterministic in (heights,
-// base, seed): same inputs byte-identical, no RNG state carried.
-// cancel (nil = run to completion) is polled per row for the async
-// biome worker; an abort leaves `out` partial and the caller must
-// discard it, never commit — so cancellation can't alter output.
-biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil) {
-	b := clamp(base, 0, BIOME_COUNT - 1)
-	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
-	at := proc(hs: []f32, ww, hh, x, y: int) -> f32 {
-		return hs[clamp(y, 0, hh-1) * ww + clamp(x, 0, ww-1)]
-	}
-	tr := biome_tpi_radius(w, h)
-	shr := biome_shore_radius(w, h)
-	nLap, nTpi, nSl, sea := biome_norms(heights, w, h, cancel)
-	if cancel != nil && sync.atomic_load(cancel) {
-		return
-	}
-	moist, mMean := biome_moisture(heights, w, h, cancel)
-	if moist == nil {
-		return // cancelled: partial out is discarded by the caller
-	}
-	defer delete(moist)
-	mw := max(2, (w + 1) / 2)
-	mh := max(2, (h + 1) / 2)
-	for y in 0 ..< h {
-		if cancel != nil && sync.atomic_load(cancel) {
+// Biome_Chunk is one row range of the paint loop for a worker thread.
+// Everything the loop reads is shared read-only (or the chunk's own
+// disjoint out rows); the same proc runs inline when threading is off,
+// so single- and multi-threaded output is byte-identical by construction.
+Biome_Chunk :: struct {
+	heights: []f32, // full grid, read-only
+	out:     []u8, // full RGBA, this chunk writes rows y0..<y1 only
+	moist:   []f32, // coarse moisture grid, read-only
+	cum:     ^[BIOME_COUNT][6]int, // pick thresholds, read-only
+	cancel:  ^bool, // polled per row, never written by workers
+	w:       int,
+	h:       int,
+	y0:      int,
+	y1:      int,
+	b:       int, // clamped theme index
+	sd:      u64, // paint seed stream
+	tr:      int, // TPI ring radius
+	shr:     int, // shore ring radius
+	mw:      int,
+	mh:      int, // coarse moisture dims
+	nLap:    f32,
+	nTpi:    f32,
+	nSl:     f32,
+	sea:     f32,
+	mMean:   f32, // norms + moisture mean
+}
+
+// biome_paint_chunk paints rows y0..<y1: the old loop body verbatim,
+// fields via the chunk. Cancel aborts the chunk (partial out is
+// discarded by the caller, same contract as before).
+biome_paint_chunk :: proc(c: ^Biome_Chunk) {
+	for y in c.y0 ..< c.y1 {
+		if c.cancel != nil && sync.atomic_load(c.cancel) {
 			return
 		}
-		for x in 0 ..< w {
-			h01 := at(heights, w, h, x, y)
-			slope, gx, gy := biome_horn(heights, w, h, x, y)
+		// Interior rows skip every clamp (ring fully in-bounds);
+		// border rows fall back to the clamping stencil. The y test
+		// hoists out of the x loop; ~97% of 4033² px go interior.
+		y_in := y >= c.tr && y < c.h - c.tr
+		for x in 0 ..< c.w {
+			h01, slope, gx, gy, lap, tpi: f32
+			if y_in && x >= c.tr && x < c.w - c.tr {
+				h01, slope, gx, gy, lap, tpi = biome_stencil_interior(c.heights, c.w, x, y, c.tr)
+			} else {
+				h01, slope, gx, gy, lap, tpi = biome_stencil(c.heights, c.w, c.h, x, y, c.tr)
+			}
 			tier := biome_slope_tier(slope)
-			lap := biome_laplacian(heights, w, h, x, y)
-			tpi := biome_tpi(heights, w, h, x, y, tr)
-			ch := biome_character(lap, tpi, nLap, nTpi)
+			ch := biome_character(lap, tpi, c.nLap, c.nTpi)
 			// Highland dry-shift: the upper base band reads slightly
 			// more barren (ramped, never a hard line).
 			if h01 > BIOME_HIGHLAND_LO {
 				ch -= BIOME_HIGHLAND_DRY * clamp((h01 - BIOME_HIGHLAND_LO) / (BIOME_HIGHLAND_HI - BIOME_HIGHLAND_LO), 0, 1)
 				ch = clamp(ch, -1, 1)
 			}
-			if biome_flat(slope, lap, nSl, nLap) {
+			if biome_flat(slope, lap, c.nSl, c.nLap) {
 				ch *= 0.25 // flats stay calm
 			}
 			// Moisture steer (slice 6): wet cells read lusher, dry
 			// cells more barren. After the flat calm so wet flats
 			// still go marshy; dry flats stay meadows.
-			cx := min(x / 2, mw - 1)
-			cy := min(y / 2, mh - 1)
-			ch += biome_moist_steer(moist[cy*mw+cx], mMean)
+			cx := min(x / 2, c.mw - 1)
+			cy := min(y / 2, c.mh - 1)
+			ch += biome_moist_steer(c.moist[cy*c.mw+cx], c.mMean)
 			ch = clamp(ch, -1, 1)
 			// Wandering borders: perturb the zone coordinate with
 			// low-frequency noise (same field as the patchiness).
-			nx := f32(x) / f32(max(w, 1))
-			ny := f32(y) / f32(max(h, 1))
-			m := proc_fbm(nx * 6 + 3.1, ny * 6 + 7.7, 3, sd)
+			nx := f32(x) / f32(max(c.w, 1))
+			ny := f32(y) / f32(max(c.h, 1))
+			m := proc_fbm(nx * 6 + 3.1, ny * 6 + 7.7, 3, c.sd)
 			z := h01 + (m - 0.5) * 0.24
 			// Patch roll: mostly the smooth field (clumps), a dash
 			// of per-pixel hash (texture) so bands aren't flat fills.
-			j := int(proc_hash2(x * 2 + 5, y * 2 + 13, sd) % 100)
+			j := int(proc_hash2(x * 2 + 5, y * 2 + 13, c.sd) % 100)
 			roll := (int(m * 80) + j / 5) % 100
 			pr, pg, pb: u8
 			if tier >= 2 {
 				// Steep/extreme read hard (no blend, no aspect shift).
-				st := BIOME_TABLE[b].st
-				pr, pg, pb = biome_pick(st, roll)
+				st := BIOME_TABLE[c.b].st
+				pr, pg, pb = biome_pick_cum(st, roll, c.cum)
 			} else {
 				// Snowline (spec order: right after slope extremes).
 				// Above the wandering line: shed steeps go bare rock,
 				// gentle caps go snow. Clean picks (no character/aspect:
-				// snow covers lush and barren alike).
-				line := biome_snowline(nx, ny, sd)
-				shed := biome_shed(slope, nSl)
+				// snow covers lush and barren alike). Lowlands below
+				// SNOW_MIN skip the fbm + shed (both tests they feed
+				// can only fail down there: line bottoms at 0.79).
+				line := f32(2.0) // sentinel: above every h01
+				shed := false
+				if h01 > BIOME_SNOW_MIN {
+					line = biome_snowline(nx, ny, c.sd)
+					shed = biome_shed(slope, c.nSl)
+				}
 				if h01 > line + BIOME_SNOW_EDGE {
 					if shed {
-						pr, pg, pb = biome_pick(BIOME_TABLE[b].st, roll)
+						pr, pg, pb = biome_pick_cum(BIOME_TABLE[c.b].st, roll, c.cum)
 					} else {
-						pr, pg, pb = biome_pick(BIOME_TABLE[b].snow, roll)
+						pr, pg, pb = biome_pick_cum(BIOME_TABLE[c.b].snow, roll, c.cum)
 					}
 				} else {
-				zi := biome_zone(b, z)
-				pr, pg, pb = biome_pick(zi, roll)
+				zi := biome_zone(c.b, z)
+				pr, pg, pb = biome_pick_cum(zi, roll, c.cum)
 				if tier == 1 {
 					// Moderate: scree blend toward the steep companion
 					// (rock starts exactly at the old 0.12 line, softly).
-					sr, sg, sb := biome_pick(BIOME_TABLE[b].st, roll)
+					sr, sg, sb := biome_pick_cum(BIOME_TABLE[c.b].st, roll, c.cum)
 					pr = pr / 2 + sr / 2
 					pg = pg / 2 + sg / 2
 					pb = pb / 2 + sb / 2
@@ -582,13 +691,13 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				// Lerp weight, never a switch.
 				if ch > 0 {
 					f := min(ch * BIOME_VALLEY_MAX, BIOME_VALLEY_MAX)
-					vr, vg, vb := biome_pick(BIOME_TABLE[b].valley, roll)
+					vr, vg, vb := biome_pick_cum(BIOME_TABLE[c.b].valley, roll, c.cum)
 					pr = u8(f32(pr) * (1 - f) + f32(vr) * f + 0.5)
 					pg = u8(f32(pg) * (1 - f) + f32(vg) * f + 0.5)
 					pb = u8(f32(pb) * (1 - f) + f32(vb) * f + 0.5)
 				} else if ch < 0 {
 					f := min(-ch * BIOME_RIDGE_MAX, BIOME_RIDGE_MAX)
-					rr, rg, rb := biome_pick(BIOME_TABLE[b].ridge, roll)
+					rr, rg, rb := biome_pick_cum(BIOME_TABLE[c.b].ridge, roll, c.cum)
 					pr = u8(f32(pr) * (1 - f) + f32(rr) * f + 0.5)
 					pg = u8(f32(pg) * (1 - f) + f32(rg) * f + 0.5)
 					pb = u8(f32(pb) * (1 - f) + f32(rb) * f + 0.5)
@@ -596,15 +705,15 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				// Mid-band flats read the flat companion (meadow benches,
 				// plateau pastures). Low/high flats keep their shore and
 				// rock readings from the bands above and below.
-				if z >= BIOME_ZONE_LO && z <= BIOME_ZONE_HI && biome_flat(slope, lap, nSl, nLap) {
-					fr, fg, fb := biome_pick(BIOME_TABLE[b].flat, roll)
+				if z >= BIOME_ZONE_LO && z <= BIOME_ZONE_HI && biome_flat(slope, lap, c.nSl, c.nLap) {
+					fr, fg, fb := biome_pick_cum(BIOME_TABLE[c.b].flat, roll, c.cum)
 					pr = u8(f32(pr) * (1 - BIOME_FLAT_MAX) + f32(fr) * BIOME_FLAT_MAX + 0.5)
 					pg = u8(f32(pg) * (1 - BIOME_FLAT_MAX) + f32(fg) * BIOME_FLAT_MAX + 0.5)
 					pb = u8(f32(pb) * (1 - BIOME_FLAT_MAX) + f32(fb) * BIOME_FLAT_MAX + 0.5)
 				}
 				// Aspect warmth: sun faces shift warm (+r/-b), shade
 				// faces cool (-r/+b). Subtle by design (+/-8 max).
-				sun := biome_sun(gx, gy, slope, nSl)
+				sun := biome_sun(gx, gy, slope, c.nSl)
 				if sun != 0 {
 					sh := i32(sun * f32(BIOME_ASPECT_SHIFT))
 					pr = u8(clamp(i32(pr) + sh, 0, 255))
@@ -614,21 +723,21 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				EDGE :: f32(0.035)
 				if abs(z - BIOME_ZONE_LO) < EDGE {
 					// blend with the band across the border
-					oz := BIOME_TABLE[b].lo if z >= BIOME_ZONE_LO else b
-					qr, qg, qb := biome_pick(oz, roll)
+					oz := BIOME_TABLE[c.b].lo if z >= BIOME_ZONE_LO else c.b
+					qr, qg, qb := biome_pick_cum(oz, roll, c.cum)
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
 				} else if abs(z - BIOME_ZONE_HI) < EDGE {
-					oz := BIOME_TABLE[b].hi if z >= BIOME_ZONE_HI else b
-					qr, qg, qb := biome_pick(oz, roll)
+					oz := BIOME_TABLE[c.b].hi if z >= BIOME_ZONE_HI else c.b
+					qr, qg, qb := biome_pick_cum(oz, roll, c.cum)
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
 				}
 				// Snow border blends with the cap across the line.
 				if abs(h01 - line) < BIOME_SNOW_EDGE {
-					qr, qg, qb := biome_pick(BIOME_TABLE[b].st if shed else BIOME_TABLE[b].snow, roll)
+					qr, qg, qb := biome_pick_cum(BIOME_TABLE[c.b].st if shed else BIOME_TABLE[c.b].snow, roll, c.cum)
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
@@ -641,17 +750,109 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				// not flatness: uniform beaches fail a relative flat
 				// gate (island probe: zero ring with it).
 				if h01 < BIOME_SHORE_MAXH && tier < 2 &&
-					biome_shore(heights, w, h, x, y, sea, shr) {
-					pr, pg, pb = biome_pick(BIOME_TABLE[b].shore, roll)
+					biome_shore(c.heights, c.w, c.h, x, y, c.sea, c.shr) {
+					pr, pg, pb = biome_pick_cum(BIOME_TABLE[c.b].shore, roll, c.cum)
 				}
 				}
 			}
-			o := (y * w + x) * 4
-			out[o] = pr
-			out[o+1] = pg
-			out[o+2] = pb
-			out[o+3] = 255
+			o := (y * c.w + x) * 4
+			c.out[o] = pr
+			c.out[o+1] = pg
+			c.out[o+2] = pb
+			c.out[o+3] = 255
 		}
+	}
+}
+
+// biome_chunk_thread runs one Biome_Chunk on a worker thread (t.data).
+// No allocations, no shared writes: nothing needs cleanup.
+biome_chunk_thread :: proc(t: ^thread.Thread) {
+	c := (^Biome_Chunk)(t.data)
+	biome_paint_chunk(c)
+}
+
+// biome_paint fills an RGBA grid (alpha forced opaque) from normalized
+// heights with ZONED, coherent colour: altitude bands (shore/base/peak
+// companions) with noise-perturbed borders so shores wander like real
+// coastlines, low-frequency patchiness INSIDE each band (clumps, not
+// confetti), 50/50 blended transition cells at band borders, and hard
+// steep-companion cliffs over everything. Deterministic in (heights,
+// base, seed): same inputs byte-identical, no RNG state carried.
+// cancel (nil = run to completion) is polled per row for the async
+// biome worker; an abort leaves `out` partial and the caller must
+// discard it, never commit — so cancellation can't alter output.
+biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil, times: ^Paint_Times = nil) {
+	b := clamp(base, 0, BIOME_COUNT - 1)
+	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
+	tr := biome_tpi_radius(w, h)
+	shr := biome_shore_radius(w, h)
+	t0 := time.now()
+	nLap, nTpi, nSl, sea := biome_norms(heights, w, h, cancel)
+	if times != nil {
+		times.norms = time.duration_seconds(time.since(t0))
+	}
+	if cancel != nil && sync.atomic_load(cancel) {
+		return
+	}
+	t1 := time.now()
+	moist, mMean := biome_moisture(heights, w, h, cancel)
+	if times != nil {
+		times.moisture = time.duration_seconds(time.since(t1))
+	}
+	if moist == nil {
+		return // cancelled: partial out is discarded by the caller
+	}
+	defer delete(moist)
+	mw := max(2, (w + 1) / 2)
+	mh := max(2, (h + 1) / 2)
+	// Cumulative pick thresholds, once per paint (Slice-1 perf: the
+	// per-pixel accumulation moves out of the loop; mapping identical).
+	cum: [BIOME_COUNT][6]int
+	for bi in 0 ..< BIOME_COUNT {
+		acc := 0
+		for i in 0 ..< BIOME_TABLE[bi].n {
+			acc += BIOME_TABLE[bi].w[i]
+			cum[bi][i] = acc
+		}
+	}
+	t2 := time.now()
+	// Row-chunk threading: one chunk per core, counted at runtime so
+	// any machine uses all it has (never fixed to one box). Chunks
+	// cover disjoint rows with the same proc, so output is identical
+	// at any thread count. A failed spawn paints its chunk inline.
+	n := clamp(os.get_processor_core_count(), 1, max(h, 1))
+	if n <= 1 {
+		c := Biome_Chunk{heights = heights, out = out, moist = moist, cum = &cum, cancel = cancel,
+			w = w, h = h, y0 = 0, y1 = h, b = b, sd = sd, tr = tr, shr = shr, mw = mw, mh = mh,
+			nLap = nLap, nTpi = nTpi, nSl = nSl, sea = sea, mMean = mMean}
+		biome_paint_chunk(&c)
+	} else {
+		chunks := make([]Biome_Chunk, n)
+		defer delete(chunks)
+		threads := make([]^thread.Thread, n)
+		defer delete(threads)
+		for i in 0 ..< n {
+			chunks[i] = Biome_Chunk{heights = heights, out = out, moist = moist, cum = &cum, cancel = cancel,
+				w = w, h = h, y0 = i * h / n, y1 = (i + 1) * h / n, b = b, sd = sd, tr = tr, shr = shr,
+				mw = mw, mh = mh, nLap = nLap, nTpi = nTpi, nSl = nSl, sea = sea, mMean = mMean}
+			t := thread.create(biome_chunk_thread)
+			if t == nil {
+				biome_paint_chunk(&chunks[i]) // spawn failed: inline
+				continue
+			}
+			t.data = &chunks[i]
+			threads[i] = t
+			thread.start(t)
+		}
+		for t in threads {
+			if t != nil {
+				thread.join(t)
+				thread.destroy(t)
+			}
+		}
+	}
+	if times != nil {
+		times.main = time.duration_seconds(time.since(t2))
 	}
 }
 
