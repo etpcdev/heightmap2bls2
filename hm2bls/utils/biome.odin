@@ -111,6 +111,24 @@ biome_pick :: proc(biome_idx: int, roll: int) -> (r, g, b: u8) {
 	return e.r[0], e.g[0], e.b[0]
 }
 
+// biome_pick_cum is biome_pick over a precomputed cumulative-weight
+// table (built once per paint; see biome_paint). Same mapping,
+// byte-identical output: the accumulation just moves out of the loop.
+biome_pick_cum :: proc(biome_idx: int, roll: int, cum: ^[BIOME_COUNT][6]int) -> (r, g, b: u8) {
+	bi := clamp(biome_idx, 0, BIOME_COUNT - 1)
+	e := BIOME_TABLE[bi]
+	n := e.n
+	if roll < cum[bi][0] {
+		return e.r[0], e.g[0], e.b[0]
+	}
+	for i in 1 ..< n {
+		if roll < cum[bi][i] {
+			return e.r[i], e.g[i], e.b[i]
+		}
+	}
+	return e.r[0], e.g[0], e.b[0]
+}
+
 // biome_rng is a tiny xorshift64* for deterministic auto-biome scatter
 // (manual painting uses the global RNG; auto-biome must be byte-identical
 // across runs, so it carries its own seeded state, no context dependency).
@@ -182,6 +200,11 @@ BIOME_MOIST_GAIN :: f32(0.3)
 BIOME_SNOW_LINE   :: f32(0.84) // above the hi edge-blend top (0.815)
 BIOME_SNOW_EDGE   :: f32(0.03) // hard 50/50 border blend, zone style
 BIOME_SNOW_WANDER :: f32(0.10) // peak-to-peak line wander (own fbm stream)
+// Lowest h01 that can touch snow: the wandering line bottoms at
+// LINE - WANDER/2 (fbm in [0, 1]) and the border reaches EDGE below
+// it. Pixels at/below this skip the snowline fbm + shed outright
+// (byte-identical: both tests they feed can only fail down there).
+BIOME_SNOW_MIN    :: f32(0.76)
 BIOME_SHED_K      :: f32(2.0) // shed when slope > K * mean slope...
 BIOME_SHED_ABS    :: f32(0.01) // ...and above this absolute floor
 // Shoreline ring (slice 4): flat + at/near the water table paints sand
@@ -529,6 +552,16 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 	defer delete(moist)
 	mw := max(2, (w + 1) / 2)
 	mh := max(2, (h + 1) / 2)
+	// Cumulative pick thresholds, once per paint (Slice-1 perf: the
+	// per-pixel accumulation moves out of the loop; mapping identical).
+	cum: [BIOME_COUNT][6]int
+	for bi in 0 ..< BIOME_COUNT {
+		acc := 0
+		for i in 0 ..< BIOME_TABLE[bi].n {
+			acc += BIOME_TABLE[bi].w[i]
+			cum[bi][i] = acc
+		}
+	}
 	t2 := time.now()
 	for y in 0 ..< h {
 		if cancel != nil && sync.atomic_load(cancel) {
@@ -571,27 +604,33 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 			if tier >= 2 {
 				// Steep/extreme read hard (no blend, no aspect shift).
 				st := BIOME_TABLE[b].st
-				pr, pg, pb = biome_pick(st, roll)
+				pr, pg, pb = biome_pick_cum(st, roll, &cum)
 			} else {
 				// Snowline (spec order: right after slope extremes).
 				// Above the wandering line: shed steeps go bare rock,
 				// gentle caps go snow. Clean picks (no character/aspect:
-				// snow covers lush and barren alike).
-				line := biome_snowline(nx, ny, sd)
-				shed := biome_shed(slope, nSl)
+				// snow covers lush and barren alike). Lowlands below
+				// SNOW_MIN skip the fbm + shed (both tests they feed
+				// can only fail down there: line bottoms at 0.79).
+				line := f32(2.0) // sentinel: above every h01
+				shed := false
+				if h01 > BIOME_SNOW_MIN {
+					line = biome_snowline(nx, ny, sd)
+					shed = biome_shed(slope, nSl)
+				}
 				if h01 > line + BIOME_SNOW_EDGE {
 					if shed {
-						pr, pg, pb = biome_pick(BIOME_TABLE[b].st, roll)
+						pr, pg, pb = biome_pick_cum(BIOME_TABLE[b].st, roll, &cum)
 					} else {
-						pr, pg, pb = biome_pick(BIOME_TABLE[b].snow, roll)
+						pr, pg, pb = biome_pick_cum(BIOME_TABLE[b].snow, roll, &cum)
 					}
 				} else {
 				zi := biome_zone(b, z)
-				pr, pg, pb = biome_pick(zi, roll)
+				pr, pg, pb = biome_pick_cum(zi, roll, &cum)
 				if tier == 1 {
 					// Moderate: scree blend toward the steep companion
 					// (rock starts exactly at the old 0.12 line, softly).
-					sr, sg, sb := biome_pick(BIOME_TABLE[b].st, roll)
+					sr, sg, sb := biome_pick_cum(BIOME_TABLE[b].st, roll, &cum)
 					pr = pr / 2 + sr / 2
 					pg = pg / 2 + sg / 2
 					pb = pb / 2 + sb / 2
@@ -601,13 +640,13 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				// Lerp weight, never a switch.
 				if ch > 0 {
 					f := min(ch * BIOME_VALLEY_MAX, BIOME_VALLEY_MAX)
-					vr, vg, vb := biome_pick(BIOME_TABLE[b].valley, roll)
+					vr, vg, vb := biome_pick_cum(BIOME_TABLE[b].valley, roll, &cum)
 					pr = u8(f32(pr) * (1 - f) + f32(vr) * f + 0.5)
 					pg = u8(f32(pg) * (1 - f) + f32(vg) * f + 0.5)
 					pb = u8(f32(pb) * (1 - f) + f32(vb) * f + 0.5)
 				} else if ch < 0 {
 					f := min(-ch * BIOME_RIDGE_MAX, BIOME_RIDGE_MAX)
-					rr, rg, rb := biome_pick(BIOME_TABLE[b].ridge, roll)
+					rr, rg, rb := biome_pick_cum(BIOME_TABLE[b].ridge, roll, &cum)
 					pr = u8(f32(pr) * (1 - f) + f32(rr) * f + 0.5)
 					pg = u8(f32(pg) * (1 - f) + f32(rg) * f + 0.5)
 					pb = u8(f32(pb) * (1 - f) + f32(rb) * f + 0.5)
@@ -616,7 +655,7 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				// plateau pastures). Low/high flats keep their shore and
 				// rock readings from the bands above and below.
 				if z >= BIOME_ZONE_LO && z <= BIOME_ZONE_HI && biome_flat(slope, lap, nSl, nLap) {
-					fr, fg, fb := biome_pick(BIOME_TABLE[b].flat, roll)
+					fr, fg, fb := biome_pick_cum(BIOME_TABLE[b].flat, roll, &cum)
 					pr = u8(f32(pr) * (1 - BIOME_FLAT_MAX) + f32(fr) * BIOME_FLAT_MAX + 0.5)
 					pg = u8(f32(pg) * (1 - BIOME_FLAT_MAX) + f32(fg) * BIOME_FLAT_MAX + 0.5)
 					pb = u8(f32(pb) * (1 - BIOME_FLAT_MAX) + f32(fb) * BIOME_FLAT_MAX + 0.5)
@@ -634,20 +673,20 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				if abs(z - BIOME_ZONE_LO) < EDGE {
 					// blend with the band across the border
 					oz := BIOME_TABLE[b].lo if z >= BIOME_ZONE_LO else b
-					qr, qg, qb := biome_pick(oz, roll)
+					qr, qg, qb := biome_pick_cum(oz, roll, &cum)
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
 				} else if abs(z - BIOME_ZONE_HI) < EDGE {
 					oz := BIOME_TABLE[b].hi if z >= BIOME_ZONE_HI else b
-					qr, qg, qb := biome_pick(oz, roll)
+					qr, qg, qb := biome_pick_cum(oz, roll, &cum)
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
 				}
 				// Snow border blends with the cap across the line.
 				if abs(h01 - line) < BIOME_SNOW_EDGE {
-					qr, qg, qb := biome_pick(BIOME_TABLE[b].st if shed else BIOME_TABLE[b].snow, roll)
+					qr, qg, qb := biome_pick_cum(BIOME_TABLE[b].st if shed else BIOME_TABLE[b].snow, roll, &cum)
 					pr = pr / 2 + qr / 2
 					pg = pg / 2 + qg / 2
 					pb = pb / 2 + qb / 2
@@ -661,7 +700,7 @@ biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cance
 				// gate (island probe: zero ring with it).
 				if h01 < BIOME_SHORE_MAXH && tier < 2 &&
 					biome_shore(heights, w, h, x, y, sea, shr) {
-					pr, pg, pb = biome_pick(BIOME_TABLE[b].shore, roll)
+					pr, pg, pb = biome_pick_cum(BIOME_TABLE[b].shore, roll, &cum)
 				}
 				}
 			}
