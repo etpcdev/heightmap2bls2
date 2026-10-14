@@ -26,16 +26,18 @@ import hm "../utils"
 //   copies exact bytes (that path is the lossless guarantee).
 // - Float drag/nudge never touches the grid; stamp commits through the
 //   baked weights. One undo snapshot per cut/stamp/delete (never per
-//   nudge/drag). Cut-hole fill is edge-extend (nearest unmasked pixel,
-//   deterministic chamfer pass) on every layer.
+//   nudge/drag). Cut/delete fill the hole with black (RGB zeroed, alpha
+//   preserved) on every layer.
 // - Ops are refused while bm_busy (mirror the existing pattern).
 
-// Sel_Kind selects the selection geometry tool (.None = brush mode).
+// Sel_Kind selects the selection tool (.None = brush mode, .Move drags
+// the float without touching the mask).
 Sel_Kind :: enum {
 	None,
 	Rect,
 	Ellipse,
 	Lasso,
+	Move,
 }
 
 // Sel_Op selects how a new drag combines with the existing mask.
@@ -207,7 +209,7 @@ sel_bump_seq :: proc(app: ^App, t: Sel_Target) {
 // path start). Captures the image dims, (re)allocates the mask for
 // .Replace or keeps it for Add/Subtract/Inter.
 sel_drag_begin :: proc(s: ^Selection, img_w, img_h, x, y: int) {
-	if s.kind == .None {
+	if s.kind == .None || s.kind == .Move {
 		return
 	}
 	if img_w <= 0 || img_h <= 0 {
@@ -252,13 +254,13 @@ sel_drag_begin :: proc(s: ^Selection, img_w, img_h, x, y: int) {
 			s.path = make([dynamic][2]int)
 		}
 		append(&s.path, [2]int{cx, cy})
-	case .None:
+	case .None, .Move:
 	}
 }
 
 // sel_drag_update extends the live drag (bbox corner or lasso point).
 sel_drag_update :: proc(s: ^Selection, x, y: int) {
-	if s.kind == .None {
+	if s.kind == .None || s.kind == .Move {
 		return
 	}
 	if s.img_w <= 0 || s.img_h <= 0 {
@@ -284,7 +286,7 @@ sel_drag_update :: proc(s: ^Selection, x, y: int) {
 			}
 		}
 		append(&s.path, [2]int{cx, cy})
-	case .None:
+	case .None, .Move:
 	}
 }
 
@@ -465,7 +467,9 @@ sel_drag_finish :: proc(s: ^Selection) {
 		}
 		selcore_free_path(s)
 		s.active = selcore_mask_any(s)
-	case .None:
+	case .None, .Move:
+		// Brush mode / Move tool: nothing to rasterize (Move drags the
+		// float at the canvas level).
 		selcore_free_path(s)
 		s.active = selcore_mask_any(s)
 	}
@@ -663,6 +667,35 @@ sel_edge_fill :: proc(px: []u8, w, h: int, mask: []u8, mw, mh, x0, y0, x1, y1: i
 			selcore_fill_relax(px, w, h, mask, mw, mh, dist, cx0, cy0, bw, bh, x, y, x - 1, y + 1, diag)
 			selcore_fill_relax(px, w, h, mask, mw, mh, dist, cx0, cy0, bw, bh, x, y, x, y + 1, ortho)
 			selcore_fill_relax(px, w, h, mask, mw, mh, dist, cx0, cy0, bw, bh, x, y, x + 1, y + 1, diag)
+		}
+	}
+}
+
+// sel_black_fill zeroes RGB inside the masked bbox (alpha preserved):
+// cut/delete semantics ("cut to black", user verdict 2026-10-14). x1/y1
+// inclusive.
+sel_black_fill :: proc(px: []u8, w, h: int, mask: []u8, mw, mh, x0, y0, x1, y1: int) {
+	if px == nil || mask == nil {
+		return
+	}
+	if w <= 0 || h <= 0 || mw <= 0 || mh <= 0 {
+		return
+	}
+	if len(px) < w * h * 4 || len(mask) < mw * mh {
+		return
+	}
+	lo_x := clamp(min(x0, x1), 0, mw - 1)
+	hi_x := clamp(max(x0, x1), 0, mw - 1)
+	lo_y := clamp(min(y0, y1), 0, mh - 1)
+	hi_y := clamp(max(y0, y1), 0, mh - 1)
+	for y in lo_y ..= hi_y {
+		for x in lo_x ..= hi_x {
+			if mask[y * mw + x] != 0 {
+				o := (y * w + x) * 4
+				px[o] = 0
+				px[o + 1] = 0
+				px[o + 2] = 0
+			}
 		}
 	}
 }

@@ -483,6 +483,7 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.cm_img.rgba == nil {
 		return
 	}
+	sel_track_cursor(ui, r, &app.cm_img, .Colour)
 	// Selection tool armed: canvas drags select/move instead of painting.
 	// First (brush Size/Str boxes must not gate selection).
 	if app.sel_c.armed {
@@ -1404,6 +1405,7 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.hm_img.rgba == nil {
 		return
 	}
+	sel_track_cursor(ui, r, &app.hm_img, .Height)
 	// Selection tool armed: canvas drags select/move instead of brush
 	// stamps. First (brush Size/Str boxes must not gate selection).
 	if app.sel_h.armed {
@@ -1718,6 +1720,10 @@ sel_c_grab_dx: int
 sel_c_grab_dy: int
 sel_frame: int // overlay animation counter (marching-ants phase source)
 sel_prev_open: bool // editor open last frame (Esc undock-edge detector)
+sel_h_cur_x: int // last on-canvas cursor pixel (paste-at-cursor target)
+sel_h_cur_y: int
+sel_c_cur_x: int
+sel_c_cur_y: int
 
 // (real sel_h_* grid ops live in sel_height.odin)
 
@@ -1741,6 +1747,29 @@ sel_float_at :: proc(s: ^Selection, x, y: int) -> bool {
 		return false
 	}
 	return x >= s.fx && x < s.fx + s.fw && y >= s.fy && y < s.fy + s.fh
+}
+
+// sel_track_cursor records the last on-canvas pixel per target so Paste
+// can drop the float at the cursor even from brush mode (armed handlers
+// may never run). Clamped on use; per-target so Height/Colour never mix.
+sel_track_cursor :: proc(ui: ^UI, r: Rect, g: ^hm.ImageRGBA, t: Sel_Target) {
+	if g.rgba == nil {
+		return
+	}
+	inner := paint_canvas_inner(r)
+	scale, ox, oy := preview_fit(g, inner)
+	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
+	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
+	if px < 0 || py < 0 || px >= g.width || py >= g.height {
+		return
+	}
+	if t == .Height {
+		sel_h_cur_x = px
+		sel_h_cur_y = py
+	} else {
+		sel_c_cur_x = px
+		sel_c_cur_y = py
+	}
 }
 
 // sel_guard reports whether a selection op may run: the grid must exist,
@@ -1835,16 +1864,25 @@ sel_do_cancel :: proc(app: ^App, t: Sel_Target) {
 	}
 }
 
-// sel_do_paste re-arms move of the existing float; with no float there is
-// nothing to show (floats live in-app only, never touch the clipboard).
+// sel_do_paste drops the existing float at the cursor and arms the Move
+// tool, so pasting is always visible (a copy held in place over identical
+// content otherwise reads as "nothing happened"). Floats live in-app
+// only, never touch the clipboard.
 sel_do_paste :: proc(app: ^App, t: Sel_Target) {
 	if !sel_guard(app, t) {
 		return
 	}
 	s := sel_target_sel(app, t)
-	if s.floating {
+	g := sel_grid_ptr(app, t)
+	if s.floating && s.fw > 0 && s.fh > 0 {
+		cx := sel_h_cur_x if t == .Height else sel_c_cur_x
+		cy := sel_h_cur_y if t == .Height else sel_c_cur_y
+		s.fx = clamp(cx - s.fw / 2, -s.fw + 1, g.width - 1)
+		s.fy = clamp(cy - s.fh / 2, -s.fh + 1, g.height - 1)
+		s.kind = .Move
 		s.armed = true
-		app.status = "float re-armed - drag inside it to move"
+		sel_stop_drag(t)
+		app.status = "pasted at cursor - drag to move, Enter stamps"
 		app.status_ok = true
 	} else {
 		app.status = "nothing to paste"
@@ -1899,13 +1937,13 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 	draw_label("Select", r.x + 8, yy + 4, col_text_dim)
 	yy += 20
 
-	// Tool row: Box / Ellipse / Lasso arm the tool, Brush disarms it.
-	tool_names := [4]string{"Box", "Ellipse", "Lasso", "Brush"}
-	tool_w := (r.w - 16 - 12) / 4
-	for i in 0 ..< 4 {
+	// Tool row: Box / Ellipse / Lasso / Move arm the tool, Brush disarms.
+	tool_names := [5]string{"Box", "Ellipse", "Lasso", "Move", "Brush"}
+	tool_w := (r.w - 16 - 16) / 5
+	for i in 0 ..< 5 {
 		b := Rect{x = r.x + 8 + i * (tool_w + 4), y = yy, w = tool_w, h = 24}
 		on := false
-		if i < 3 {
+		if i < 4 {
 			on = s.armed && s.kind == Sel_Kind(i + 1)
 		} else {
 			on = !s.armed
@@ -1913,10 +1951,15 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		bg := col_accent if on else col_field_bg
 		fg := col_white if on else col_text_dim
 		if button(ui, b, tool_names[i], bg, fg) {
-			if i < 3 {
+			if i < 4 {
 				s.kind = Sel_Kind(i + 1)
 				s.armed = true
-				app.status = strings.clone(fmt.tprintf("select: %s - drag on the canvas", tool_names[i]))
+				sel_stop_drag(t)
+				if Sel_Kind(i + 1) == .Move {
+					app.status = "move - drag inside the float (V)"
+				} else {
+					app.status = strings.clone(fmt.tprintf("select: %s - drag on the canvas", tool_names[i]))
+				}
 				app.status_ok = true
 			} else {
 				s.kind = .None
@@ -2008,6 +2051,8 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		draw_label("no selection", r.x + 8, yy, col_text_dim)
 	}
 	yy += 20
+	draw_label("V move - M box - L lasso - Enter stamp - arrows nudge", r.x + 8, yy, col_text_dim)
+	yy += 16
 	return yy
 }
 
@@ -2029,8 +2074,35 @@ sel_canvas_handle :: proc(ui: ^UI, app: ^App, r: Rect, t: Sel_Target) {
 	valid := px >= 0 && py >= 0 && px < g.width && py < g.height
 	dragging := &sel_h_drag if t == .Height else &sel_c_drag
 	moving := &sel_h_move if t == .Height else &sel_c_move
+	if valid {
+		if t == .Height {
+			sel_h_cur_x = px
+			sel_h_cur_y = py
+		} else {
+			sel_c_cur_x = px
+			sel_c_cur_y = py
+		}
+	}
 
 	if ui.mouse_clicked && valid {
+		if s.armed && s.kind == .Move {
+			// Move tool: only the float is draggable; anything else is
+			// a no-op so the float is never lost to a stray click.
+			if sel_float_at(s, px, py) {
+				moving^ = true
+				if t == .Height {
+					sel_h_grab_dx = px - s.fx
+					sel_h_grab_dy = py - s.fy
+				} else {
+					sel_c_grab_dx = px - s.fx
+					sel_c_grab_dy = py - s.fy
+				}
+			} else {
+				app.status = "Move: drag inside the float (Esc drops it)"
+				app.status_ok = false
+			}
+			return
+		}
 		if t == .Colour && app.bm_busy {
 			app.status = "biome paint running (Cancel first)"
 			app.status_ok = false
@@ -2236,6 +2308,24 @@ sel_shortcuts :: proc(ui: ^UI, app: ^App) {
 	}
 	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) {
 		sel_do_stamp(app, t)
+	} else if rl.IsKeyPressed(rl.KeyboardKey.V) {
+		s.kind = .Move
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "move - drag inside the float"
+		app.status_ok = true
+	} else if rl.IsKeyPressed(rl.KeyboardKey.M) {
+		s.kind = .Rect
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "select: Box - drag on the canvas"
+		app.status_ok = true
+	} else if rl.IsKeyPressed(rl.KeyboardKey.L) {
+		s.kind = .Lasso
+		s.armed = true
+		sel_stop_drag(t)
+		app.status = "select: Lasso - drag on the canvas"
+		app.status_ok = true
 	} else if s.floating {
 		if !sel_guard(app, t) {
 			return

@@ -82,7 +82,7 @@ sel_c_drag_finish :: proc(app: ^App) {
 
 // sel_c_capture bakes the mask into the float buffer: float_px holds
 // exact source bytes (zero where unmasked), float_w holds the baked
-// sel_weight coverage. cut clears the hole (undo + edge-fill + reupload
+// sel_weight coverage. cut clears the hole to black (undo + black-fill + reupload
 // + seq bump); copy leaves the grid alone. Re-capture replaces the float.
 sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 	if sel_c_refuse_busy(app) {
@@ -151,7 +151,8 @@ sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 	s.cut_hole = cut
 	if cut {
 		sel_push_undo(app, .Colour)
-		sel_edge_fill(grid.rgba, w, h, s.mask, s.img_w, s.img_h, x0, y0, x1 + 1, y1 + 1)
+		// Cut to black (RGB zeroed, alpha preserved).
+		sel_black_fill(grid.rgba, w, h, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
 		sel_reupload_rect(app, .Colour, x0, y0, x1, y1)
 		sel_bump_seq(app, .Colour)
 		app.status = strings.clone(fmt.tprintf("colour cut %dx%d (Ctrl+Z restores)", fw, fh))
@@ -297,7 +298,7 @@ sel_c_cancel :: proc(app: ^App) {
 	app.status_ok = true
 }
 
-// sel_c_delete edge-fills the masked area (one undo, reupload, seq
+// sel_c_delete zeroes the masked area to black (one undo, reupload, seq
 // bump). The selection stays active.
 sel_c_delete :: proc(app: ^App) -> bool {
 	if sel_c_refuse_busy(app) {
@@ -329,7 +330,8 @@ sel_c_delete :: proc(app: ^App) -> bool {
 		return false
 	}
 	sel_push_undo(app, .Colour)
-	sel_edge_fill(grid.rgba, w, h, s.mask, s.img_w, s.img_h, x0, y0, x1 + 1, y1 + 1)
+	// Delete to black (RGB zeroed, alpha preserved).
+	sel_black_fill(grid.rgba, w, h, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
 	sel_reupload_rect(app, .Colour, x0, y0, x1, y1)
 	sel_bump_seq(app, .Colour)
 	app.status = strings.clone(fmt.tprintf("colour deleted %dx%d (Ctrl+Z restores)", x1 - x0 + 1, y1 - y0 + 1))

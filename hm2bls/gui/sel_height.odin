@@ -15,7 +15,7 @@ import hm "../utils"
 // - sel_mask_bbox returns INCLUSIVE bounds (x0, y0, x1, y1).
 // - sel_edge_fill takes EXCLUSIVE x1/y1, so callers pass bbox + 1.
 // If integration picks exclusive bbox instead, the +1/-1 spots are marked
-// with BBOX below (capture alloc, edge-fill calls, finish/stamp sizes).
+// with BBOX below (capture alloc, black-fill calls, finish/stamp sizes).
 //
 // bm_busy policy: only the committing ops (cut-capture, stamp, delete) are
 // refused while the biome worker runs, mirroring the existing "biome paint
@@ -142,7 +142,7 @@ sel_h_drag_finish :: proc(app: ^App) -> bool {
 // fx/fy origin): float_px holds exact source RGBA bytes where the mask is
 // set (zero elsewhere), float_w holds sel_weight per pixel (feather baked
 // here). Re-capture replaces any existing float. When cut is true the hole
-// is edge-filled (one undo snapshot taken FIRST); a copy leaves the grid,
+// is zeroed to black (one undo snapshot taken FIRST); a copy leaves the grid,
 // undo stack and seq untouched.
 sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 	grid := sel_h_grid(app)
@@ -192,8 +192,8 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 	}
 	if cut {
 		sel_push_undo(app, .Height)
-		// BBOX: edge fill takes exclusive x1/y1.
-		sel_edge_fill(grid.rgba, grid.width, grid.height, s.mask, s.img_w, s.img_h, x0, y0, x1 + 1, y1 + 1)
+		// Cut to black (RGB zeroed, alpha preserved).
+		sel_black_fill(grid.rgba, grid.width, grid.height, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
 		sel_reupload_rect(app, .Height, x0, y0, x1, y1)
 		sel_bump_seq(app, .Height)
 	}
@@ -314,7 +314,7 @@ sel_h_cancel :: proc(app: ^App) {
 	app.status_ok = true
 }
 
-// sel_h_delete edge-fills the masked area (one undo snapshot, reupload of
+// sel_h_delete zeroes the masked area to black (one undo snapshot, reupload of
 // the bbox, seq bump). The selection stays active and no float is created
 // or touched.
 sel_h_delete :: proc(app: ^App) -> bool {
@@ -331,8 +331,8 @@ sel_h_delete :: proc(app: ^App) -> bool {
 		return false
 	}
 	sel_push_undo(app, .Height)
-	// BBOX: edge fill takes exclusive x1/y1.
-	sel_edge_fill(grid.rgba, grid.width, grid.height, s.mask, s.img_w, s.img_h, x0, y0, x1 + 1, y1 + 1)
+	// Delete to black (RGB zeroed, alpha preserved).
+	sel_black_fill(grid.rgba, grid.width, grid.height, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
 	sel_reupload_rect(app, .Height, x0, y0, x1, y1)
 	sel_bump_seq(app, .Height)
 	app.status = strings.clone(fmt.tprintf("deleted %dx%d", x1 - x0 + 1, y1 - y0 + 1))
