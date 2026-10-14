@@ -266,10 +266,9 @@ sel_c_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_c_merge composites the float OVER the grid with its own alpha
-// (same eff formula as sel_h_merge: src_a * weight / 255). Translucent
-// float pixels blend; opaque ones copy exact. One undo, union reupload,
-// seq bump; the float persists.
+// sel_c_merge blends the float into the grid 50/50 (same average formula
+// as sel_h_merge: eff = (w+1)/2, all four channels). Visible on any
+// content. One undo, union reupload, seq bump; the float persists.
 sel_c_merge :: proc(app: ^App) -> bool {
 	if sel_c_refuse_busy(app) {
 		return false
@@ -347,23 +346,11 @@ sel_c_merge :: proc(app: ^App) -> bool {
 			}
 			src := (j * s.fw + i) * 4
 			dst := (gy * w + gx) * 4
-			eff := (int(s.float_px[src + 3]) * int(a) + 127) / 255
-			if eff == 0 {
-				continue
-			}
-			if eff == 255 {
-				grid.rgba[dst] = s.float_px[src]
-				grid.rgba[dst + 1] = s.float_px[src + 1]
-				grid.rgba[dst + 2] = s.float_px[src + 2]
-				grid.rgba[dst + 3] = s.float_px[src + 3]
-			} else {
-				ie := 255 - eff
-				for c in 0 ..< 3 {
-					v := int(s.float_px[src + c]) * eff + int(grid.rgba[dst + c]) * ie + 127
-					grid.rgba[dst + c] = u8(v / 255)
-				}
-				da := int(grid.rgba[dst + 3])
-				grid.rgba[dst + 3] = u8(eff + (da * ie + 127) / 255)
+			eff := (int(a) + 1) / 2
+			ie := 255 - eff
+			for c in 0 ..< 4 {
+				v := int(s.float_px[src + c]) * eff + int(grid.rgba[dst + c]) * ie + 127
+				grid.rgba[dst + c] = u8(v / 255)
 			}
 		}
 	}

@@ -1725,8 +1725,6 @@ sel_h_cur_x: int // last on-canvas cursor pixel (paste-at-cursor target)
 sel_h_cur_y: int
 sel_c_cur_x: int
 sel_c_cur_y: int
-sel_bm_scroll: f32 // Biome-view controls scroll offset (folders + select)
-sel_file_scroll: f32 // File-view controls scroll offset (folders + brush + select)
 
 // (real sel_h_* grid ops live in sel_height.odin)
 
@@ -2662,45 +2660,17 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		y += 30
 
-		// Theme folders + select block share one wheel-scroll region so
-		// the canvas below always keeps its room (the stack used to
-		// overflow the pane and push the canvas off-screen).
-		avail := r.y + r.h - 8 - y
-		view_h := max(80, avail - SEL_CANVAS_RESERVE)
-		view := Rect{x = r.x, y = y, w = r.w, h = view_h}
-		flos := [3]int{FOLIO_LO[0], FOLIO_LO[1], FOLIO_LO[2]}
-		fhis := [3]int{FOLIO_LO[1], FOLIO_LO[2], hm.BIOME_COUNT}
-		fcontent := 0
-		for g in 0 ..< 3 {
-			fcontent += 26
-			if app.folio_open[g] {
-				fcontent += ((fhis[g] - flos[g] + 1) / 2) * (24 + 4)
-			}
-		}
-		// Select rows: header 20 + 6x30 + status 20 + hint 16 + armed 20.
-		// The armed line is always drawn (empty when disarmed) so the
-		// content height never shifts under the scrollbar.
-		scontent := 256
-		content := fcontent + scontent
-		max_s := max(f32(0), f32(content - view_h))
-		if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, view) {
-			sel_bm_scroll = clamp(sel_bm_scroll - w * 36, 0, max_s)
-		}
-		sel_bm_scroll = clamp(sel_bm_scroll, 0, max_s)
-		draw_rect(view, col_panel)
-		rl.BeginScissorMode(c.int(view.x), c.int(view.y), c.int(view.w), c.int(view.h))
-		ui.clip_on = true
-		ui.clip = view
-		vyy := biome_folders(ui, app, r, y - int(sel_bm_scroll), fcontent)
-		ui.clip = view
-		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, vyy, col_text_dim)
-		vyy += 20
-		vyy = sel_tool_block(ui, app, r, vyy, .Colour)
-		_ = vyy
-		ui.clip_on = false
-		rl.EndScissorMode()
+		// Theme folders in a small fixed scroll view; the select block
+		// and canvas are static below with exact reserves, so nothing
+		// moves and the canvas can never leave the window.
+		bavail := r.y + r.h - 8 - y
+		// Static stack below folders: select 236 + armed line 20.
+		y = biome_folders(ui, app, r, y, max(100, bavail - 256 - SEL_CANVAS_RESERVE))
+		y = sel_tool_block(ui, app, r, y, .Colour)
+		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
+		y += 20
 
-		canvas := Rect{x = r.x + 8, y = y + view_h, w = r.w - 16, h = r.y + r.h - 8 - (y + view_h)}
+		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 		if canvas.h < 60 {
 			return
 		}
@@ -2728,63 +2698,39 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
-	// Folders + brush rows + select block share one wheel-scroll region
-	// (same overflow the Biome view had); the canvas keeps a fixed
-	// reserve below and can never be pushed off-screen.
+	// Biome folders in a small fixed scroll view; brush rows, select
+	// block and canvas are static below with exact reserves, so nothing
+	// moves and the canvas can never leave the window.
 	favail := r.y + r.h - 8 - y
-	fview_h := max(80, favail - SEL_CANVAS_RESERVE)
-	fview := Rect{x = r.x, y = y, w = r.w, h = fview_h}
-	fflos := [3]int{FOLIO_LO[0], FOLIO_LO[1], FOLIO_LO[2]}
-	ffhis := [3]int{FOLIO_LO[1], FOLIO_LO[2], hm.BIOME_COUNT}
-	ffcontent := 0
-	for g in 0 ..< 3 {
-		ffcontent += 26
-		if app.folio_open[g] {
-			ffcontent += ((ffhis[g] - fflos[g] + 1) / 2) * (24 + 4)
-		}
-	}
-	// Undo row 30 + hint 20 + armed line 20 (always drawn) + select 252.
-	fcontent := ffcontent + 322
-	fmax := max(f32(0), f32(fcontent - fview_h))
-	if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, fview) {
-		sel_file_scroll = clamp(sel_file_scroll - w * 36, 0, fmax)
-	}
-	sel_file_scroll = clamp(sel_file_scroll, 0, fmax)
-	draw_rect(fview, col_panel)
-	rl.BeginScissorMode(c.int(fview.x), c.int(fview.y), c.int(fview.w), c.int(fview.h))
-	ui.clip_on = true
-	ui.clip = fview
-	fyy := biome_folders(ui, app, r, y - int(sel_file_scroll), ffcontent)
-	ui.clip = fview
-	if button(ui, Rect{x = r.x + 8, y = fyy, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+	// Static stack below folders: undo 30 + hint 20 + armed 20 + select 252.
+	y = biome_folders(ui, app, r, y, max(100, favail - 322 - SEL_CANVAS_RESERVE))
+
+	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 		if !biome_undo_op(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 92, y = fyy, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
 		if !biome_redo_op(app) {
 			app.status = "nothing to redo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 180, y = fyy, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 180, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
 		biome_export(app)
 	}
 	if app.cm_edited {
-		draw_label("*edited", r.x + 298, fyy + 4, col_warn)
+		draw_label("*edited", r.x + 298, y + 4, col_warn)
 	}
-	fyy += 30
-	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, fyy, col_text_dim)
-	fyy += 20
-	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, fyy, col_text_dim)
-	fyy += 20
-	fyy = sel_tool_block(ui, app, r, fyy, .Colour)
-	_ = fyy
-	ui.clip_on = false
-	rl.EndScissorMode()
+	y += 30
+	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	y += 20
+	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
+	y += 20
+	y = sel_tool_block(ui, app, r, y, .Colour)
 
-	canvas := Rect{x = r.x + 8, y = y + fview_h, w = r.w - 16, h = r.y + r.h - 8 - (y + fview_h)}
+	canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 	if canvas.h < 60 {
 		return
 	}

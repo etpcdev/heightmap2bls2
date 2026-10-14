@@ -281,11 +281,11 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 	return true
 }
 
-// sel_h_merge composites the float OVER the grid with its own alpha:
-// eff = src_a * weight / 255 per pixel; RGB lerps by eff, alpha is eff
-// over dst_a. Unlike stamp (exact copy at w 255), translucent float
-// pixels blend into what is there. One undo, union reupload, seq bump;
-// the float persists.
+// sel_h_merge blends the float into the grid 50/50 (average of src over
+// dst, modulated by the baked feather weight: eff = (w+1)/2). Unlike
+// stamp (replace), the destination always shows through — a visible
+// blend on any content, opaque or not. One undo, union reupload, seq
+// bump; the float persists.
 sel_h_merge :: proc(app: ^App) -> bool {
 	grid := sel_h_grid(app)
 	if grid == nil {
@@ -325,24 +325,12 @@ sel_h_merge :: proc(app: ^App) -> bool {
 			}
 			di := (gy * grid.width + gx) * 4
 			si := (ly * s.fw + lx) * 4
-			eff := (int(s.float_px[si + 3]) * int(w8) + 127) / 255
-			if eff == 0 {
-				continue
-			}
-			if eff == 255 {
-				grid.rgba[di] = s.float_px[si]
-				grid.rgba[di + 1] = s.float_px[si + 1]
-				grid.rgba[di + 2] = s.float_px[si + 2]
-				grid.rgba[di + 3] = s.float_px[si + 3]
-			} else {
-				ie := 255 - eff
-				for c in 0 ..< 3 {
-					sv := int(s.float_px[si + c])
-					dv := int(grid.rgba[di + c])
-					grid.rgba[di + c] = u8((sv * eff + dv * ie + 127) / 255)
-				}
-				da := int(grid.rgba[di + 3])
-				grid.rgba[di + 3] = u8(eff + (da * ie + 127) / 255)
+			eff := (int(w8) + 1) / 2
+			ie := 255 - eff
+			for c in 0 ..< 4 {
+				sv := int(s.float_px[si + c])
+				dv := int(grid.rgba[di + c])
+				grid.rgba[di + c] = u8((sv * eff + dv * ie + 127) / 255)
 			}
 		}
 	}
