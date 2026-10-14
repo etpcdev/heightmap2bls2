@@ -26,6 +26,7 @@ Flora_Ctx :: struct {
 	write_owner: bool,
 	biome:       int, // theme index, same IDs as a2b.Biome (0..37)
 	seed:        u64,
+	density:     f32, // 0..1 thinning multiplier (callers clamp to [0.01, 1])
 	// Optional out: placed bricks dipping below the terrain surface
 	// (should always stay 0; see the check at the end of flora_emit).
 	surface_violations: ^int,
@@ -124,7 +125,7 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	a2b.save_init(&s, acs)
 
 	hi := [2]i32{i32(c.w * c.shape_x), i32(c.h * c.shape_x)}
-	a2b.biome_scatter(&s, &occ, a2b.Biome(c.biome), [2]i32{0, 0}, hi, c.seed, opts, 0, nil, nil, nil, &terrain, &cache)
+	a2b.biome_scatter(&s, &occ, a2b.Biome(c.biome), [2]i32{0, 0}, hi, c.seed, opts, 0, nil, nil, nil, &terrain, &cache, c.density)
 
 	// Surface check: every flora brick must rest at or above the terrain
 	// surface of every cell it covers (modTer slope add-ons are invisible

@@ -37,6 +37,7 @@ Gen_Opts :: struct {
 	optimize:      bool,
 	write_owner:   bool,
 	flora:         bool, // flora post-process (trees & rocks)
+	flora_density: int, // flora density percent 1..100
 	preset:        hm.Brick_Preset,
 	modter_wedges: bool,
 	modter_size:   int,
@@ -71,6 +72,7 @@ default_opts :: proc() -> Gen_Opts {
 		optimize = false,
 		write_owner = false,
 		flora = false,
+		flora_density = 100,
 		preset = .Default,
 		modter_wedges = true,
 		modter_size = 8,
@@ -161,6 +163,11 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.optimize = s.optimize
 	o.write_owner = s.write_owner
 	o.flora = s.flora
+	if s.flora_density >= 1 && s.flora_density <= 100 {
+		o.flora_density = s.flora_density
+	} else {
+		o.flora_density = 100
+	}
 	if s.preset >= 0 && s.preset <= 4 {
 		o.preset = hm.Brick_Preset(s.preset)
 	}
@@ -186,6 +193,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		optimize = o.optimize,
 		write_owner = o.write_owner,
 		flora = o.flora,
+		flora_density = o.flora_density,
 		preset = int(o.preset),
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
@@ -245,6 +253,7 @@ usage :: proc() {
 	fmt.println("  --ground/--no-ground  --gapfill/--no-gapfill (on)  --optimize/--no-optimize")
 	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
+	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
@@ -308,7 +317,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--print" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--sea" ||
-			a == "--hm-out" || a == "--cm-out" ||
+			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -422,6 +431,17 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.flora = true
 		case "--no-flora":
 			o.flora = false
+		case "--flora-density":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --flora-density needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 1 || n > 100 {
+				fmt.printf("error: --flora-density needs 1..100 (got '%s')\n", val)
+				return false
+			}
+			o.flora_density = n
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
@@ -479,6 +499,7 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		flora = o.flora,
 		flora_biome = o.theme,
 		flora_seed = hm.FLORA_SEED_GEN,
+		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
 	}
 	if o.times {
 		p.times = &t
@@ -600,6 +621,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora = o.flora,
 		flora_biome = o.theme,
 		flora_seed = hm.flora_seed(o.proc_seed),
+		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
 	}
 	if o.times {
 		p.times = &t

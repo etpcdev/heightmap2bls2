@@ -9,6 +9,9 @@ import "core:time"
 
 MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns
 MAX_BRICKS :: 1000000 // refuse above ~1M emitted bricks (~64MB file)
+// Flora warning threshold: always written, but large flora counts warn
+// (terrain's own MAX_BRICKS refusal above stays as is).
+FLORA_WARN_BRICKS :: 150000
 
 // Gen_Times splits a run into stage seconds (load/map/emit/write) for the
 // panel breakdown. generate fills it when Generate_Params.times != nil;
@@ -50,6 +53,7 @@ Generate_Params :: struct {
 	flora:           bool,
 	flora_biome:     int, // theme index (0..37, same IDs as a2b.Biome)
 	flora_seed:      u64,
+	flora_density:   f32, // 0..1 thinning multiplier (callers pass [0.01, 1])
 	// Stage timing sink for the panel breakdown (nil = skip timing).
 	times:           ^Gen_Times,
 }
@@ -942,17 +946,20 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			write_owner = p.write_owner,
 			biome = p.flora_biome,
 			seed = p.flora_seed,
+			density = clamp(p.flora_density, 0.01, 1),
 			surface_violations = &violations,
 		}
 		fb := strings.builder_make(context.temp_allocator)
 		flora_n = flora_emit(&fb, fctx)
 		flora_viol = violations
-		if brick_count + flora_n <= MAX_BRICKS {
-			strings.write_string(&bb, strings.to_string(fb))
-			brick_count += flora_n
-		} else {
-			flora_note = fmt.tprintf(" (flora skipped: %d would exceed %d bricks)", flora_n, MAX_BRICKS)
-			flora_n = 0
+		strings.write_string(&bb, strings.to_string(fb))
+		brick_count += flora_n
+		if flora_n > FLORA_WARN_BRICKS || brick_count > MAX_BRICKS {
+			flora_note = fmt.tprintf(
+				" WARNING: %d flora bricks (total %d); large saves may lag or fail to load in Blockland; lower Flora density",
+				flora_n,
+				brick_count,
+			)
 		}
 		delete(sloped)
 	}

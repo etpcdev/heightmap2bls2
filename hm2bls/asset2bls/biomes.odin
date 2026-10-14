@@ -237,6 +237,44 @@ generate_tinted :: proc(kind: Asset_Kind, tint: Tint, seed: u64, opts := Generat
 		set(&p.colors[1], t.foliage[1])
 		set(&p.stalk, t.foliage[2])
 		a = generate_jungle_plant(p, seed, opts, allocator)
+	case .Ice_Spikes:
+		p := ice_spikes_params(s)
+		for i in 0 ..< 3 {
+			set(&p.colors[i], t.accent[i])
+		}
+		set(&p.base, t.stone[0])
+		a = generate_ice_spikes(p, seed, opts, allocator)
+	case .Snow_Drift:
+		p := snow_drift_params(s)
+		set(&p.snow, t.stone[0])
+		set(&p.crust, t.stone[1])
+		a = generate_snow_drift(p, seed, opts, allocator)
+	case .Cairn:
+		p := cairn_params(s)
+		set(&p.stone, t.stone[0])
+		set(&p.stone_dark, t.stone[1])
+		a = generate_cairn(p, seed, opts, allocator)
+	case .Obsidian_Shards:
+		// Tint meaning: stone[0]/stone[1] are the shard faces. Dark tints
+		// give black obsidian; a pale tint (near-white stone) reads as
+		// glass shards (Glass_Desert).
+		p := obsidian_shards_params(s)
+		set(&p.shard, t.stone[0])
+		set(&p.shard_dark, t.stone[1])
+		set(&p.base, t.stone[1])
+		a = generate_obsidian_shards(p, seed, opts, allocator)
+	case .Impact_Crater:
+		p := impact_crater_params(s)
+		set(&p.rim, t.stone[0])
+		set(&p.floor, t.stone[1])
+		a = generate_impact_crater(p, seed, opts, allocator)
+	case .Spore_Pods:
+		p := spore_pods_params(s)
+		set(&p.stalk, t.foliage[0])
+		set(&p.pod[0], t.accent[0])
+		set(&p.pod[1], t.accent[1])
+		p.glow = variant != 1
+		a = generate_spore_pods(p, seed, opts, allocator)
 	case: // .Tentacle_Plant
 		p := tentacle_plant_params(s)
 		set(&p.stalk[0], t.foliage[0])
@@ -321,26 +359,29 @@ spec_snow :: proc(spec: ^Biome_Spec, at: Attributes, current: RGBA) -> RGBA {
 // each asset is fitted (fit_asset), skipped unless the fit is ok, and given a
 // skirt on uneven ground (conform_asset); spots outside terrain.allow are
 // skipped. With a `cache`, assets are clones of pooled variants (see
-// Asset_Cache) instead of being generated per spot. Returns the number of
-// assets placed.
+// Asset_Cache) instead of being generated per spot. `density` (0..1) thins
+// both layers: each sample is kept with that chance, drawn from a separate
+// stream, so 1 changes nothing and lower values keep a subset of the same
+// placements. Returns the number of assets placed.
 // Terrain signals at a stud column (see Environment), supplied by the host.
 Env_Proc :: #type proc(x, y: i32, user: rawptr) -> Environment
 
-biome_scatter :: proc(save: ^Save, occ: ^Occupancy, biome: Biome, lo, hi: [2]i32, seed: u64, opts := Generate_Options{}, ground_z: i32 = 0, height: Height_Proc = nil, user: rawptr = nil, env: Env_Proc = nil, terrain: ^Terrain = nil, cache: ^Asset_Cache = nil) -> int {
-	return spec_scatter(save, occ, &BIOMES[biome], lo, hi, seed, opts, ground_z, height, user, env, terrain, cache)
+biome_scatter :: proc(save: ^Save, occ: ^Occupancy, biome: Biome, lo, hi: [2]i32, seed: u64, opts := Generate_Options{}, ground_z: i32 = 0, height: Height_Proc = nil, user: rawptr = nil, env: Env_Proc = nil, terrain: ^Terrain = nil, cache: ^Asset_Cache = nil, density: f32 = 1) -> int {
+	return spec_scatter(save, occ, &BIOMES[biome], lo, hi, seed, opts, ground_z, height, user, env, terrain, cache, density)
 }
 
 // biome_scatter for a custom biome spec.
-spec_scatter :: proc(save: ^Save, occ: ^Occupancy, spec: ^Biome_Spec, lo, hi: [2]i32, seed: u64, opts := Generate_Options{}, ground_z: i32 = 0, height: Height_Proc = nil, user: rawptr = nil, env: Env_Proc = nil, terrain: ^Terrain = nil, cache: ^Asset_Cache = nil) -> int {
+spec_scatter :: proc(save: ^Save, occ: ^Occupancy, spec: ^Biome_Spec, lo, hi: [2]i32, seed: u64, opts := Generate_Options{}, ground_z: i32 = 0, height: Height_Proc = nil, user: rawptr = nil, env: Env_Proc = nil, terrain: ^Terrain = nil, cache: ^Asset_Cache = nil, density: f32 = 1) -> int {
 	r := rng_make(seed, 99)
+	thin := rng_make(seed, 100) // density stream: never shifts r
 	placed := 0
 	size := [2]f32{f32(hi.x - lo.x), f32(hi.y - lo.y)}
 	for layer in Biome_Layer {
 		spacing := layer == .Large ? spec.large_spacing : spec.small_spacing
-		density := layer == .Large ? spec.large_density : spec.small_density
+		chance := layer == .Large ? spec.large_density : spec.small_density
 		pts := poisson_disk(&r, size.x, size.y, spacing, 30, context.temp_allocator)
 		for pt in pts {
-			if !rng_chance(&r, density) {
+			if !rng_chance(&r, chance) {
 				continue
 			}
 			at := [2]i32{lo.x + i32(pt.x), lo.y + i32(pt.y)}
@@ -354,6 +395,9 @@ spec_scatter :: proc(save: ^Save, occ: ^Occupancy, spec: ^Biome_Spec, lo, hi: [2
 			// masking never shifts the stream
 			variant := cache != nil ? rng_int(&r, 0, cache.variants) : 0
 			turns := rng_int(&r, 0, 4)
+			if density < 1 && !rng_chance(&thin, density) {
+				continue
+			}
 			if terrain != nil && terrain.allow != nil && !terrain.allow(at.x, at.y, terrain.user) {
 				continue
 			}
@@ -557,11 +601,13 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{138, 143, 138, 255}, RGBA{110, 110, 110, 255}}, foliage = {RGBA{168, 184, 152, 255}, {}, {}}}},
 			{kind = .Standing_Stones, weight = 0.5, tint = {stone = {RGBA{138, 143, 138, 255}, {}}, accent = {RGBA{168, 184, 152, 255}, {}, {}}}},
 			{kind = .Spruce, ranges = {vigor = {0, 0.1}}, weight = 1, scale = 0.7, tint = {wood = {RGBA{138, 143, 138, 255}, {}}}},
+			{kind = .Cairn, weight = 0.5, tint = {stone = {RGBA{138, 143, 138, 255}, RGBA{110, 110, 110, 255}}}},
 		},
 		small = {
 			{kind = .Grass_Tuft, weight = 4, tint = {foliage = {RGBA{168, 184, 152, 255}, RGBA{122, 154, 106, 255}, RGBA{200, 208, 184, 255}}}},
 			{kind = .Bush, weight = 1, scale = 0.6, tint = {foliage = {RGBA{122, 154, 106, 255}, RGBA{168, 184, 152, 255}, {}}}},
 			{kind = .Pebbles, weight = 1, tint = {stone = {RGBA{138, 143, 138, 255}, RGBA{168, 184, 152, 255}}}},
+			{kind = .Snow_Drift, weight = 2, tint = {stone = {RGBA{232, 236, 232, 255}, RGBA{200, 208, 184, 255}}}},
 		},
 		large_spacing = 20, small_spacing = 5, large_density = 0.45, small_density = 0.45,
 	},
@@ -574,10 +620,12 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Spruce, weight = 5},
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{122, 128, 136, 255}, RGBA{90, 96, 104, 255}}}},
 			{kind = .Spruce, ranges = {vigor = {0, 0.1}}, weight = 1, tint = {wood = {RGBA{74, 55, 40, 255}, {}}}},
+			{kind = .Ice_Spikes, weight = 1, tint = {accent = {RGBA{168, 208, 232, 255}, RGBA{200, 216, 232, 255}, RGBA{232, 238, 242, 255}}, stone = {RGBA{122, 128, 136, 255}, {}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 1, tint = {stone = {RGBA{122, 128, 136, 255}, RGBA{200, 216, 232, 255}}}},
 			{kind = .Bush, weight = 1, scale = 0.6, tint = {foliage = {RGBA{46, 90, 62, 255}, RGBA{58, 107, 70, 255}, {}}}},
+			{kind = .Snow_Drift, weight = 2, tint = {stone = {RGBA{244, 248, 250, 255}, RGBA{200, 216, 232, 255}}}},
 		},
 		large_spacing = 16, small_spacing = 7, large_density = 0.6, small_density = 0.2,
 	},
@@ -608,6 +656,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Lava_Rock, weight = 2, tint = {stone = {RGBA{46, 46, 52, 255}, RGBA{74, 46, 40, 255}}, accent = {RGBA{242, 84, 26, 255}, {}, {}}}},
 			{kind = .Oak, ranges = {burn = {0.85, 1}}, weight = 2},
 			{kind = .Crystal_Cluster, weight = 1, scale = 0.7, variant = 1, tint = {accent = {RGBA{200, 184, 74, 255}, RGBA{255, 191, 31, 255}, RGBA{200, 184, 74, 255}}, stone = {RGBA{74, 46, 40, 255}, {}}}}, // sulfur
+			{kind = .Obsidian_Shards, weight = 2, tint = {stone = {RGBA{46, 46, 52, 255}, RGBA{90, 90, 96, 255}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 3, tint = {stone = {RGBA{46, 46, 52, 255}, RGBA{122, 46, 32, 255}}, accent = {{}, RGBA{90, 90, 96, 255}, {}}}},
@@ -622,6 +671,7 @@ BIOMES := [Biome]Biome_Spec {
 		large = {
 			{kind = .Boulder, weight = 5, tint = {stone = {RGBA{138, 138, 138, 255}, RGBA{110, 110, 110, 255}}, foliage = {RGBA{122, 154, 90, 255}, {}, {}}}},
 			{kind = .Rock_Cluster, weight = 4, tint = {stone = {RGBA{168, 168, 168, 255}, RGBA{138, 116, 96, 255}}, foliage = {RGBA{122, 154, 90, 255}, {}, {}}}},
+			{kind = .Cairn, weight = 1, tint = {stone = {RGBA{138, 138, 138, 255}, RGBA{110, 110, 110, 255}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 5, tint = {stone = {RGBA{138, 138, 138, 255}, RGBA{110, 110, 110, 255}}, accent = {{}, RGBA{138, 116, 96, 255}, {}}}},
@@ -657,6 +707,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{126, 126, 120, 255}, RGBA{104, 104, 98, 255}}, foliage = {RGBA{106, 138, 74, 255}, {}, {}}}},
 			{kind = .Oak, ranges = {vigor = {0, 0.1}}, weight = 1, scale = 0.8, tint = {wood = {RGBA{74, 56, 40, 255}, {}}}},
 			{kind = .Flowering_Bush, weight = 3, tint = {foliage = {RGBA{90, 122, 58, 255}, RGBA{74, 100, 50, 255}, {}}, accent = {RGBA{122, 90, 138, 255}, RGBA{150, 110, 170, 255}, {}}, wood = {RGBA{74, 56, 40, 255}, {}}}}, // heather
+			{kind = .Cairn, weight = 1, tint = {stone = {RGBA{126, 126, 120, 255}, RGBA{104, 104, 98, 255}}}},
 		},
 		small = {
 			{kind = .Flowering_Bush, weight = 4, scale = 0.55, tint = {foliage = {RGBA{90, 122, 58, 255}, RGBA{106, 138, 74, 255}, {}}, accent = {RGBA{122, 90, 138, 255}, RGBA{150, 110, 170, 255}, {}}, wood = {RGBA{74, 56, 40, 255}, {}}}},
@@ -693,6 +744,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Boulder, weight = 3, tint = {stone = {RGBA{193, 68, 46, 255}, RGBA{94, 36, 24, 255}}, foliage = {RGBA{232, 168, 120, 255}, {}, {}}}},
 			{kind = .Rock_Cluster, weight = 2, tint = {stone = {RGBA{168, 58, 36, 255}, RGBA{94, 36, 24, 255}}, foliage = {RGBA{216, 122, 74, 255}, {}, {}}}},
 			{kind = .Crystal_Cluster, weight = 0.5, variant = 1, tint = {accent = {RGBA{232, 168, 120, 255}, RGBA{216, 122, 74, 255}, RGBA{232, 168, 120, 255}}, stone = {RGBA{94, 36, 24, 255}, {}}}},
+			{kind = .Impact_Crater, weight = 0.7, tint = {stone = {RGBA{168, 58, 36, 255}, RGBA{94, 36, 24, 255}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 4, tint = {stone = {RGBA{168, 58, 36, 255}, RGBA{94, 36, 24, 255}}, accent = {{}, RGBA{216, 122, 74, 255}, {}}}},
@@ -725,6 +777,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{106, 101, 96, 255}, RGBA{58, 56, 53, 255}}, foliage = {RGBA{168, 163, 156, 255}, {}, {}}}},
 			{kind = .Rock_Spire, weight = 1, tint = {stone = {RGBA{106, 101, 96, 255}, RGBA{138, 133, 128, 255}}, accent = {{}, RGBA{58, 56, 53, 255}, {}}}},
 			{kind = .Crystal_Cluster, weight = 0.5, scale = 0.6, variant = 1, tint = {accent = {RGBA{200, 184, 74, 255}, RGBA{200, 184, 74, 255}, RGBA{168, 163, 156, 255}}, stone = {RGBA{58, 56, 53, 255}, {}}}},
+			{kind = .Impact_Crater, weight = 0.7, tint = {stone = {RGBA{106, 101, 96, 255}, RGBA{58, 56, 53, 255}}}},
 		},
 		small = {
 			{kind = .Dead_Shrub, weight = 3, tint = {wood = {RGBA{58, 56, 53, 255}, RGBA{106, 101, 96, 255}}}},
@@ -745,6 +798,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Tentacle_Plant, weight = 3},
 			{kind = .Jungle_Plant, weight = 3, tint = {foliage = {RGBA{0, 184, 154, 255}, RGBA{0, 122, 104, 255}, RGBA{58, 42, 90, 255}}}},
 			{kind = .Fern, weight = 1, tint = {foliage = {RGBA{122, 74, 154, 255}, RGBA{0, 122, 104, 255}, {}}}},
+			{kind = .Spore_Pods, weight = 2, tint = {foliage = {RGBA{0, 122, 104, 255}, {}, {}}, accent = {RGBA{94, 242, 200, 255}, RGBA{122, 74, 154, 255}, {}}}},
 		},
 		large_spacing = 12, small_spacing = 4, large_density = 0.55, small_density = 0.55,
 	},
@@ -778,6 +832,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Mushrooms, weight = 5, tint = {accent = {RGBA{200, 58, 74, 255}, RGBA{242, 232, 216, 255}, {}}, wood = {RGBA{232, 216, 184, 255}, {}}}},
 			{kind = .Mushrooms, weight = 2, tint = {accent = {RGBA{58, 154, 138, 255}, RGBA{232, 216, 184, 255}, {}}, wood = {RGBA{242, 232, 216, 255}, {}}}},
 			{kind = .Tentacle_Plant, weight = 1, scale = 0.6, tint = {foliage = {RGBA{90, 58, 74, 255}, RGBA{200, 58, 74, 255}, {}}, accent = {RGBA{58, 154, 138, 255}, {}, {}}}},
+			{kind = .Spore_Pods, weight = 2, tint = {foliage = {RGBA{90, 58, 74, 255}, {}, {}}, accent = {RGBA{200, 58, 74, 255}, RGBA{58, 154, 138, 255}, {}}}},
 		},
 		large_spacing = 12, small_spacing = 4, large_density = 0.55, small_density = 0.55,
 	},
@@ -803,6 +858,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Lava_Rock, weight = 4, tint = {stone = {RGBA{26, 26, 30, 255}, RGBA{58, 42, 36, 255}}, accent = {RGBA{242, 84, 26, 255}, {}, {}}}},
 			{kind = .Basalt_Columns, weight = 3, tint = {stone = {RGBA{26, 26, 30, 255}, RGBA{58, 42, 36, 255}}}},
 			{kind = .Spruce, ranges = {burn = {0.85, 1}}, weight = 0.5, tint = {accent = {RGBA{255, 184, 74, 255}, {}, {}}}},
+			{kind = .Obsidian_Shards, weight = 2, tint = {stone = {RGBA{26, 26, 30, 255}, RGBA{58, 42, 36, 255}}}},
 		},
 		small = {
 			{kind = .Lava_Rock, weight = 3, scale = 0.4, tint = {stone = {RGBA{26, 26, 30, 255}, RGBA{90, 90, 96, 255}}, accent = {RGBA{255, 184, 74, 255}, {}, {}}}},
@@ -824,6 +880,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Tentacle_Plant, weight = 2, scale = 0.7, tint = {foliage = {RGBA{74, 90, 42, 255}, RGBA{58, 168, 74, 255}, {}}, accent = {RGBA{232, 232, 58, 255}, {}, {}}}},
 			{kind = .Reeds, weight = 2, tint = {foliage = {RGBA{58, 168, 74, 255}, {}, {}}, wood = {RGBA{138, 74, 26, 255}, {}}}},
 			{kind = .Dead_Shrub, weight = 1, tint = {wood = {RGBA{74, 90, 42, 255}, RGBA{138, 74, 26, 255}}}},
+			{kind = .Spore_Pods, weight = 2, tint = {foliage = {RGBA{58, 168, 74, 255}, {}, {}}, accent = {RGBA{122, 216, 26, 255}, RGBA{232, 232, 58, 255}, {}}}},
 		},
 		large_spacing = 14, small_spacing = 4, large_density = 0.45, small_density = 0.55,
 	},
@@ -837,10 +894,12 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Rock_Spire, weight = 2, tint = {stone = {RGBA{42, 106, 154, 255}, RGBA{58, 74, 90, 255}}, accent = {{}, RGBA{168, 232, 242, 255}, {}}}},
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{58, 74, 90, 255}, RGBA{42, 106, 154, 255}}}},
 			{kind = .Spruce, weight = 1, tint = {foliage = {RGBA{42, 106, 154, 255}, RGBA{58, 74, 90, 255}, RGBA{42, 106, 154, 255}}, wood = {RGBA{58, 74, 90, 255}, {}}}},
+			{kind = .Ice_Spikes, weight = 3, tint = {accent = {RGBA{168, 232, 242, 255}, RGBA{216, 242, 255, 255}, RGBA{232, 244, 250, 255}}, stone = {RGBA{42, 106, 154, 255}, {}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 2, tint = {stone = {RGBA{58, 74, 90, 255}, RGBA{216, 242, 255, 255}}}},
 			{kind = .Crystal_Cluster, weight = 2, scale = 0.45, tint = {accent = {RGBA{216, 242, 255, 255}, RGBA{168, 232, 242, 255}, RGBA{42, 106, 154, 255}}, stone = {RGBA{58, 74, 90, 255}, {}}}},
+			{kind = .Snow_Drift, weight = 2, tint = {stone = {RGBA{232, 244, 250, 255}, RGBA{216, 242, 255, 255}}}},
 		},
 		large_spacing = 16, small_spacing = 6, large_density = 0.5, small_density = 0.35,
 	},
@@ -888,6 +947,7 @@ BIOMES := [Biome]Biome_Spec {
 		small = {
 			{kind = .Pebbles, weight = 2, tint = {stone = {RGBA{194, 150, 110, 255}, RGBA{168, 120, 90, 255}}, accent = {{}, RGBA{216, 178, 140, 255}, {}}}},
 			{kind = .Grass_Tuft, weight = 3, tint = {foliage = {RGBA{216, 178, 140, 255}, RGBA{194, 150, 110, 255}, RGBA{232, 216, 184, 255}}}},
+			{kind = .Spore_Pods, weight = 1.5, variant = 1, tint = {foliage = {RGBA{168, 120, 90, 255}, {}, {}}, accent = {RGBA{230, 120, 60, 255}, RGBA{232, 216, 184, 255}, {}}}},
 		},
 		large_spacing = 22, small_spacing = 6, large_density = 0.4, small_density = 0.35,
 	},
@@ -898,6 +958,7 @@ BIOMES := [Biome]Biome_Spec {
 		large = {
 			{kind = .Boulder, weight = 3, tint = {stone = {RGBA{122, 122, 128, 255}, RGBA{90, 90, 96, 255}}, foliage = {RGBA{168, 168, 170, 255}, {}, {}}}},
 			{kind = .Rock_Cluster, weight = 2, tint = {stone = {RGBA{168, 168, 170, 255}, RGBA{122, 122, 128, 255}}, foliage = {RGBA{200, 200, 200, 255}, {}, {}}}},
+			{kind = .Impact_Crater, weight = 0.7, tint = {stone = {RGBA{122, 122, 128, 255}, RGBA{90, 90, 96, 255}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 1, tint = {stone = {RGBA{122, 122, 128, 255}, RGBA{200, 200, 200, 255}}, accent = {{}, RGBA{90, 90, 96, 255}, {}}}},
@@ -933,6 +994,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Mushrooms, weight = 4, tint = {accent = {RGBA{200, 60, 70, 255}, RGBA{250, 240, 250, 255}, {}}, wood = {RGBA{240, 220, 200, 255}, {}}}},
 			{kind = .Mushrooms, weight = 2, tint = {accent = {RGBA{120, 180, 160, 255}, RGBA{240, 220, 200, 255}, {}}, wood = {RGBA{250, 240, 250, 255}, {}}}},
 			{kind = .Fern, weight = 2, tint = {foliage = {RGBA{90, 60, 100, 255}, RGBA{120, 180, 160, 255}, {}}}},
+			{kind = .Spore_Pods, weight = 2, tint = {foliage = {RGBA{90, 60, 100, 255}, {}, {}}, accent = {RGBA{200, 60, 70, 255}, RGBA{120, 180, 160, 255}, {}}}},
 		},
 		large_spacing = 12, small_spacing = 4, large_density = 0.6, small_density = 0.55,
 	},
@@ -944,6 +1006,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Basalt_Columns, weight = 3, tint = {stone = {RGBA{30, 28, 30, 255}, RGBA{60, 50, 45, 255}}}},
 			{kind = .Rock_Spire, weight = 2, tint = {stone = {RGBA{60, 50, 45, 255}, RGBA{30, 28, 30, 255}}, accent = {RGBA{200, 120, 60, 255}, RGBA{120, 60, 40, 255}, {}}}}, // glowing seams
 			{kind = .Lava_Rock, weight = 2, tint = {stone = {RGBA{30, 28, 30, 255}, RGBA{60, 50, 45, 255}}, accent = {RGBA{200, 120, 60, 255}, {}, {}}}},
+			{kind = .Obsidian_Shards, weight = 2, tint = {stone = {RGBA{30, 28, 30, 255}, RGBA{60, 50, 45, 255}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 3, tint = {stone = {RGBA{60, 50, 45, 255}, RGBA{20, 20, 24, 255}}, accent = {{}, RGBA{120, 60, 40, 255}, {}}}},
@@ -958,6 +1021,7 @@ BIOMES := [Biome]Biome_Spec {
 		large = {
 			{kind = .Crystal_Cluster, weight = 3, variant = 1, tint = {accent = {RGBA{250, 250, 255, 255}, RGBA{160, 200, 220, 255}, RGBA{240, 240, 230, 255}}, stone = {RGBA{200, 210, 180, 255}, {}}}},
 			{kind = .Rock_Spire, weight = 2, tint = {stone = {RGBA{200, 210, 180, 255}, RGBA{160, 200, 220, 255}}, accent = {{}, RGBA{240, 240, 230, 255}, {}}}},
+			{kind = .Obsidian_Shards, weight = 2, tint = {stone = {RGBA{250, 250, 255, 255}, RGBA{160, 200, 220, 255}}}}, // pale glass
 		},
 		small = {
 			{kind = .Pebbles, weight = 4, tint = {stone = {RGBA{240, 240, 230, 255}, RGBA{160, 200, 220, 255}}, accent = {{}, RGBA{250, 250, 255, 255}, {}}}},
@@ -974,6 +1038,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Spruce, ranges = {vigor = {0, 0.1}, burn = {0.3, 0.7}}, weight = 1}, // lightning-struck
 			{kind = .Standing_Stones, weight = 1, tint = {stone = {RGBA{90, 110, 130, 255}, {}}, accent = {RGBA{150, 170, 190, 255}, {}, {}}}},
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{60, 64, 70, 255}, RGBA{40, 44, 50, 255}}, foliage = {RGBA{90, 110, 130, 255}, {}, {}}}},
+			{kind = .Cairn, weight = 1, tint = {stone = {RGBA{90, 110, 130, 255}, RGBA{40, 44, 50, 255}}}},
 		},
 		small = {
 			{kind = .Grass_Tuft, weight = 3, tint = {foliage = {RGBA{90, 110, 130, 255}, RGBA{60, 64, 70, 255}, RGBA{150, 170, 190, 255}}}},
@@ -989,6 +1054,7 @@ BIOMES := [Biome]Biome_Spec {
 			{kind = .Oak, ranges = {burn = {0.85, 1}}, weight = 3},
 			{kind = .Spruce, ranges = {burn = {0.85, 1}}, weight = 1},
 			{kind = .Lava_Rock, weight = 3, tint = {stone = {RGBA{25, 24, 28, 255}, RGBA{40, 36, 40, 255}}, accent = {RGBA{230, 130, 40, 255}, {}, {}}}},
+			{kind = .Obsidian_Shards, weight = 2, tint = {stone = {RGBA{25, 24, 28, 255}, RGBA{40, 36, 40, 255}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 3, tint = {stone = {RGBA{40, 36, 40, 255}, RGBA{25, 24, 28, 255}}, accent = {{}, RGBA{150, 80, 60, 255}, {}}}},
@@ -1004,9 +1070,11 @@ BIOMES := [Biome]Biome_Spec {
 		large = {
 			{kind = .Crystal_Cluster, weight = 3, scale = 1.2, variant = 1, tint = {accent = {RGBA{170, 210, 240, 255}, RGBA{120, 170, 220, 255}, RGBA{200, 230, 245, 255}}, stone = {RGBA{90, 140, 200, 255}, {}}}},
 			{kind = .Boulder, weight = 2, tint = {stone = {RGBA{120, 170, 220, 255}, RGBA{90, 140, 200, 255}}}},
+			{kind = .Ice_Spikes, weight = 2, tint = {accent = {RGBA{170, 210, 240, 255}, RGBA{120, 170, 220, 255}, RGBA{200, 230, 245, 255}}, stone = {RGBA{90, 140, 200, 255}, {}}}},
 		},
 		small = {
 			{kind = .Pebbles, weight = 1, tint = {stone = {RGBA{170, 210, 240, 255}, RGBA{90, 140, 200, 255}}}},
+			{kind = .Snow_Drift, weight = 2, tint = {stone = {RGBA{240, 248, 255, 255}, RGBA{200, 230, 245, 255}}}},
 		},
 		large_spacing = 18, small_spacing = 7, large_density = 0.45, small_density = 0.25,
 	},

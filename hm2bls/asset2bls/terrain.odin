@@ -80,6 +80,12 @@ FIT_TOLERANCE := [Asset_Kind]i32 {
 	.Tentacle_Plant  = 1,
 	.Lava_Rock       = 9,
 	.Pebbles         = 3,
+	.Ice_Spikes      = 6,
+	.Snow_Drift      = 3,
+	.Cairn           = 2,
+	.Obsidian_Shards = 4,
+	.Impact_Crater  = 3,
+	.Spore_Pods     = 1,
 }
 
 // Whether the fit places the asset (Flat or Adapted).

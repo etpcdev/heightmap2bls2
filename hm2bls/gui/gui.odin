@@ -34,6 +34,7 @@ ID_Z        :: 12
 ID_STEP     :: 13
 ID_BLID     :: 14
 ID_PRINT    :: 15
+ID_FLORA_DENSITY :: 16
 ID_PRESET   :: 22
 
 // Layout rhythm: labels occupy 18px above their box.
@@ -58,6 +59,8 @@ SLIDER_Z_MIN :: 10
 SLIDER_Z_MAX :: 1000
 SLIDER_STEP_MIN :: 1
 SLIDER_STEP_MAX :: 30
+SLIDER_FLORA_DENSITY_MIN :: 1
+SLIDER_FLORA_DENSITY_MAX :: 100
 
 DEFAULT_W :: 250
 DEFAULT_L :: 250
@@ -90,6 +93,7 @@ App :: struct {
 	optimize:    bool,
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
+	flora_density: int, // flora thinning percent 1..100
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
@@ -315,6 +319,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.optimize = false
 	app.write_owner = false
 	app.flora = false
+	app.flora_density = 100
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -378,6 +383,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		print_name = app.print_name,
 		pv_shade = app.pv_shade,
 		flora = app.flora,
+		flora_density = app.flora_density,
 	}
 }
 
@@ -414,6 +420,11 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.optimize = s.optimize
 	app.write_owner = s.write_owner
 	app.flora = s.flora
+	if s.flora_density >= 1 && s.flora_density <= 100 {
+		app.flora_density = s.flora_density
+	} else {
+		app.flora_density = 100
+	}
 	if s.preset >= 0 && s.preset <= 4 {
 		app.preset = hm.Brick_Preset(s.preset)
 	}
@@ -926,10 +937,13 @@ frame :: proc(app: ^App) {
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Flora (trees & rocks)", &app.flora)
+	row.y += ROW_TO_LABEL // clear the 20px checkbox + room for the density label
+	flora_dens_manual := 0 // no Auto state; slider min is 1
+	slider_num_row(&ui, fmt.tprintf("Flora density %d%%", app.flora_density), &app.flora_density, &flora_dens_manual, ID_FLORA_DENSITY, row, SLIDER_FLORA_DENSITY_MIN, SLIDER_FLORA_DENSITY_MAX, false)
+	row.y += 28 // clear the 24px slider box above by 4
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
-	row.y += 24 // clear the flora checkbox above by 4
 	draw_label("Default", row.x, row.y, col_text_dim)
 	preset_btn_w := (row.w - 8) / 3
 	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w - 15, row.y, col_text_dim)
@@ -1525,6 +1539,7 @@ generate_bls :: proc(app: ^App) {
 		flora = app.flora,
 		flora_biome = app.biome_idx,
 		flora_seed = hm.flora_seed(app.proc_seed),
+		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
 	}
 	// Painted edits feed generation directly (resampled to target dims
 	// inside generate); the source file on disk is never touched.

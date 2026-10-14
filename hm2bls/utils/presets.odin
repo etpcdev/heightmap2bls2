@@ -37,6 +37,9 @@ Settings :: struct {
 	// Flora post-process (trees & rocks). Added without bumping
 	// SETTINGS_VERSION: old files load with flora off.
 	flora:         bool,
+	// Flora density percent (1..100). Added without bumping
+	// SETTINGS_VERSION: missing field loads as 0, mapped to 100 on apply.
+	flora_density: int,
 }
 
 // presets_dir resolves the presets folder the same way res_path resolves

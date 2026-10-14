@@ -1,7 +1,7 @@
 # Vendored: asset2bls
 
 - Source repo: `~/Projects/asset2bls` (`/home/bitcrushing/Projects/asset2bls`)
-- Source commit: `d40c7bc`
+- Source commit: `6fbc368`
 - Package name stays `asset2bls`; imported from the host as `import a2b "../asset2bls"`.
 
 Do not edit here. Change upstream and re-copy.

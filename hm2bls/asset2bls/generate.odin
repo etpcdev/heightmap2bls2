@@ -51,6 +51,12 @@ Asset_Kind :: enum u8 {
 	Tentacle_Plant,
 	Lava_Rock,
 	Pebbles,
+	Ice_Spikes,
+	Snow_Drift,
+	Cairn,
+	Obsidian_Shards,
+	Impact_Crater,
+	Spore_Pods,
 }
 
 ASSET_NAMES := [Asset_Kind]string {
@@ -96,6 +102,12 @@ ASSET_NAMES := [Asset_Kind]string {
 	.Tentacle_Plant = "Tentacle Plant",
 	.Lava_Rock      = "Lava Rock",
 	.Pebbles        = "Pebbles",
+	.Ice_Spikes     = "Ice Spikes",
+	.Snow_Drift     = "Snow Drift",
+	.Cairn          = "Cairn",
+	.Obsidian_Shards = "Obsidian Shards",
+	.Impact_Crater  = "Impact Crater",
+	.Spore_Pods     = "Spore Pods",
 }
 
 Generate_Options :: struct {
@@ -113,7 +125,7 @@ Collision :: enum u8 {
 }
 
 // Kinds players should walk through rather than bump into.
-WALK_THROUGH :: bit_set[Asset_Kind]{.Fern, .Grass_Tuft, .Reeds, .Tulip, .Daisy, .Sunflower, .Lupine, .Flower_Patch, .Mushrooms, .Dead_Shrub, .Jungle_Plant}
+WALK_THROUGH :: bit_set[Asset_Kind]{.Fern, .Grass_Tuft, .Reeds, .Tulip, .Daisy, .Sunflower, .Lupine, .Flower_Patch, .Mushrooms, .Dead_Shrub, .Jungle_Plant, .Spore_Pods}
 
 // Sets the in-game collision flag of every brick.
 asset_set_collision :: proc(a: ^Asset, solid: bool) {
@@ -218,10 +230,22 @@ generate_raw :: proc(kind: Asset_Kind, seed: u64, opts: Generate_Options, alloca
 		return generate_jungle_plant(jungle_plant_params(kind_scale(kind, opts)), seed, opts, allocator)
 	case .Tentacle_Plant:
 		return generate_tentacle_plant(tentacle_plant_params(kind_scale(kind, opts)), seed, opts, allocator)
+	case .Ice_Spikes:
+		return generate_ice_spikes(ice_spikes_params(kind_scale(kind, opts)), seed, opts, allocator)
+	case .Snow_Drift:
+		return generate_snow_drift(snow_drift_params(kind_scale(kind, opts)), seed, opts, allocator)
+	case .Cairn:
+		return generate_cairn(cairn_params(kind_scale(kind, opts)), seed, opts, allocator)
 	case .Mushrooms, .Giant_Mushroom:
 		return generate_mushroom(mushroom_params(kind == .Giant_Mushroom, kind_scale(kind, opts)), seed, opts, allocator)
 	case .Saguaro, .Barrel_Cactus, .Prickly_Pear:
 		return generate_cactus(cactus_params(CACTUS_FOR_KIND[kind], kind_scale(kind, opts)), seed, opts, allocator)
+	case .Obsidian_Shards:
+		return generate_obsidian_shards(obsidian_shards_params(kind_scale(kind, opts)), seed, opts, allocator)
+	case .Impact_Crater:
+		return generate_impact_crater(impact_crater_params(kind_scale(kind, opts)), seed, opts, allocator)
+	case .Spore_Pods:
+		return generate_spore_pods(spore_pods_params(kind_scale(kind, opts)), seed, opts, allocator)
 	case: // .Log, .Stump
 		return generate_deadwood(deadwood_params(kind == .Stump, kind_scale(kind, opts)), seed, opts, allocator)
 	}
