@@ -220,7 +220,10 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   early-out, fused stencil + clamp-free interior, row-chunk threading
   over the runtime core count. 4033 wall 16.3 → 6.6s (~60% off; now
   PNG/moisture-bound). Proven headlessly (`cmp` clean incl. race
-  re-run); user eye-tested the trio twice in-app (LGTM).
+  re-run); user eye-tested the trio twice in-app (LGTM). Follow-ups
+  on feat/png-fast: forced-None PNG filter (png 3.1 → 1.8s, file
+  45 → 35MB, pixels identical) + moisture PMAX 24 → 12 (user
+  eye-tested, kept) — wall now ~4.4s (~73% off baseline).
 - [ ] **Biome quality parity** (M): bring all 28 biomes up to the
   Jungle/Canyon/Snowfield standard — hand-tuned role companions
   (ridge/valley/flat/shore/snow) + recipe review (arch, warp, amp,
