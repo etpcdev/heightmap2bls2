@@ -107,10 +107,12 @@ Proc_Recipe :: struct {
 	terrace_amt:    f32, // 0..1 mix toward the quantized height
 	stretch:        f32, // x-axis compression for dune ridges (1 = off)
 	cone:           f32, // volcanic cone height (0 = off)
-	crater:         f32, // crater bowl depth (0 = off)
+	crater:         f32, // crater bowl depth (0 = off; central bowl, or per-crater with craters)
+	craters:        int, // impact field count (0 = off; seeded bowls + rims across the map)
 	island_r:       f32, // coast radius in half-map units (0 = off)
 	coast_steep:    f32, // higher = cliffier coasts
 	channel:        f32, // carve depth for rivers/slots (0 = off)
+	bands:          int, // flow-band stripes, horizontal (0 = off; gas giants)
 	sea:            f32, // base level offset (+ = drier, - = wetter)
 }
 
@@ -150,6 +152,24 @@ procgen_heights2 :: proc(size, seed: int, r: Proc_Recipe, octaves: int, scale_mu
 	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x12345
 	wseed := sd ~ 0xABCDEF0123456789
 	cseed := sd ~ 0x5778103323AB47E1
+	// Impact-field crater list, spawned once (fixed order = deterministic).
+	ccx := make([]f32, max(r.craters, 0), allocator)
+	ccy := make([]f32, max(r.craters, 0), allocator)
+	ccr := make([]f32, max(r.craters, 0), allocator)
+	defer delete(ccx)
+	defer delete(ccy)
+	defer delete(ccr)
+	if r.craters > 0 && r.crater > 0 {
+		cst := sd ~ 0xC4A7E3581D02739
+		for i in 0 ..< r.craters {
+			cst = cst * 0x2545F4914F6CDD1D + 0x9E3779B97F4A7C15
+			ccx[i] = (f32((cst >> 11) & 0xFFFF) / 65535 - 0.5) * 2
+			cst = cst * 0x2545F4914F6CDD1D + 0x9E3779B97F4A7C15
+			ccy[i] = (f32((cst >> 11) & 0xFFFF) / 65535 - 0.5) * 2
+			cst = cst * 0x2545F4914F6CDD1D + 0x9E3779B97F4A7C15
+			ccr[i] = f32(0.06) * (0.5 + f32((cst >> 11) & 0xFFFF) / 65535 * 1.7)
+		}
+	}
 	for y in 0 ..< s {
 		for x in 0 ..< s {
 			nx := f32(x) / f32(s)
@@ -175,8 +195,29 @@ procgen_heights2 :: proc(size, seed: int, r: Proc_Recipe, octaves: int, scale_mu
 				if r.cone > 0 {
 					h += r.cone * math.pow(max(0, 1 - d / 0.9), 1.5)
 				}
-				if r.crater > 0 {
+				if r.crater > 0 && r.craters <= 0 {
 					h -= r.crater * math.pow(max(0, 1 - d / 0.28), 2)
+				}
+			}
+			// Impact field: pre-spawned crater bowls with raised rims.
+			if r.craters > 0 && r.crater > 0 {
+				ax := (nx - 0.5) * 2
+				ay := (ny - 0.5) * 2
+				for i in 0 ..< r.craters {
+					dx := ax - ccx[i]
+					// Cheap x-reject before the sqrt.
+					if abs(dx) > ccr[i] * 1.4 {
+						continue
+					}
+					dy := ay - ccy[i]
+					dd := math.sqrt(dx * dx + dy * dy)
+					if dd < ccr[i] {
+						t := dd / ccr[i]
+						h -= r.crater * (1 - t * t)
+					} else if dd < ccr[i] * 1.4 {
+						t := (dd - ccr[i]) / (ccr[i] * 0.4)
+						h += r.crater * 0.5 * (1 - t * t)
+					}
 				}
 			}
 			// Island mask: radial falloff pushes the rim below the sea.
@@ -194,6 +235,14 @@ procgen_heights2 :: proc(size, seed: int, r: Proc_Recipe, octaves: int, scale_mu
 				band := proc_smooth(0.72, 0.97, 1 - abs(c * 2 - 1))
 				h -= band * r.channel
 			}
+			// Flow bands: triangle wave over a stretched-warped field reads
+			// as horizontal stripes (gas giants). Half-blend keeps base
+			// variation so bands wander instead of printing flat lines.
+			if r.bands > 0 {
+				c := proc_fbm((nx - wy) * f * 0.7 + 4.7, (ny + wx) * f * 2.2 + 8.3, 3, cseed)
+				tri := abs((c * f32(r.bands) * 0.5 - math.floor(c * f32(r.bands) * 0.5)) - 0.5) * 2
+				h = h * 0.5 + tri * 0.5
+			}
 			// Terraces quantize soft slopes into cliff bands.
 			if r.terrace_levels > 1 && r.terrace_amt > 0 {
 				q := math.floor(h * f32(r.terrace_levels)) / f32(r.terrace_levels)
@@ -206,9 +255,9 @@ procgen_heights2 :: proc(size, seed: int, r: Proc_Recipe, octaves: int, scale_mu
 }
 
 // PROC_RECIPES maps every biome (BIOME_TABLE order: 16 natural +
-// 12 exotic) to its landforms. Tuned for maps that read correctly at a
+// 12 exotic + 10 new worlds) to its landforms. Tuned for maps that read correctly at a
 // glance: plains stay walkable, mountains spike, canyons band.
-PROC_RECIPES := [28]Proc_Recipe{
+PROC_RECIPES := [BIOME_COUNT]Proc_Recipe{
 	// 0 Grasslands: gentle plains.
 	{arch = .Plains, scale = 1.2, warp = 0.10, amp = 0.45},
 	// 1 Meadow: soft plains, slightly livelier.
@@ -265,6 +314,28 @@ PROC_RECIPES := [28]Proc_Recipe{
 	{arch = .Basin, scale = 1.0, warp = 0.14, amp = 0.30, sea = -0.15},
 	// 27 Graveyard: gloomy knolls.
 	{arch = .Hills, scale = 1.9, warp = 0.16, amp = 0.58},
+	// 28 Gas giant: horizontal flow bands (band field + rust crests).
+	{arch = .Dunes, scale = 1.0, warp = 0.15, ridged = 0.4, amp = 0.50, bands = 7, sea = 0.15},
+	// 29 Cratered moon: pocked regolith plains (seeded crater field).
+	{arch = .Plains, scale = 1.0, warp = 0.06, amp = 0.35, craters = 48, crater = 0.32, sea = 0.15},
+	// 30 Coral atoll: sand island + turquoise reef slopes (steep mask
+	// drop-off + deep bowl; flats read sand, slopes read reef).
+	{arch = .Islands, scale = 1.2, warp = 0.10, amp = 0.40, island_r = 1.0, coast_steep = 0.9, crater = 0.45, sea = -0.10},
+	// 31 Mushroom world: giant fungal forest floor.
+	{arch = .Hills, scale = 1.1, warp = 0.30, amp = 0.50},
+	// 32 Shattered earth: crack network over ember (heavy channels).
+	{arch = .Hills, scale = 2.0, warp = 0.20, amp = 0.60, channel = 0.40},
+	// 33 Glass desert: vitrified dune sea.
+	{arch = .Dunes, scale = 2.4, warp = 0.05, amp = 0.45, stretch = 3.5},
+	// 34 Storm world: dark banded rock.
+	{arch = .Dunes, scale = 1.6, warp = 0.30, amp = 0.55, stretch = 5.0},
+	// 35 Ember wastes: hotter volcanic cone + flows.
+	{arch = .Volcanic, scale = 2.0, warp = 0.14, amp = 0.70, cone = 0.50, crater = 0.30, channel = 0.25},
+	// 36 Crevasse glacier: cracked ice sheet.
+	{arch = .Mountains, scale = 2.4, warp = 0.16, ridged = 0.8, amp = 0.90, channel = 0.35, sea = 0.10},
+	// 37 Pillar forest: karst needle columns (thin pure-ridged spikes,
+	// terraced sides, vegetated cliffs, misty forest floor).
+	{arch = .Mountains, scale = 4.2, warp = 0.05, ridged = 1.0, amp = 0.95, terrace_levels = 6, terrace_amt = 0.65},
 }
 
 // Droplet hydraulic erosion (Lague-style): each droplet spawns at a
