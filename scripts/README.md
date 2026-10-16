@@ -1,0 +1,11 @@
+# scripts/ — repeatable commands only (third-time rule, AGENTS.md §13.11)
+
+One line per script. Read this before retyping any multi-step command.
+Paths are relative to the project root; most live here, stragglers elsewhere.
+
+| script    | path                  | does                                              |
+|-----------|-----------------------|---------------------------------------------------|
+| check.sh  | scripts/check.sh      | odin check + forbidden-artifact scan (`--build`)  |
+| savecheck | scripts/savecheck.sh  | .bls structure per AGENTS.md §4                   |
+| smoke.sh  | scripts/smoke.sh      | run GUI binary, scan log for errors               |
+| runlog.sh | scripts/runlog.sh     | run CMD to LOGFILE, keep the true exit code       |

@@ -345,6 +345,14 @@ Single window (1200×936, widened when the paint editor docks):
     headless proofs for every touched area, not a green-everything run.
     Deliberate output changes are noted as such in the PR body; nothing
     red or unverified merges without explicit user approval.
+11. Repeat commands live in `scripts/` (boring bash, stock tools only):
+    the third time a command is typed, it earns a script. The set is
+    catalogued in `scripts/README.md` (one line each, with paths for
+    stragglers living outside `scripts/`) — read the index before
+    retyping any multi-step command, and update it on add/remove.
+    One-off greps/reads stay inline — scripts are for repeats, and
+    every script is proven (pass + fail directions) before it lands.
+
 
 ### Headless CLI (`hm2bls/cli`, no raylib — the route for non-visual tests)
 
