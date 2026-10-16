@@ -332,6 +332,19 @@ Single window (1200×936, widened when the paint editor docks):
 6. GUI smoke: window runs and exits clean (scan the raylib log for errors),
    then user verifies in-app before merge.
 7. Determinism: same inputs → byte-identical output (helps regression testing).
+8. Repro before fix: when a bug is suspected in one layer, write the
+   failing headless repro FIRST and confirm it points at the right
+   layer before changing code. Fixing the wrong layer cost a full
+   dead-end branch once (the "lasso" breakage was hole-fill + float flow).
+9. Proof asserts over hand-computed pixels: prefer invariants
+   (determinism, byte-identical reruns, sum-preservation, reference
+   diffs) over hand-placed expected pixel values — hand-computed
+   expectations were wrong three times in a single session.
+10. No full-coverage suite gate (deliberate): visual features are judged
+    by eye-test, so the mandatory bar is the fixed pre-PR gate (§17) +
+    headless proofs for every touched area, not a green-everything run.
+    Deliberate output changes are noted as such in the PR body; nothing
+    red or unverified merges without explicit user approval.
 
 ### Headless CLI (`hm2bls/cli`, no raylib — the route for non-visual tests)
 
@@ -384,6 +397,8 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
   `rl.Vector2{ox, oy}`.
 - Multi-declarator proc parameter lists are fine: `proc(x, y: int)`.
 - `odin check hm2bls` = fast parse/type check; `odin build hm2bls -out:<path>` full build.
+- **Killing the test binary**: always `pkill -x eye_bin` — `pkill -f
+  eye_bin` matches the caller's own shell command line and kills it too.
 
 ## 16. Progress log
 
@@ -417,13 +432,21 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
   writer for any shared file, narrow interfaces fixed before parallel
   implementation, and serial integration by the main agent (review each
   diff, merge in dependency order, `odin check` after every promotion).
+  Contracts state timing as well as shape: for parallel slices, write
+  down WHEN derived state refreshes (e.g. "moving Feather re-bakes the
+  pending float"), not just proc signatures — a control that only baked
+  at capture shipped dead because its timing was unspecified.
 - Dev binaries are untracked build artifacts: build with
   `odin build hm2bls -out:<name>` beside AGENTS.md or into `hm2bls/`
   (both ignored); the app locates `hm2bls/resources/` from its own path,
   never from the working directory. Never commit a binary.
 - A branch merges to `main` only after it is tested and working,
   via a GitHub PR (`gh pr create`, description carries the headless
-  proofs + eye-test verdict). PRs are accepted only by a human (never
+  proofs + eye-test verdict + a regressions section: what was
+  re-verified, what changed on purpose, what was NOT re-checked).
+  No regressions slip through silently: anything red or unverified is
+  flagged in the PR body and needs explicit user approval before merge.
+  PRs are accepted only by a human (never
   self-merged by the author, human or agent): the agent opens the PR
   and stops; a human reviews and presses merge. Setup: `sudo pacman
   -S github-cli`, then `gh auth login` (`gh` sits beside git and never
@@ -432,10 +455,17 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
   2. headless generation succeeds for every affected preset and the output
       passes the structural checks (header, 64 colours, `Linecount`,
       field counts, CRLF, zero brick-volume overlaps);
-  3. GUI smoke: window runs and exits with no segfault.
+  3. GUI smoke: window runs and exits with no segfault;
+  4. eye-test verdict recorded in PROGRESS.md and the PR body,
+      including negative verdicts verbatim.
   Delete the branch (local + remote) after merge.
 - Commit after each completed piece of work with a descriptive message;
-  never commit a red tree. Commit the AGENTS.md progress-log update
+  never commit a red tree. Pre-commit gate (every commit, no exceptions):
+  capture proof output to a file and check `$?` (pipes through `tail`
+  mask failures — use `set -o pipefail` or log-then-tail), and
+  `git status --porcelain` must show no `eye_bin`, `smoke_*`, or
+  `.tmp_*` artifacts (ignored build/scratch files, never committed).
+  Commit the AGENTS.md progress-log update
   together with the change it describes.
 
 ## 18. Product roadmap
