@@ -41,5 +41,6 @@ byte-identical file; in-game load by the user.
 
 ## Open questions (user calls)
 
-1. Sampling source: painted pixels first (recommended) vs theme table always?
-2. Overwrite policy: always Save-As vs offer overwrite of current path?
+Tracked in `heightmap2bls/DECISIONS.md` (single source of truth) —
+currently: sampling source (painted-pixels-first vs theme-table-always),
+overwrite policy (always Save-As vs offer overwrite).
