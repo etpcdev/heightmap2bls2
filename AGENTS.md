@@ -431,6 +431,12 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
   and local-only: never pushed, deleted when done. Subagents never
   touch `main`, never push, never merge — the main agent reviews the
   diff and carries anything worth keeping into the real (pushed) branch.
+- Handoff note per task branch (gitignored `handoff/<branch>.md`):
+  goal, done, next move, eye-test status, open questions (pointing at
+  `DECISIONS.md` entries, never copied). Update it when stopping
+  mid-task so any fresh session resumes instantly; delete it when the
+  branch merges. Format: `## Goal`, `## Done`, `## Next`, `## Eye-test`,
+  `## Open questions` — five headings, no more.
 - Preferred workflow for multi-part features is plan-then-orchestrate:
   the main agent plans the work in detail first (scope, file ownership,
   contracts between pieces, verification per slice), then parallelizes
@@ -449,12 +455,13 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
   (both ignored); the app locates `hm2bls/resources/` from its own path,
   never from the working directory. Never commit a binary.
 - A branch merges to `main` only after it is tested and working,
-  via a GitHub PR (`gh pr create`, description carries the headless
-  proofs + eye-test verdict + a regressions section: what was
-  re-verified, what changed on purpose, what was NOT re-checked).
-  No regressions slip through silently: anything red or unverified is
-  flagged in the PR body and needs explicit user approval before merge.
-  PRs are accepted only by a human (never
+  via a GitHub PR (`gh pr create`; `.github/pull_request_template.md`
+  auto-fills the body: proofs + eye-test verdict + a regressions
+  section stating what was re-verified, what changed on purpose, and
+  what was NOT re-checked). No regressions slip through silently:
+  anything red or unverified is flagged in the PR body and needs
+  explicit user approval before merge. PRs are accepted only by a
+  human (never
   self-merged by the author, human or agent): the agent opens the PR
   and stops; a human reviews and presses merge. Setup: `sudo pacman
   -S github-cli`, then `gh auth login` (`gh` sits beside git and never
@@ -482,7 +489,9 @@ The prioritized feature checklist lives in `ROADMAP.md` (project root,
 next to this file): paintable heightmap/biome editor (P0), settings
 persistence, brick-limit indicator, estimate breakdown, auto-biome (P1),
 and the P2 batch. Check items off there as they land; dropped ideas are
-recorded at the bottom so they aren't re-proposed.
+recorded at the bottom so they aren't re-proposed. Open choices awaiting
+a call live in `heightmap2bls/DECISIONS.md`, not the roadmap — the
+roadmap tracks features, DECISIONS tracks decisions.
 
 ## 14. Out of scope / non-goals
 
