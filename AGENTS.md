@@ -410,7 +410,12 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 
 ## 16. Progress log
 
-Moved to PROGRESS.md (same directory) — append new entries at the bottom there.
+Lives in `progress/` (same directory): one file per entry, named
+`YYYY-MM-DD-NN-slug.md` (NN = sequence that day, slug = first words),
+plus `progress/index.md` carrying exactly one summary line per file
+(newest at the bottom). To log: write the file, append its index line.
+The old `PROGRESS.md` was split into this system byte-identical on
+2026-10-16 and deleted; history survives in git.
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
@@ -471,7 +476,8 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
       passes the structural checks (header, 64 colours, `Linecount`,
       field counts, CRLF, zero brick-volume overlaps);
   3. GUI smoke: window runs and exits with no segfault;
-  4. eye-test verdict recorded in PROGRESS.md and the PR body,
+  4. eye-test verdict recorded in a progress/ file (+ index line) and
+      the PR body,
       including negative verdicts verbatim.
   Delete the branch (local + remote) after merge.
 - Commit after each completed piece of work with a descriptive message;
@@ -480,7 +486,7 @@ Moved to PROGRESS.md (same directory) — append new entries at the bottom there
   mask failures — use `set -o pipefail` or log-then-tail), and
   `git status --porcelain` must show no `eye_bin`, `smoke_*`, or
   `.tmp_*` artifacts (ignored build/scratch files, never committed).
-  Commit the AGENTS.md progress-log update
+  Commit the progress-log update (new file + index line)
   together with the change it describes.
 
 ## 18. Product roadmap
