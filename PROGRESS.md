@@ -720,3 +720,6 @@ AGENTS.md §16 points here; the §17+ section numbers there are unchanged.
   gen (1024 bricks) and fails a corrupted copy; smoke closes clean;
   runlog relays 0/1. Caught own bug first: token-count field check
   miscounted empty-print lines — replaced with a shape regex.
+  Follow-up on the same branch: `scripts/README.md` index (one line
+  per script + paths; §13.8 now points at it instead of listing the
+  set, so the catalogue can't drift).

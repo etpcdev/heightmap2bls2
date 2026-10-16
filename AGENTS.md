@@ -353,6 +353,7 @@ Single window (1200×936, widened when the paint editor docks):
     One-off greps/reads stay inline — scripts are for repeats, and
     every script is proven (pass + fail directions) before it lands.
 
+
 ### Headless CLI (`hm2bls/cli`, no raylib — the route for non-visual tests)
 
 - Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli` (binary gitignored).
