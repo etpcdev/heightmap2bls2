@@ -711,3 +711,12 @@ AGENTS.md §16 points here; the §17+ section numbers there are unchanged.
   pre-commit gate (log-to-file + `$?`, no eye_bin/smoke_*/.tmp_*
   artifacts), contract timing alongside shape (§17), `pkill -x`
   trap (§15). Validated: docs-only, `odin check` unaffected.
+- 2026-10-16 (fix/scripts-repeatables, PR): first `scripts/` batch per
+  the third-time rule (AGENTS.md §13 item 11, boring bash only):
+  `check.sh` (odin check + forbidden-artifact scan), `savecheck.sh`
+  (§4 structure), `smoke.sh` (GUI run + error scan, `pkill -x`),
+  `runlog.sh` (log-to-file with true exit). Proven both directions:
+  savecheck passes ground-truth brickparams.bls + a fresh CLI 32x32
+  gen (1024 bricks) and fails a corrupted copy; smoke closes clean;
+  runlog relays 0/1. Caught own bug first: token-count field check
+  miscounted empty-print lines — replaced with a shape regex.
