@@ -293,25 +293,8 @@ Reference usage docs: `example/heightmap2bls/README.md`.
 
 ## 12. GUI layout (raylib, as built)
 
-Single window (1200×936, widened when the paint editor docks):
-
-- **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
-  text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
-  Brick preset radios (Default / Mini / MiniTall / ModTer Layered / ModTer Full),
-  modTer cell/wedge/print controls, BL_ID, Width/Length/Max-height sliders with
-  Auto + int-box override, Step, checkboxes: ground / gapfill / optimize / owner.
-  **Generate** button, brick-count estimate + size, stage timings, status line.
-  Preset strip above the previews: dropdown (modal, Default + saved), name box,
-  Save/Del/Reset (Reset keeps loaded images).
-- **Right — previews:** heightmap + colourmap slots on top (click to change,
-  per-slot Reset restores the shipped default), live 3D voxel pane below
-  (orbit/wheel/pan, Shade/Raw/Pal toggles, estimate + breakdown + terrain-stats
-  header lines, palette overlay, cancellable worker rebuilds).
-- **Paint editor column (docks right):** Height/Colour tabs sharing Size/Str
-  rows; Height tools Raise/Lower/Smudge/Noise (brushes to 3000px, wheel sizes,
-  stroke undo, PNG export); Colour palettes (28) with Scatter/Solid + auto-biome.
-- Shortcuts: Ctrl+G generate, Ctrl+O heightmap picker, Ctrl+Z/Y paint undo/redo,
-  Esc closes dropdown, else undocks the editor (never quits).
+Reference moved to `docs/gui-layout.md` (panels, previews, paint column,
+shortcuts). Read it when changing layout.
 
 ## 13. Testing / validation (glass-box pattern)
 
@@ -356,35 +339,8 @@ Single window (1200×936, widened when the paint editor docks):
 
 ### Headless CLI (`hm2bls/cli`, no raylib — the route for non-visual tests)
 
-- Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli` (binary gitignored).
-  `odin check hm2bls` / GUI build are unaffected by the `cli/` subpackage.
-- `gen --hm H --cm C --cs S --out O [opts]` — file-to-`.bls`. Flags mirror
-  every Generate setting with GUI factory defaults: `--w/--l` (250, 0=native),
-  `--z` (300, 0=no rescale), `--step` (1), `--blid` (999999),
-  `--print` (Letters/-space), `--preset default|mini|minitall|layered|full`,
-  `--ground/--no-ground` (off), `--gapfill/--no-gapfill` (on),
-  `--optimize/--no-optimize` (off), `--owner/--no-owner` (off),
-  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8), `--times`.
-- `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
-  synchronous biome paint + generate via the override seam (no worker, fixed
-  seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
-  `--size` (512), `--seed` (1234), `--scale` (3), `--octaves` (4),
-  `--erosion` (12), `--sea` (50), `--hm-out/--cm-out PNG` grid exports.
-- `paint --hm H --out PNG [--theme NAME] [--seed N] [--times]` — heightmap
-  straight to colormap PNG (biome-paint benchmark/inspection; default seed
-  = fixed Auto-biome seed). `biomes` lists the 28 theme names + indices.
-- `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
-  `make` adds procgen + paint norms/moisture/main; `paint` prints paint
-  norms/moisture/main + png + wall).
-- `--settings REF` loads a GUI Settings JSON as the base (preset NAME from
-  the shared `hm2bls/presets/` folder, or a direct `.json`/path); explicit
-  flags win. `--save-settings REF` writes the final opts the same way
-  (round-trip is byte-identical). Headless runs take everything in the
-  file including hm/cm paths (the GUI's keep-images rule is GUI-only).
-- Exit codes: 0 ok, 1 run failure (message on stdout), 2 usage error.
-- Parity: CLI output is byte-identical to GUI Generate given the same inputs
-  (both call `hm.generate`; proven via harness `cmp`). Reference: 4033²
-  Jungle `paint` = ~14.5s paint / ~18.5s wall (2026-10-13).
+Full reference (every subcommand, flag, exit code, parity proof) lives in
+`docs/cli.md`. Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli`.
 
 ## 15. Local toolchain notes (Odin dev-2026-09 — syntax differs from older Odin!)
 
@@ -410,12 +366,9 @@ Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 
 ## 16. Progress log
 
-Lives in `progress/` (same directory): one file per entry, named
-`YYYY-MM-DD-NN-slug.md` (NN = sequence that day, slug = first words),
-plus `progress/index.md` carrying exactly one summary line per file
-(newest at the bottom). To log: write the file, append its index line.
-The old `PROGRESS.md` was split into this system byte-identical on
-2026-10-16 and deleted; history survives in git.
+Retired 2026-12-07. No per-entry log is kept: the record is `git log`,
+the PR bodies, and the one-line shipped entries in `ROADMAP.md`. Old
+entries: `git show 8011532:progress/` (the last commit that had them).
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
@@ -442,62 +395,51 @@ The old `PROGRESS.md` was split into this system byte-identical on
   mid-task so any fresh session resumes instantly; delete it when the
   branch merges. Format: `## Goal`, `## Done`, `## Next`, `## Eye-test`,
   `## Open questions` — five headings, no more.
-- Preferred workflow for multi-part features is plan-then-orchestrate:
-  the main agent plans the work in detail first (scope, file ownership,
-  contracts between pieces, verification per slice), then parallelizes
-  via subagents — one git worktree + local scratch branch per agent,
-  each with a bounded spec-scoped task. Same-file conflicts are avoided
-  by construction: new logic in new files where possible, a single
-  writer for any shared file, narrow interfaces fixed before parallel
-  implementation, and serial integration by the main agent (review each
-  diff, merge in dependency order, `odin check` after every promotion).
-  Contracts state timing as well as shape: for parallel slices, write
-  down WHEN derived state refreshes (e.g. "moving Feather re-bakes the
-  pending float"), not just proc signatures — a control that only baked
-  at capture shipped dead because its timing was unspecified.
+- **Default working mode: pre-plan, then delegate.** Any task larger
+  than a single-file change is planned before code is touched: scope,
+  file ownership, contracts between pieces, verification per slice.
+  Independent slices go to subagents, each in its own git worktree with
+  a local scratch branch and a bounded, spec-scoped task. The main agent
+  integrates serially: review each diff, merge in dependency order,
+  `odin check` after every promotion. Use a worktree whenever two agents
+  would otherwise share a working tree. Working alone is the exception:
+  one file, or steps that cannot run in parallel.
+  - Same-file conflicts are avoided by construction: new logic in new
+    files where possible, a single writer for any shared file, narrow
+    interfaces fixed before parallel implementation.
+  - Contracts state timing as well as shape: write down WHEN derived
+    state refreshes (e.g. "moving Feather re-bakes the pending float"),
+    not just proc signatures — a control that only baked at capture
+    shipped dead because its timing was unspecified.
 - Dev binaries are untracked build artifacts: build with
   `odin build hm2bls -out:<name>` beside AGENTS.md or into `hm2bls/`
   (both ignored); the app locates `hm2bls/resources/` from its own path,
   never from the working directory. Never commit a binary.
-- A branch merges to `main` only after it is tested and working,
-  via a GitHub PR (`gh pr create`; `.github/pull_request_template.md`
-  auto-fills the body: proofs + eye-test verdict + a regressions
-  section stating what was re-verified, what changed on purpose, and
-  what was NOT re-checked). No regressions slip through silently:
-  anything red or unverified is flagged in the PR body and needs
-  explicit user approval before merge. PRs are accepted only by a
-  human (never
-  self-merged by the author, human or agent): the agent opens the PR
-  and stops; a human reviews and presses merge. Setup: `sudo pacman
-  -S github-cli`, then `gh auth login` (`gh` sits beside git and never
-  touches your git config):
-  1. `odin check hm2bls` clean + full `odin build hm2bls` succeeds;
-  2. headless generation succeeds for every affected preset and the output
-      passes the structural checks (header, 64 colours, `Linecount`,
-      field counts, CRLF, zero brick-volume overlaps);
-  3. GUI smoke: window runs and exits with no segfault;
-  4. eye-test verdict recorded in a progress/ file (+ index line) and
-      the PR body,
-      including negative verdicts verbatim.
-  Delete the branch (local + remote) after merge.
+- A branch merges to `main` only after it is tested and working, via a
+  GitHub PR (`gh pr create`). Pre-PR gate: `scripts/check.sh --build`,
+  `scripts/savecheck.sh` on every affected save (headless generation
+  for each affected preset), and `scripts/smoke.sh` for GUI changes.
+  Then fill `.github/pull_request_template.md`: proofs, eye-test verdict
+  verbatim (negative verdicts included), and the regressions section.
+  Anything red or unverified needs explicit user approval before merge.
+  PRs are accepted only by a human: never self-merged by the author,
+  human or agent. The agent opens the PR and stops. `gh` setup: `sudo
+  pacman -S github-cli`, then `gh auth login` (`gh` never touches your
+  git config). Delete the branch (local + remote) after merge.
 - Commit after each completed piece of work with a descriptive message;
-  never commit a red tree. Pre-commit gate (every commit, no exceptions):
-  capture proof output to a file and check `$?` (pipes through `tail`
-  mask failures — use `set -o pipefail` or log-then-tail), and
-  `git status --porcelain` must show no `eye_bin`, `smoke_*`, or
-  `.tmp_*` artifacts (ignored build/scratch files, never committed).
-  Commit the progress-log update (new file + index line)
-  together with the change it describes.
+  never commit a red tree. Pre-commit gate (every commit): capture proof
+  output to a file and check `$?` (pipes through `tail` mask failures;
+  use `set -o pipefail` or log-then-tail), and `git status --porcelain`
+  must show no `eye_bin`, `smoke_*`, or `.tmp_*` artifacts (ignored
+  build/scratch files, never committed). Update the ROADMAP.md done line
+  in the same commit as the change it describes.
 
 ## 18. Product roadmap
 
-The prioritized feature checklist lives in `ROADMAP.md` (project root,
-next to this file): paintable heightmap/biome editor (P0), settings
-persistence, brick-limit indicator, estimate breakdown, auto-biome (P1),
-and the P2 batch. Check items off there as they land; dropped ideas are
-recorded at the bottom so they aren't re-proposed. Open choices awaiting
-a call live in `heightmap2bls/DECISIONS.md`, not the roadmap — the
-roadmap tracks features, DECISIONS tracks decisions.
+`ROADMAP.md` (project root) is the feature checklist: open items carry
+full acceptance, done items are one line. Dropped ideas stay at its
+bottom. Open choices awaiting a user call live in
+`heightmap2bls/DECISIONS.md`, not the roadmap.
 
 ## 14. Out of scope / non-goals
 
