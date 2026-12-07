@@ -285,6 +285,13 @@ line. Estimates are rough (S < 1 day, M = 1–3 days, L = big swing).
   refactor — verify `clamp_step`/`finalize_heights` still receive the
   GUI/CLI step on every preset and restore it. Acceptance: Step 1 vs
   Step 3 gens differ exactly by plate-quantization on all presets.
+  Findings 2026-12-07: not reproduced headlessly. Save output is
+  byte-identical to the pre-flora commit (3241098) across 48 cells
+  (default/mini/minitall × ground on/off × 64/128 × Step 1/2/3/5), and
+  `preview_compute` heights honour Step with brick estimates matching the
+  CLI. ModTer Layered ignores Step by design (cell-fixed). Still needed
+  from the user: the preset, map, and Step value that showed it, and
+  whether the symptom is in the 3D preview, the saved file, or the slider.
 - [ ] **Per-biome flora placement tuning** (M): flora rules are global
   today, so nonsense placements slip through (e.g. trees on waterbed
   sand) — gate each asset class per biome by habitat (no trees on
