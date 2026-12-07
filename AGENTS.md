@@ -389,12 +389,6 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   and local-only: never pushed, deleted when done. Subagents never
   touch `main`, never push, never merge — the main agent reviews the
   diff and carries anything worth keeping into the real (pushed) branch.
-- Handoff note per task branch (gitignored `handoff/<branch>.md`):
-  goal, done, next move, eye-test status, open questions (pointing at
-  `DECISIONS.md` entries, never copied). Update it when stopping
-  mid-task so any fresh session resumes instantly; delete it when the
-  branch merges. Format: `## Goal`, `## Done`, `## Next`, `## Eye-test`,
-  `## Open questions` — five headings, no more.
 - **Default working mode: pre-plan, then delegate.** Any task larger
   than a single-file change is planned before code is touched: scope,
   file ownership, contracts between pieces, verification per slice.

@@ -26,5 +26,3 @@ hmtest_bin
 .DS_Store
 Thumbs.db
 
-# Per-task handoff notes (see AGENTS.md: gitignored scratch, deleted on merge)
-handoff/
