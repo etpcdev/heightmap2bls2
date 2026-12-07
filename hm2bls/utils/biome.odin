@@ -805,8 +805,22 @@ biome_chunk_thread :: proc(t: ^thread.Thread) {
 // cancel (nil = run to completion) is polled per row for the async
 // biome worker; an abort leaves `out` partial and the caller must
 // discard it, never commit — so cancellation can't alter output.
-biome_paint :: proc(heights: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil, times: ^Paint_Times = nil) {
+biome_paint :: proc(heights_in: []f32, w, h: int, base, seed: int, out: []u8, cancel: ^bool = nil, times: ^Paint_Times = nil, height_ref: f32 = 1) {
 	b := clamp(base, 0, BIOME_COUNT - 1)
+	// Make maps are stretched to the full 8-bit range for precision, but
+	// every threshold below (snow, zones, highlands, shore, slope tiers)
+	// was tuned in native units. Rescale back to that scale first, so the
+	// painter's colour decisions are unchanged and only the grid is finer.
+	owned: []f32
+	defer delete(owned)
+	heights := heights_in
+	if height_ref > 0 && height_ref != 1 {
+		owned = make([]f32, len(heights_in))
+		for i in 0 ..< len(heights_in) {
+			owned[i] = heights_in[i] * height_ref
+		}
+		heights = owned
+	}
 	sd := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x51EED51EED
 	tr := biome_tpi_radius(w, h)
 	shr := biome_shore_radius(w, h)
