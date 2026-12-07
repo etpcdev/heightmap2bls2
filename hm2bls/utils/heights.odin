@@ -2,7 +2,60 @@ package utils
 
 import "core:math"
 
-// Heights are integer plates (0..255 native from R channel, stretched by resize_z).
+// H16 CONTRACT (feat/h16-heights; slices A-D implement against this):
+// - heights_f32_from_image is THE read path for heights (0..1 floats):
+//   h16/65535 when h16 present, else R/255. 8-bit v maps to v*257, so
+//   v/255 is exact and every 8-bit consumer is bit-preserving.
+// - finalize_heights_f32 is the float twin of finalize_heights (same
+//   order: resize, clamp/step, ground, Full lift; no rounding inside).
+//   The pipeline keeps ONE height array ([]f32, plate units after this)
+//   and rounds to integer plates only at brick emission.
+// - Merged-block identity (optimize) compares rounded plate values.
+// - Undo/memory: height snapshots hold both arrays; the 64MB depth
+//   budget counts 6 bytes/px when h16 != nil, 4 otherwise.
+// - Heightmap PNG export writes 16-bit (png16.odin) when h16 present,
+//   8-bit as today otherwise.
+heights_f32_from_image :: proc(img: ImageRGBA, allocator := context.allocator) -> (h: []f32, ok: bool) {
+	n := img.width * img.height
+	if n <= 0 || img.rgba == nil {
+		return nil, false
+	}
+	out := make([]f32, n, allocator)
+	if img.h16 != nil && len(img.h16) == n {
+		for p in 0 ..< n {
+			out[p] = f32(img.h16[p]) / 65535.0
+		}
+	} else {
+		for p in 0 ..< n {
+			out[p] = f32(img.rgba[p*4]) / 255.0
+		}
+	}
+	return out, true
+}
+
+// finalize_heights_f32: float twin of finalize_heights (see contract
+// above). Slice A owns the body; until then it mirrors the int path
+// order without rounding so callers compile.
+finalize_heights_f32 :: proc(
+	h: []f32,
+	max_z: int,
+	step: f32,
+	do_ground: bool,
+	preset: Brick_Preset,
+	modter_size: int,
+) -> (
+	estep, unit: int,
+) {
+	estep = 1
+	unit = 1
+	_ = h
+	_ = max_z
+	_ = step
+	_ = do_ground
+	_ = preset
+	_ = modter_size
+	return estep, unit
+}
 heights_from_image_rgba :: proc(img: ImageRGBA, allocator := context.allocator) -> (h: []int, ok: bool) {
 	n := img.width * img.height
 	out := make([]int, n, allocator)

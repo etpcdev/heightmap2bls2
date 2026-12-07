@@ -37,6 +37,13 @@ ImageRGBA :: struct {
 	height:      int,
 	pixel_bytes: int,
 	rgba:        []u8,
+	// h16 is the optional 16-bit height truth (0..65535) for heightmaps.
+	// When present it wins over the R byte everywhere heights are read;
+	// rgba stays as the 8-bit display/export copy derived from it
+	// (v = h16 * 255 / 65535, i.e. high byte). Every writer that changes
+	// heights updates BOTH (loaders, procgen, brushes, undo restore);
+	// nil means legacy 8-bit behaviour. Colour grids never set this.
+	h16:         []u16,
 }
 
 load_image_rgba :: proc(
