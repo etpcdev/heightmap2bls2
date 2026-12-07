@@ -338,6 +338,23 @@ PROC_RECIPES := [BIOME_COUNT]Proc_Recipe{
 	{arch = .Mountains, scale = 4.2, warp = 0.05, ridged = 1.0, amp = 0.95, terrace_levels = 6, terrace_amt = 0.65},
 }
 
+// procgen_stretch_peak scales the field so its highest point reads 1.0,
+// using the full 8-bit range. Sub-sea values stay negative (the 8-bit
+// conversion clamps them to the floor, as before). Shared by the GUI and
+// CLI so both paths produce identical heights.
+procgen_stretch_peak :: proc(hs: []f32) {
+	mx := f32(0)
+	for v in hs {
+		mx = max(mx, v)
+	}
+	if mx <= 0 {
+		return
+	}
+	for i in 0 ..< len(hs) {
+		hs[i] /= mx
+	}
+}
+
 // Droplet hydraulic erosion (Lague-style): each droplet spawns at a
 // seeded random cell with fixed water/speed, runs downhill up to
 // lifetime steps picking up sediment when under capacity and depositing

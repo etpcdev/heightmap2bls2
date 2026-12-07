@@ -544,15 +544,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
 	)
 	hm.proc_erode(hs, size, size, 5)
-	mx := hs[0]
-	for v in hs {
-		mx = max(mx, v)
-	}
-	if mx > 1 {
-		for i in 0 ..< len(hs) {
-			hs[i] /= mx
-		}
-	}
+	hm.procgen_stretch_peak(hs)
 	hm_img := hm.ImageRGBA{
 		width = size,
 		height = size,

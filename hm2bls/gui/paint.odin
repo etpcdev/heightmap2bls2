@@ -786,17 +786,7 @@ procgen_apply :: proc(app: ^App) {
 		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX) * PROC_ER_DROPS,
 		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
 	hm.proc_erode(hs, size, size, 5)
-	// Normalize only when peaks clip (keeps sea floors below 0 so
-	// islands/basins still read as waterlines).
-	mx := hs[0]
-	for v in hs {
-		mx = max(mx, v)
-	}
-	if mx > 1 {
-		for i in 0 ..< len(hs) {
-			hs[i] /= mx
-		}
-	}
+	hm.procgen_stretch_peak(hs)
 
 	// Heights: snapshot the old grid when one exists, then swap.
 	if app.hm_img.rgba != nil {
