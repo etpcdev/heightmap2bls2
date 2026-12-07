@@ -544,7 +544,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
 	)
 	hm.proc_erode(hs, size, size, 5)
-	hm.procgen_stretch_peak(hs)
+	height_ref := hm.procgen_stretch_peak(hs)
 	hm_img := hm.ImageRGBA{
 		width = size,
 		height = size,
@@ -581,7 +581,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 	}
 	defer delete(cm_img.rgba)
 	pt: hm.Paint_Times
-	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt)
+	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt, height_ref)
 	el_paint := time.since(t_proc)
 	if o.cm_out != "" {
 		if !hm.save_image_png(o.cm_out, cm_img) {

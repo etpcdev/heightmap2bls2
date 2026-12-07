@@ -208,6 +208,7 @@ App :: struct {
 	// procedural map generator (Make tab; see utils/procgen.odin).
 	// Session-local like brush settings (never persisted to presets).
 	proc_seed:    int, // noise + colour seed (Dice randomizes)
+	hm_height_ref:  f32, // painter height scale of the Make-tab heightmap (0 = file map, reads 1)
 	proc_size:    int, // map edge in px (256 / 512 / 1024 buttons)
 	proc_scale:   int, // feature scale 1..8 (neutral 3 = recipe default)
 	proc_octaves: int, // fBm octaves 1..8
@@ -677,6 +678,7 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 	)
 
 	if slot == 0 {
+		app.hm_height_ref = 0
 		app.hm_img = img
 		app.hm_tex = tex
 		app.hm_loaded = path

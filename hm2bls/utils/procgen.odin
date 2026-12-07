@@ -341,18 +341,21 @@ PROC_RECIPES := [BIOME_COUNT]Proc_Recipe{
 // procgen_stretch_peak scales the field so its highest point reads 1.0,
 // using the full 8-bit range. Sub-sea values stay negative (the 8-bit
 // conversion clamps them to the floor, as before). Shared by the GUI and
-// CLI so both paths produce identical heights.
-procgen_stretch_peak :: proc(hs: []f32) {
+// CLI so both paths produce identical heights. Returns the height reference
+// for the painter: the native peak capped at 1, i.e. the scale its absolute
+// thresholds were tuned in (h01 * ref = native-scale height).
+procgen_stretch_peak :: proc(hs: []f32) -> f32 {
 	mx := f32(0)
 	for v in hs {
 		mx = max(mx, v)
 	}
 	if mx <= 0 {
-		return
+		return 1
 	}
 	for i in 0 ..< len(hs) {
 		hs[i] /= mx
 	}
+	return min(mx, 1)
 }
 
 // Droplet hydraulic erosion (Lague-style): each droplet spawns at a

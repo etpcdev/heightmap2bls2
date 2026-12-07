@@ -573,6 +573,7 @@ Biome_Job :: struct {
 	theme:     string, // heap clone (Auto caption; Make ignores it)
 	hs:        []f32, // heap-cloned heights (worker frees after paint)
 	out:       []u8, // worker-filled RGBA (main frees on discard)
+	height_ref:  f32, // painter height scale (app.hm_height_ref; 0 reads as 1)
 	paint_seq: int, // app.paint_seq at launch (staleness guard)
 	cancel:    bool, // GUI thread sets (atomically); worker polls per row
 	cancelled: bool, // worker sets on abort (main reads after join)
@@ -610,6 +611,7 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 	job.seed = app.proc_seed if kind == .Make else hm.BIOME_PAINT_SEED
 	job.theme = strings.clone(hm.BIOME_TABLE[job.base].name)
 	job.paint_seq = app.paint_seq
+	job.height_ref = app.hm_height_ref
 	job.hs = make([]f32, w*h)
 	for i in 0 ..< w * h {
 		job.hs[i] = f32(app.hm_img.rgba[i*4]) / 255.0
@@ -626,7 +628,7 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 // no GL calls; buffers are main-allocated and cross ownership on finish.
 biome_worker :: proc(data: rawptr) {
 	job := (^Biome_Job)(data)
-	hm.biome_paint(job.hs, job.w, job.h, job.base, job.seed, job.out, &job.cancel)
+	hm.biome_paint(job.hs, job.w, job.h, job.base, job.seed, job.out, &job.cancel, nil, job.height_ref)
 	delete(job.hs)
 	job.hs = nil
 	if sync.atomic_load(&job.cancel) {
@@ -786,7 +788,7 @@ procgen_apply :: proc(app: ^App) {
 		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX) * PROC_ER_DROPS,
 		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
 	hm.proc_erode(hs, size, size, 5)
-	hm.procgen_stretch_peak(hs)
+	app.hm_height_ref = hm.procgen_stretch_peak(hs)
 
 	// Heights: snapshot the old grid when one exists, then swap.
 	if app.hm_img.rgba != nil {
