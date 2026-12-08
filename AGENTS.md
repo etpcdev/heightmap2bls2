@@ -40,11 +40,11 @@ colourset so brick `color_index` values are valid.
      --use-winsysroot-style --preserve-ms-arch-notation` (≈630 MB; the cache dir
      must be on the same filesystem as the output or xwin fails on cross-device
      rename).
-  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`
-     and `vendor/stb/lib/*.lib` from the **matching** `odin-windows-amd64-…`
-     release zip, then run `scripts/build-raylib-win.sh` to replace raylib with a
-     static-CRT (`/MT`) build — the shipped `raylib.lib` is `/MD` and would make
-     the GUI import `VCRUNTIME140.dll`.
+  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`,
+     `vendor/zlib/libz.lib` and `vendor/stb/lib/*.lib` from the **matching**
+     `odin-windows-amd64-…` release zip, then run `scripts/build-raylib-win.sh`
+     to replace raylib with a static-CRT (`/MT`) build — the shipped
+     `raylib.lib` is `/MD` and would make the GUI import `VCRUNTIME140.dll`.
   Odin needs `-target:windows_amd64 -linker:lld -windows-sdk-root:<sysroot>`;
   the script wraps it. The GUI additionally links `libcmt.lib` explicitly
   (Odin passes `/NODEFAULTLIB:libcmt`, but the `/MT` raylib objects need those
@@ -496,25 +496,34 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   build/scratch files, never committed). Update the ROADMAP.md done line
   in the same commit as the change it describes.
 
-### Release candidates (`scripts/release-rc.sh`)
+### Releases (`scripts/release.sh`)
 
-- `scripts/release-rc.sh` — the RC pipeline, in order: refuse a dirty tree
-  (unless `--allow-dirty`), pick `v<X.Y.Z>-rc<N>` from `VERSION` (N bumped
-  past every local/remote tag), run the pre-PR gates (`check.sh --build`,
-  `cross-windows.sh`, `check-win-wine.sh`), build Linux GUI+CLI natively,
-  package both platforms as `hm2bls-<os>-x64-<tag>.{tar.gz,zip}` (layout:
-  `bin/` + `hm2bls/resources/`, so resource lookup works unmodified), and
-  write `RELEASE_NOTES.md` (artifacts + sha256, verification summary,
-  changes since the previous tag, run instructions).
-- Default is a dry run into `/tmp/opencode/hm2bls-rc/<tag>/`. Only
-  `--publish` creates the GitHub **prerelease** (`gh release create
-  --prerelease`, pinned to the current commit) with both assets. RC tags
-  are never reused: the next run gets `rc<N+1>`.
+- `scripts/release.sh` — the release pipeline, in order: refuse a dirty tree
+  (unless `--allow-dirty`), pick the tag, run the pre-PR gates
+  (`check.sh --build`, `cross-windows.sh`, `check-win-wine.sh`), build Linux
+  GUI+CLI natively, package both platforms as
+  `hm2bls-<os>-x64-<tag>.{tar.gz,zip}` (layout: `bin/` + `hm2bls/resources/`,
+  so resource lookup works unmodified), and write `RELEASE_NOTES.md`
+  (artifacts + sha256, verification summary, changes since the previous tag,
+  run instructions). Both archives also carry `addons/` with the five
+  `brickpacks/*.zip` (plus a README mapping pack → preset), and the same
+  packs are uploaded as standalone release assets.
+- Two kinds, same pipeline:
+  - **RC (default):** tag `v<X.Y.Z>-rc<N>` from `VERSION`, N bumped past every
+    local/remote tag, published as a GitHub **prerelease**. The notes say it is
+    not final.
+  - **Final (`--final`):** tag `v<X.Y.Z>`, published as a normal (latest)
+    release. Refused unless on `main` (override `--allow-branch` for a test
+    run) and refused if the tag already exists — bump `VERSION` in its own
+    commit first, so the final tag always matches a versioned tree.
+- Default is a dry run into `/tmp/opencode/hm2bls-release/<tag>/`. Only
+  `--publish` creates the GitHub release (`gh release create`, pinned to the
+  current commit) with both assets. Tags are never reused.
 - Verify the staged archives before publishing when the layout changed:
   unpack the tar/zip somewhere outside the repo and run `bin/hm2bls-cli
   --version` plus a GUI smoke — resources are found relative to `bin/`.
-- Promoting an RC to a final release is a human call; the RC notes state
-  explicitly that it is not the final release.
+- Promoting an RC to final is a human call: the final release is cut from the
+  merged `main`, with the same gates re-run.
 
 ## 18. Product roadmap
 
