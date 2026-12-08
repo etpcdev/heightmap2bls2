@@ -167,7 +167,7 @@ launch imports them automatically.
 See [`CONTRIBUTING.md`](CONTRIBUTING.md). If you drive an AI/LLM agent on this
 repo, point it at [`AGENTS.md`](AGENTS.md) first — that is the full rulebook.
 
-Brick add-ons bundled in releases are by *goldtit* / *gringo*
+Brick add-ons bundled in releases are by *Goldtits* / *El Gringo*
 (`Brick_4n8brick*`) and *[GSF]Ghost* (`Brick_ModTer_*`), shipped as published.
 The original Python implementation of this idea lives at
 <https://github.com/etpcdev/heightmap2bls>.

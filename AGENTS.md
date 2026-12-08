@@ -307,7 +307,7 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
 - First entry = small brick (per-pixel), second = large brick (merged blocks).
 - Presets: **default** `1x1x5`/`2x2x5` (no add-on needed — reference calls these the
   "default bricks"); **miniterrain add-on** `4x4 5brick`/`8x8 5brick`
-  (Goldtits `Brick_4n8brickH.zip` in `brickpacks/`); **miniterrain tall** `4x4 30brick`/
+  (`Brick_4n8brickH.zip` in `brickpacks/`); **miniterrain tall** `4x4 30brick`/
   `8x8 30brick` (`Brick_4n8brickT.zip`). ModTer presets need `Brick_ModTer_*.zip`.
   `shape` = [studsX, studsY, platesZ]; studs = pixel footprint.
 
