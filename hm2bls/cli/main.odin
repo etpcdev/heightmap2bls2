@@ -141,8 +141,7 @@ load_settings_ref :: proc(ref: string) -> (hm.Settings, bool) {
 		}
 		return s, true
 	}
-	base := cli_base_dir(context.temp_allocator)
-	return hm.settings_load(base, ref)
+	return hm.settings_load(ref)
 }
 
 // apply_settings_to_opts lays a Settings file under the CLI opts. Unlike
@@ -211,8 +210,7 @@ save_settings_ref :: proc(ref: string, s: hm.Settings) -> bool {
 		}
 		return os.write_entire_file(ref, data) == nil
 	}
-	base := cli_base_dir(context.temp_allocator)
-	return hm.settings_save(base, ref, s)
+	return hm.settings_save(ref, s)
 }
 
 // strip_settings_args removes the --settings/--save-settings pairs so the
@@ -753,6 +751,8 @@ main :: proc() {
 	}
 	cmd := args[0]
 	rest := args[1:]
+	// One-time import of presets saved next to the binary by older builds.
+	_ = hm.presets_migrate_legacy(cli_base_dir(context.temp_allocator))
 	switch cmd {
 	case "--help", "-h", "help":
 		usage()

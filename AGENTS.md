@@ -11,6 +11,9 @@ A fast, lightweight **terrain-authoring GUI program written in Odin** that conve
 into a **valid Blockland `.bls` save file**, where the terrain is represented **as bricks in
 game** (Blockland saves can only store bricks, not terrain meshes).
 
+**License: GPLv3**, inherited from the original Python project
+(https://github.com/etpcdev/heightmap2bls). Full text in `LICENSE`.
+
 Beyond converting, it is a paintable editor: height/biome brushes sculpt
 both images in-app with a live 3D voxel preview, named JSON presets
 persist setups, and Generate consumes the edited grids directly.
@@ -99,9 +102,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── bls_writer.odin       ← CRLF writer, 64-line palette, positions
 │   │   ├── biome.odin            ← 28 palettes + companions + classify + RNG
 │   │   └── presets.odin          ← JSON Settings save/load/list/delete
-│   ├── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
-│   ├── presets/                  ← gitignored user-local state (last.json + named)
-│   └── out/                      ← gitignored default output dir (map.bls)
+│   └── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
 ├── example/                      ← reference material (read-only reference!)
 │   ├── heightmap2bls/            ← the author's 2-years-old Python reference implementation
 │   │   ├── hm2bls.py             ← CLI (argparse) — feature list & flags
@@ -117,6 +118,11 @@ slopdev/heightmap2bls/            ← project root
 ├── slopdev/res/                  ← large test maps (4033² etc., outside the repo)
 └── AGENTS.md                     ← this file
 ```
+
+**User state lives outside the tree** (see §2): presets and the last-session
+autosave in `<config>/hm2bls2/presets/`, the GUI's default output in
+`<Documents>/hm2bls2/map.bls`. `hm2bls/presets/` and `hm2bls/out/` remain
+gitignored as legacy locations older builds wrote to.
 
 **Context-safety rule: NEVER `cat`/read a whole `.bls` file.** They are up to 12 MB
 (hundreds of thousands of lines) and will wipe the context window. Use
@@ -440,7 +446,7 @@ entries: `git show 8011532:progress/` (the last commit that had them).
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
 - The repo tracks everything (code, `res/` test maps, `example/` reference).
-  Ignored (see `.gitignore`): regenerable outputs (`hm2bls/out/`,
+  Ignored (see `.gitignore`): regenerable outputs (legacy `hm2bls/out/`,
   `example/.../out/`), `__pycache__`, locally built binaries, editor junk.
 - `main` must always build (`odin check hm2bls` clean) and generate valid saves.
 - New features and fixes are developed on short-lived branches

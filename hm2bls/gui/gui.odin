@@ -298,8 +298,13 @@ new_app :: proc() -> App {
 		pv_dist = 200,
 	}
 	apply_factory_defaults(&app)
+	// One-time import of presets saved next to the binary by older builds.
+	if n := hm.presets_migrate_legacy(app.base_dir); n > 0 {
+		app.status = strings.clone(strings.concatenate({"imported ", fmt.tprintf("%d", n), " preset(s)"}, context.temp_allocator))
+		app.status_ok = true
+	}
 	// Last-session autosave: silent when absent, status note when applied.
-	if s, ok := hm.settings_load(app.base_dir, hm.PRESET_LAST, context.temp_allocator); ok {
+	if s, ok := hm.settings_load(hm.PRESET_LAST, context.temp_allocator); ok {
 		apply_settings(&app, s)
 		app.status = "restored last session"
 		app.status_ok = true
@@ -335,7 +340,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
 	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
-	app.out_path = res_path(app.base_dir, "hm2bls", "out", "map.bls")
+	app.out_path = hm.default_out_path()
 }
 
 // settings_free_strings frees the heap-cloned setting strings (paths +
@@ -465,19 +470,19 @@ preset_refresh_list :: proc(app: ^App) {
 		delete(n)
 	}
 	delete(app.preset_names)
-	app.preset_names = hm.settings_list(app.base_dir)
+	app.preset_names = hm.settings_list()
 	app.preset_idx = 0
 }
 
 // preset_save_last snapshots the session to the reserved autosave.
 // Best-effort (false only matters for status text at manual points).
 preset_save_last :: proc(app: ^App) -> bool {
-	return hm.settings_save(app.base_dir, hm.PRESET_LAST, app_to_settings(app))
+	return hm.settings_save(hm.PRESET_LAST, app_to_settings(app))
 }
 
 // preset_use names the box entry and loads it (menu path).
 preset_use :: proc(app: ^App, name: string) {
-	if s, ok := hm.settings_load(app.base_dir, name, context.temp_allocator); ok {
+	if s, ok := hm.settings_load(name, context.temp_allocator); ok {
 		apply_settings(app, s)
 		delete(app.preset_name)
 		app.preset_name = strings.clone(name)
@@ -1158,7 +1163,7 @@ frame :: proc(app: ^App) {
 			if !hm.preset_name_ok(name) {
 				app.status = "bad preset name (a-z 0-9 - _ space)"
 				app.status_ok = false
-			} else if hm.settings_save(app.base_dir, name, app_to_settings(app)) {
+			} else if hm.settings_save(name, app_to_settings(app)) {
 				preset_refresh_list(app)
 				preset_set_current(app, name)
 				app.status = strings.clone(strings.concatenate({"preset saved: ", name}, context.temp_allocator))
@@ -1171,7 +1176,7 @@ frame :: proc(app: ^App) {
 		bx += 60
 		if button(&ui, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", col_field_bg, col_text) {
 			name := strings.trim_space(app.preset_name)
-			if hm.settings_delete(app.base_dir, name) {
+			if hm.settings_delete(name) {
 				preset_refresh_list(app)
 				app.status = strings.clone(strings.concatenate({"preset deleted: ", name}, context.temp_allocator))
 				app.status_ok = true
