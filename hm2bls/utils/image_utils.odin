@@ -6,19 +6,22 @@ import "core:strings"
 import stbi "vendor:stb/image"
 
 // PNG_LEVEL plumbing: stb exposes its encoder knobs as globals in the
-// same statically-linked archive our write_png call already uses, so we
-// declare (not define) the one we need against the always-linked C
-// library — the linker resolves it from the vendor archive already in
-// the link set. No new dependency, no vendor change, same behavior on
-// Linux/Windows (same stb source builds both archives).
-foreign import cghost "system:c"
+// stb_image_write archive our write_png call already uses. On Linux we
+// declare (not define) them against the always-linked C library — the
+// linker resolves them from the vendor archive already in the link set.
+// On Windows "system:c" is not a linkable name and ODIN_ROOT carries
+// backslashes, so we skip the tuning there and use stb defaults (pixels
+// decode bit-identically either way; only encode speed/size differ).
+when ODIN_OS != .Windows {
+	foreign import cghost "system:c"
 
-@(private)
-foreign cghost {
-	@(link_name="stbi_write_png_compression_level")
-	write_png_compression_level: c.int
-	@(link_name="stbi_write_force_png_filter")
-	write_force_png_filter: c.int
+	@(private)
+	foreign cghost {
+		@(link_name="stbi_write_png_compression_level")
+		write_png_compression_level: c.int
+		@(link_name="stbi_write_force_png_filter")
+		write_force_png_filter: c.int
+	}
 }
 
 // PNG_LEVEL is stb's zlib level (default 8). Measured on 4033² noisy
@@ -77,16 +80,16 @@ load_image_rgba :: proc(
 		// and colour indices on unresized loads.
 		copy(rgba, img[:size_bytes])
 	} else {
-		stbi.resize_uint8(
+		stbi.resize_uint8_linear(
 			([^]u8)(img),
-			width,
-			height,
-			width * forced_channels,
+			i64(width),
+			i64(height),
+			i64(width * forced_channels),
 			([^]u8)(raw_data(rgba)),
-			new_width,
-			new_height,
-			new_width * forced_channels,
-			forced_channels,
+			i64(new_width),
+			i64(new_height),
+			i64(new_width * forced_channels),
+			.RGBA,
 		)
 	}
 
@@ -109,16 +112,16 @@ resize_image_rgba :: proc(src: ImageRGBA, dst_w, dst_h: int, allocator := contex
 	if dst_w == src.width && dst_h == src.height {
 		copy(out, src.rgba)
 	} else {
-		stbi.resize_uint8(
+		stbi.resize_uint8_linear(
 			([^]u8)(raw_data(src.rgba)),
-			c.int(src.width),
-			c.int(src.height),
-			c.int(src.width * 4),
+			i64(src.width),
+			i64(src.height),
+			i64(src.width * 4),
 			([^]u8)(raw_data(out)),
-			c.int(dst_w),
-			c.int(dst_h),
-			c.int(dst_w * 4),
-			4,
+			i64(dst_w),
+			i64(dst_h),
+			i64(dst_w * 4),
+			.RGBA,
 		)
 	}
 	return ImageRGBA{width = dst_w, height = dst_h, pixel_bytes = 4, rgba = out}
@@ -129,9 +132,11 @@ save_image_png :: proc(path: string, img: ImageRGBA) -> bool {
 	if img.rgba == nil || img.width <= 0 || img.height <= 0 {
 		return false
 	}
-	write_png_compression_level = PNG_LEVEL
-	write_force_png_filter = PNG_FILTER
+	when ODIN_OS != .Windows {
+		write_png_compression_level = PNG_LEVEL
+		write_force_png_filter = PNG_FILTER
+	}
 	c_path := strings.clone_to_cstring(path, context.temp_allocator)
-	rc := stbi.write_png(c_path, c.int(img.width), c.int(img.height), 4, raw_data(img.rgba), c.int(img.width * 4))
+	rc := stbi.write_png(c_path, c.int(img.width), c.int(img.height), 4, raw_data(img.rgba), c.ptrdiff_t(img.width * 4))
 	return rc != 0
 }
