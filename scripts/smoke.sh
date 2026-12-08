@@ -9,11 +9,20 @@ BIN="${1:-eye_bin}"
 SECS="${2:-45}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
-[ -x "$BIN" ] || { echo "FAIL: no executable $BIN (build it first)"; exit 1; }
+[ -x "$BIN" ] || { echo "FAIL: no executable $BIN (build it first: odin build hm2bls -out:<name>)"; exit 1; }
 
-pkill -x "$BIN" 2>/dev/null
+# pkill matches the process name: strip a Windows .exe suffix for the
+# match but keep BIN (with suffix) for execution. Missing pkill (plain
+# Windows shells) is tolerated; the timeout kill still closes the app.
+case "$BIN" in
+	*.exe) PNAME="$(basename "$BIN" .exe)" ;;
+	*)     PNAME="$(basename "$BIN")" ;;
+esac
+pkill -x "$PNAME" 2>/dev/null
 sleep 1
-LOG="$(mktemp /tmp/opencode/smoke_XXXX.log)"
+TMPD="${TMPDIR:-/tmp}/opencode"
+mkdir -p "$TMPD" || exit 1
+LOG="$(mktemp "$TMPD/smoke_XXXX.log")"
 timeout "$SECS" "./$BIN" >"$LOG" 2>&1
 code=$?
 tail -2 "$LOG"
