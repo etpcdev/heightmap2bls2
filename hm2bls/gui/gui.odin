@@ -545,15 +545,28 @@ preset_menu_draw :: proc(ui: ^UI, app: ^App) {
 run :: proc() {
 	app := new_app()
 
+	// Resizable: small screens (VM consoles, laptops) must be able to
+	// shrink the window — the frame layout already adapts to the live
+	// window size (panel scrolls, footer/previews anchor to the edges).
+	rl.SetConfigFlags({.WINDOW_RESIZABLE})
 	rl.InitWindow(WIN_W, WIN_H, "heightmap2bls")
 	// Headless/VM/CI without GL drivers: exit cleanly instead of
 	// segfaulting on the dead window (smoke.sh relies on the exit code).
 	if !rl.IsWindowReady() {
 		return
 	}
+	// Open fitting the monitor: a fixed 1200x936 window overflows small
+	// VM consoles and can't be reached. Margin leaves room for taskbars.
+	mon := rl.GetCurrentMonitor()
+	if mw := int(rl.GetMonitorWidth(mon)) - 80; mw >= 640 && WIN_W > mw {
+		rl.SetWindowSize(c.int(mw), rl.GetScreenHeight())
+	}
+	if mh := int(rl.GetMonitorHeight(mon)) - 80; mh >= 480 && WIN_H > mh {
+		rl.SetWindowSize(rl.GetScreenWidth(), c.int(mh))
+	}
 	// Esc is the editor's undock key (see frame): never let it kill the app.
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
-	rl.SetWindowMinSize(960, 780)
+	rl.SetWindowMinSize(640, 480)
 	rl.SetTargetFPS(60)
 	// System monospace for all UI text (fc-match / Fonts lookup with
 	// bundled-path fallbacks; helpers degrade to the default font).

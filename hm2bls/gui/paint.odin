@@ -1517,14 +1517,15 @@ paint_set_open :: proc(app: ^App, open: bool) {
 		return
 	}
 	app.paint_open = open
+	w := int(rl.GetScreenWidth())
 	h := int(rl.GetScreenHeight())
 	if open {
-		rl.SetWindowSize(WIN_W + EDITOR_W, c.int(h))
-		rl.SetWindowMinSize(WIN_W, 780)
+		rl.SetWindowSize(c.int(w + EDITOR_W), c.int(h))
+		rl.SetWindowMinSize(960, 480)
 	} else {
 		app.painting = false
-		rl.SetWindowSize(WIN_W, c.int(h))
-		rl.SetWindowMinSize(960, 780)
+		rl.SetWindowSize(c.int(max(w - EDITOR_W, 640)), c.int(h))
+		rl.SetWindowMinSize(640, 480)
 	}
 }
 

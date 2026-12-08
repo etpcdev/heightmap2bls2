@@ -3,7 +3,9 @@
 Moved out of AGENTS.md §12 on 2026-12-07. Read when working on panel
 layout; the rules for changing the GUI live in AGENTS.md.
 
-Single window (1200×936, widened when the paint editor docks):
+Single resizable window (opens 1200×936, clamped to fit the monitor;
+min 640×480, 960 wide with the paint editor docked — docking grows the
+current width by the editor column instead of resetting it):
 
 - **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
   text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
