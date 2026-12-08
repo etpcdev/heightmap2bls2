@@ -628,8 +628,9 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 	job.paint_seq = app.paint_seq
 	job.height_ref = app.hm_height_ref
 	job.hs = make([]f32, w*h)
-	for i in 0 ..< w * h {
-		job.hs[i] = f32(app.hm_img.rgba[i*4]) / 255.0
+	if hf, hf_ok := hm.heights_f32_from_image(app.hm_img); hf_ok {
+		copy(job.hs, hf)
+		delete(hf)
 	}
 	job.out = make([]u8, w*h*4)
 	app.bm_job = job

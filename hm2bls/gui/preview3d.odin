@@ -105,6 +105,7 @@ Voxel_Job :: struct {
 	ov_rgba:         []u8,
 	ov_w:            int,
 	ov_h:            int,
+	ov_h16:          []u16, // h16 twin of the height snapshot (nil = legacy 8-bit)
 	// Biome-brush snapshot: same idea for the edited colormap RGBA.
 	use_cm_override: bool,
 	cm_rgba:         []u8,
@@ -327,6 +328,9 @@ voxel_worker :: proc(data: rawptr) {
 	ov := hm.ImageRGBA{}
 	if job.use_hm_override && job.ov_rgba != nil {
 		ov = hm.ImageRGBA{width = job.ov_w, height = job.ov_h, pixel_bytes = 4, rgba = job.ov_rgba}
+		if job.ov_h16 != nil && len(job.ov_h16) == job.ov_w * job.ov_h {
+			ov.h16 = job.ov_h16
+		}
 	}
 	cmov := hm.ImageRGBA{}
 	if job.use_cm_override && job.cm_rgba != nil {
@@ -348,6 +352,10 @@ voxel_worker :: proc(data: rawptr) {
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
 		job.ov_rgba = nil
+	}
+	if job.ov_h16 != nil {
+		delete(job.ov_h16)
+		job.ov_h16 = nil
 	}
 	if job.cm_rgba != nil {
 		delete(job.cm_rgba)
@@ -436,6 +444,12 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 		job.ov_h = app.hm_img.height
 		job.ov_rgba = make([]u8, len(app.hm_img.rgba))
 		copy(job.ov_rgba, app.hm_img.rgba)
+		// h16 rides along as its OWN backing array (struct assignment
+		// would only copy the slice header, aliasing live App memory).
+		if app.hm_img.h16 != nil && len(app.hm_img.h16) == app.hm_img.width * app.hm_img.height {
+			job.ov_h16 = make([]u16, len(app.hm_img.h16))
+			copy(job.ov_h16, app.hm_img.h16)
+		}
 	}
 	// Colour snapshot: the Biome layer when selected, else live-edited
 	// file colours — mirrors the Generate precedence exactly.
@@ -523,6 +537,9 @@ voxel_finish :: proc(app: ^App) {
 	delete(job.print_name)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
+	}
+	if job.ov_h16 != nil {
+		delete(job.ov_h16)
 	}
 	if job.cm_rgba != nil {
 		delete(job.cm_rgba)
