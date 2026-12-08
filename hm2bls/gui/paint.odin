@@ -11,10 +11,13 @@ import rl "vendor:raylib"
 import hm "../utils"
 
 // Paintable heightmap editor: click-drag on the 2D heightmap pane raises /
-// lowers terrain with a soft brush. Strokes mutate app.hm_img.rgba in place
-// (native file size); Generate and the voxel worker consume the edited grid
+// lowers terrain with a soft brush. Strokes mutate app.hm_img in place
+// (native file size): the RGBA grid is the 8-bit display copy and h16
+// (when present) is the u16 height truth — every writer updates BOTH via
+// paint_set_h. Generate and the voxel worker consume the edited grid
 // via the hm_override seam when paint_seq > 0. Undo is stroke-coalesced
-// snapshots (push on stroke start, fixed depth); PNG export is Save-As.
+// snapshots (push on stroke start, fixed depth, rgba + h16 paired);
+// PNG export is Save-As.
 
 PAINT_UNDO_DEPTH :: 30
 PAINT_SIZE_MIN   :: 1
@@ -120,6 +123,18 @@ paint_clear :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.paint_redo)
+	for s in app.paint_undo_h {
+		if s != nil {
+			delete(s)
+		}
+	}
+	clear(&app.paint_undo_h)
+	for s in app.paint_redo_h {
+		if s != nil {
+			delete(s)
+		}
+	}
+	clear(&app.paint_redo_h)
 	app.paint_seq = 0
 	app.edited = false
 	app.painting = false
@@ -794,15 +809,17 @@ procgen_apply :: proc(app: ^App) {
 	if app.hm_img.rgba != nil {
 		paint_begin_stroke(app)
 		delete(app.hm_img.rgba)
+		if app.hm_img.h16 != nil {
+			delete(app.hm_img.h16)
+		}
 	}
-	app.hm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4)}
+	app.hm_img = hm.ImageRGBA{width = size, height = size, pixel_bytes = 4, rgba = make([]u8, size*size*4), h16 = make([]u16, size*size)}
 	for i in 0 ..< size * size {
-		v := u8(clamp(int(hs[i] * 255 + 0.5), 0, 255))
-		o := i * 4
-		app.hm_img.rgba[o] = v
-		app.hm_img.rgba[o+1] = v
-		app.hm_img.rgba[o+2] = v
-		app.hm_img.rgba[o+3] = 255
+		// Stretched field is the height truth: u16 first, the display
+		// byte derives from it (pair never diverges).
+		h := u16(clamp(hs[i], 0, 1) * 65535 + 0.5)
+		paint_set_h(&app.hm_img, i, h)
+		app.hm_img.rgba[i*4+3] = 255
 	}
 	paint_reload_texture(app)
 	app.paint_seq += 1
@@ -1029,13 +1046,18 @@ paint_brush_span :: proc(app: ^App) -> int {
 }
 
 // paint_undo_depth caps undo memory: a 1024² canvas costs 4MB per
-// snapshot, so big images get fewer (min 5, max PAINT_UNDO_DEPTH).
+// snapshot (6MB with the paired h16), so big images get fewer
+// (min 5, max PAINT_UNDO_DEPTH).
 paint_undo_depth :: proc(app: ^App) -> int {
 	px := app.hm_img.width * app.hm_img.height
 	if px <= 0 {
 		return PAINT_UNDO_DEPTH
 	}
-	return clamp(64 * 1024 * 1024 / (px * 4), 5, PAINT_UNDO_DEPTH)
+	bpp := 4
+	if app.hm_img.h16 != nil {
+		bpp = 6
+	}
+	return clamp(64 * 1024 * 1024 / (px * bpp), 5, PAINT_UNDO_DEPTH)
 }
 
 // paint_begin_stroke snapshots the grid for undo (stroke-coalesced: one
@@ -1051,14 +1073,34 @@ paint_begin_stroke :: proc(app: ^App) {
 		old := app.paint_undo[0]
 		ordered_remove(&app.paint_undo, 0)
 		delete(old)
+		oldh := app.paint_undo_h[0]
+		ordered_remove(&app.paint_undo_h, 0)
+		if oldh != nil {
+			delete(oldh)
+		}
 	}
 	snap := make([]u8, len(app.hm_img.rgba))
 	copy(snap, app.hm_img.rgba)
 	append(&app.paint_undo, snap)
+	// Paired h16 snapshot (nil entry = the grid had no h16). Selection
+	// height ops route through here too (sel_push_undo), so the two
+	// stacks stay in lockstep without touching sel files.
+	snaph: []u16 = nil
+	if app.hm_img.h16 != nil && len(app.hm_img.h16) == len(app.hm_img.rgba) / 4 {
+		snaph = make([]u16, len(app.hm_img.h16))
+		copy(snaph, app.hm_img.h16)
+	}
+	append(&app.paint_undo_h, snaph)
 	for s in app.paint_redo {
 		delete(s)
 	}
 	clear(&app.paint_redo)
+	for s in app.paint_redo_h {
+		if s != nil {
+			delete(s)
+		}
+	}
+	clear(&app.paint_redo_h)
 	app.paint_stroke_seed = rand.int_range(0, 1 << 30)
 	app.paint_ridge_ang = rand.float32() * math.PI
 	for k in 0 ..< 4 {
@@ -1119,6 +1161,22 @@ brush_weight :: proc(app: ^App, dx, dy, r: int) -> f32 {
 	return base
 }
 
+// paint_set_h writes one height pixel from the u16 truth: h16 plus the
+// derived 8-bit display copy (v = h*255/65535, rounded — exact for
+// legacy v*257 values). Every height writer routes through here so the
+// pair never diverges. On legacy grids (h16 == nil) it writes the
+// display byte only.
+paint_set_h :: proc(img: ^hm.ImageRGBA, idx: int, h: u16) {
+	if img.h16 != nil && idx < len(img.h16) {
+		img.h16[idx] = h
+	}
+	g := u8((u32(h) * 255 + 32767) / 65535)
+	o := idx * 4
+	img.rgba[o] = g
+	img.rgba[o + 1] = g
+	img.rgba[o + 2] = g
+}
+
 // paint_dab stamps the soft brush once at pixel (cx, cy). Cosine falloff,
 // clamped to 0..255, RGB kept equal (grey) so height reads stay exact.
 paint_dab :: proc(app: ^App, cx, cy: int) {
@@ -1141,6 +1199,7 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 		d = -d
 	}
 	r2 := r * r
+	use16 := img.h16 != nil && len(img.h16) == img.width * img.height
 	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
 		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
 			dx := x - cx
@@ -1152,6 +1211,14 @@ paint_dab :: proc(app: ^App, cx, cy: int) {
 			idx := y * img.width + x
 			w := brush_weight(app, dx, dy, r)
 			if w <= 0 {
+				continue
+			}
+			if use16 {
+				// Same float formula in 16-bit units: strength d is in
+				// 255-scale plates, so d*w/255 of full range.
+				cur := f32(img.h16[idx]) / 65535.0
+				nv := cur + f32(d) * w / 255.0
+				paint_set_h(img, idx, u16(clamp(nv, 0, 1) * 65535 + 0.5))
 				continue
 			}
 			v := int(img.rgba[idx * 4]) + int(math.round(f32(d) * w))
@@ -1186,6 +1253,14 @@ smudge_dab :: proc(app: ^App, cx, cy: int) {
 	slo_y := max(0, cy - r - k)
 	shi_y := min(img.height - 1, cy + r + k)
 	sw := shi_x - slo_x + 1
+	if img.h16 != nil && len(img.h16) == img.width * img.height {
+		// 16-bit path: identical math in h16 units (u16 region copy,
+		// u32 window sums), same falloff-weighted mix, rounded;
+		// writes pair h16 + display byte. Rand-free like the 8-bit
+		// path, so strokes stay deterministic.
+		smudge_dab_h16(app, cx, cy, r, t, k, slo_x, shi_x, slo_y, shi_y, sw)
+		return
+	}
 	// Heap buffers: a r=3000 dab holds ~100MB transient, too much for
 	// the temp allocator.
 	snap := make([]u8, (shi_y - slo_y + 1) * sw)
@@ -1268,6 +1343,89 @@ smudge_dab :: proc(app: ^App, cx, cy: int) {
 	}
 }
 
+// smudge_dab_h16 is the 16-bit twin of the box-blur pass inside
+// smudge_dab: same separable sliding-window average over a u16 region
+// copy, same falloff-weighted mix, rounded into paint_set_h. Kept as a
+// separate proc so the 8-bit body above stays byte-identical.
+smudge_dab_h16 :: proc(app: ^App, cx, cy, r: int, t: f32, k, slo_x, shi_x, slo_y, shi_y, sw: int) {
+	img := &app.hm_img
+	snap := make([]u16, (shi_y - slo_y + 1) * sw)
+	defer delete(snap)
+	for y in slo_y ..= shi_y {
+		for x in slo_x ..= shi_x {
+			snap[(y - slo_y) * sw + (x - slo_x)] = img.h16[y * img.width + x]
+		}
+	}
+	// Pass 1: horizontal window sums (u32 is exact: at most
+	// (2k+1)*65535 = 720885 with k <= 5). hcnt is analytic per column.
+	hsum := make([]u32, len(snap))
+	defer delete(hsum)
+	hcnt := make([]int, sw)
+	for x in slo_x ..= shi_x {
+		hcnt[x - slo_x] = min(shi_x, x + k) - max(slo_x, x - k) + 1
+	}
+	for y in slo_y ..= shi_y {
+		acc := 0
+		lo_prev := slo_x
+		hi_prev := slo_x - 1
+		base := (y - slo_y) * sw
+		for x in slo_x ..= shi_x {
+			lo := max(slo_x, x - k)
+			hi := min(shi_x, x + k)
+			for i := hi_prev + 1; i <= hi; i += 1 {
+				acc += int(snap[base + (i - slo_x)])
+			}
+			for i := lo_prev; i < lo; i += 1 {
+				acc -= int(snap[base + (i - slo_x)])
+			}
+			lo_prev, hi_prev = lo, hi
+			hsum[base + (x - slo_x)] = u32(acc)
+		}
+	}
+	// Pass 2 + write: vertical sliding combine over the same clamped
+	// window, then the falloff-weighted mix into the image.
+	r2 := r * r
+	den := f32(r + 1)
+	lo_x := max(0, cx - r)
+	hi_x := min(img.width - 1, cx + r)
+	lo_y := max(0, cy - r)
+	hi_y := min(img.height - 1, cy + r)
+	vsum := make([]int, sw)
+	defer delete(vsum)
+	vlo_prev := slo_y
+	vhi_prev := slo_y - 1
+	for y in lo_y ..= hi_y {
+		vlo := max(slo_y, y - k)
+		vhi := min(shi_y, y + k)
+		for yy := vhi_prev + 1; yy <= vhi; yy += 1 {
+			row := (yy - slo_y) * sw
+			for i in 0 ..< sw {
+				vsum[i] += int(hsum[row + i])
+			}
+		}
+		for yy := vlo_prev; yy < vlo; yy += 1 {
+			row := (yy - slo_y) * sw
+			for i in 0 ..< sw {
+				vsum[i] -= int(hsum[row + i])
+			}
+		}
+		vlo_prev, vhi_prev = vlo, vhi
+		vcnt := vhi - vlo + 1
+		for x in lo_x ..= hi_x {
+			dx := x - cx
+			dy := y - cy
+			if dx * dx + dy * dy > r2 {
+				continue
+			}
+			avg := vsum[x - slo_x] / (hcnt[x - slo_x] * vcnt)
+			old := int(snap[(y - slo_y) * sw + (x - slo_x)])
+			w := 0.5 + 0.5 * math.cos(math.PI*f32(math.sqrt(f64(dx*dx+dy*dy))) / den)
+			v := old + int(math.round(f32(avg - old) * t * w))
+			paint_set_h(img, y * img.width + x, u16(clamp(v, 0, 65535)))
+		}
+	}
+}
+
 // noise_dab roughens the terrain: every pixel in the brush disc gets an
 // independent uniform offset in [-strength, +strength], scaled by the
 // cosine falloff. The opposite of smudge (which pulls toward the average).
@@ -1278,6 +1436,7 @@ noise_dab :: proc(app: ^App, cx, cy: int) {
 	}
 	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 	d := clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)
+	use16 := img.h16 != nil && len(img.h16) == img.width * img.height
 	r2 := r * r
 	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
 		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
@@ -1296,6 +1455,12 @@ noise_dab :: proc(app: ^App, cx, cy: int) {
 				continue
 			}
 			idx := y * img.width + x
+			if use16 {
+				// Same sampled offset (rand stream untouched), scaled
+				// to 16-bit units: 8-bit step s == s*257 heights.
+				paint_set_h(img, idx, u16(clamp(int(img.h16[idx]) + off * 257, 0, 65535)))
+				continue
+			}
 			v := clamp(int(img.rgba[idx * 4]) + off, 0, 255)
 			o := idx * 4
 			img.rgba[o] = u8(v)
@@ -1315,12 +1480,18 @@ flat_dab :: proc(app: ^App, cx, cy: int) {
 	}
 	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
 	v := u8(clamp(app.paint_flat, PAINT_FLAT_MIN, PAINT_FLAT_MAX))
+	use16 := img.h16 != nil && len(img.h16) == img.width * img.height
+	h := u16(v) * 257 // exact legacy value in 16-bit units
 	r2 := r * r
 	for y := max(0, cy - r); y <= min(img.height - 1, cy + r); y += 1 {
 		for x := max(0, cx - r); x <= min(img.width - 1, cx + r); x += 1 {
 			dx := x - cx
 			dy := y - cy
 			if dx * dx + dy * dy > r2 {
+				continue
+			}
+			if use16 {
+				paint_set_h(img, y * img.width + x, h)
 				continue
 			}
 			o := (y * img.width + x) * 4
@@ -1358,7 +1529,9 @@ paint_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 }
 
 // paint_undo_op / paint_redo_op restore snapshots, re-upload, and bump the
-// preview key. Return false when the stack is empty.
+// preview key. Return false when the stack is empty. Paired h16
+// snapshots restore together (adopted buffer; nil clears the grid's
+// h16, so undoing back past a generation drops 16-bit mode again).
 paint_undo_op :: proc(app: ^App) -> bool {
 	if len(app.paint_undo) == 0 || app.hm_img.rgba == nil {
 		return false
@@ -1366,7 +1539,14 @@ paint_undo_op :: proc(app: ^App) -> bool {
 	cur := make([]u8, len(app.hm_img.rgba))
 	copy(cur, app.hm_img.rgba)
 	append(&app.paint_redo, cur)
+	curh: []u16 = nil
+	if app.hm_img.h16 != nil && len(app.hm_img.h16) == len(app.hm_img.rgba) / 4 {
+		curh = make([]u16, len(app.hm_img.h16))
+		copy(curh, app.hm_img.h16)
+	}
+	append(&app.paint_redo_h, curh)
 	snap := pop(&app.paint_undo)
+	snaph := pop(&app.paint_undo_h)
 	if len(snap) == len(app.hm_img.rgba) {
 		copy(app.hm_img.rgba, snap)
 		delete(snap)
@@ -1374,6 +1554,10 @@ paint_undo_op :: proc(app: ^App) -> bool {
 		delete(app.hm_img.rgba)
 		app.hm_img.rgba = snap
 	}
+	if app.hm_img.h16 != nil {
+		delete(app.hm_img.h16)
+	}
+	app.hm_img.h16 = snaph
 	paint_reupload(app)
 	app.paint_seq += 1
 	app.edited = true
@@ -1387,7 +1571,14 @@ paint_redo_op :: proc(app: ^App) -> bool {
 	cur := make([]u8, len(app.hm_img.rgba))
 	copy(cur, app.hm_img.rgba)
 	append(&app.paint_undo, cur)
+	curh: []u16 = nil
+	if app.hm_img.h16 != nil && len(app.hm_img.h16) == len(app.hm_img.rgba) / 4 {
+		curh = make([]u16, len(app.hm_img.h16))
+		copy(curh, app.hm_img.h16)
+	}
+	append(&app.paint_undo_h, curh)
 	snap := pop(&app.paint_redo)
+	snaph := pop(&app.paint_redo_h)
 	if len(snap) == len(app.hm_img.rgba) {
 		copy(app.hm_img.rgba, snap)
 		delete(snap)
@@ -1395,6 +1586,10 @@ paint_redo_op :: proc(app: ^App) -> bool {
 		delete(app.hm_img.rgba)
 		app.hm_img.rgba = snap
 	}
+	if app.hm_img.h16 != nil {
+		delete(app.hm_img.h16)
+	}
+	app.hm_img.h16 = snaph
 	paint_reupload(app)
 	app.paint_seq += 1
 	app.edited = true
@@ -1409,7 +1604,14 @@ paint_export :: proc(app: ^App) {
 		return
 	}
 	if sel, ok := browse_file("Export edited heightmap", app.hm_path, true); ok {
-		if hm.save_image_png(sel, app.hm_img) {
+		exported := false
+		if app.hm_img.h16 != nil {
+			// 16-bit truth present: lossless 16-bit PNG (png16.odin).
+			exported = hm.save_image_png16(sel, app.hm_img)
+		} else {
+			exported = hm.save_image_png(sel, app.hm_img)
+		}
+		if exported {
 			app.status = strings.clone(strings.concatenate({"exported ", sel}, context.temp_allocator))
 			app.status_ok = true
 		} else {
