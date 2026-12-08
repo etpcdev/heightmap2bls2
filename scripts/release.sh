@@ -124,8 +124,8 @@ Drop these .zip files into  Blockland/Add-Ons  and enable them in-game
 (Start Game -> Add-Ons). They are required only by the presets noted below;
 the Default preset needs no add-on.
 
-  Brick_4n8brickH.zip     Mini        (4x4 5brick / 8x8 5brick)   by goldtit
-  Brick_4n8brickT.zip     MiniTall    (4x4 30brick / 8x8 30brick)  by goldtit, gringo
+  Brick_4n8brickH.zip     Mini        (4x4 5brick / 8x8 5brick)   by Goldtits
+  Brick_4n8brickT.zip     MiniTall    (4x4 30brick / 8x8 30brick)  by Goldtits, El Gringo
   Brick_ModTer_BasicPack.zip   ModTerLayered / ModTerFull   by [GSF]Ghost
   Brick_ModTer_RampsPack.zip   ModTerLayered / ModTerFull   by [GSF]Ghost
   Brick_ModTer_4xPack.zip      ModTerLayered / ModTerFull   by [GSF]Ghost
@@ -170,8 +170,8 @@ addon_presets() {
 }
 addon_author() {
 	case "$(basename "$1")" in
-	Brick_4n8brickH.zip) echo "goldtit" ;;
-	Brick_4n8brickT.zip) echo "goldtit, gringo" ;;
+	Brick_4n8brickH.zip) echo "Goldtits" ;;
+	Brick_4n8brickT.zip) echo "Goldtits, El Gringo" ;;
 	Brick_ModTer_*.zip) echo "[GSF]Ghost" ;;
 	*) echo "?" ;;
 	esac
