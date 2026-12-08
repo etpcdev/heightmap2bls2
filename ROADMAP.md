@@ -124,9 +124,9 @@ history and PR bodies.
   intact.
 
 ### Product polish — end-user release (agreed 2026-10-14; docs first, then input QOL, then safety/feedback)
-- [ ] **End-user usage guide** (M): `README.md` walkthrough (install,
-  pick files, Generate, paint, presets) with screenshots. Acceptance:
-  a fresh user generates a save following only the doc.
+- [x] **End-user usage guide** — shipped 2026-12-08: `README.md` (download,
+  run, first steps, features, files/settings) with `docs/screenshot.png`; the
+  human contributor workflow lives in `CONTRIBUTING.md`.
 - [ ] **CLI reference** (S): flags/examples/exit codes for
   `gen`/`make`/`paint`/`biomes` plus `--times` and `--settings`.
   Acceptance: every flag documented, matches `--help` output.
