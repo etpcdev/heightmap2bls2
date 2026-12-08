@@ -380,6 +380,35 @@ shortcuts). Read it when changing layout.
 Full reference (every subcommand, flag, exit code, parity proof) lives in
 `docs/cli.md`. Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli`.
 
+### Windows cross-build workflow (Linux host, no VM)
+
+Run this whenever a change ships to Windows (full recipe in §2):
+
+```
+scripts/build-raylib-win.sh    # once per Odin install: static-CRT raylib 6.2
+scripts/cross-windows.sh       # -> hm2bls/hm2bls.exe, hm2bls/hm2bls-cli.exe
+scripts/check-win-wine.sh      # the gate: without it the exes are unproven
+```
+
+`check-win-wine.sh` runs under wine + Xvfb and must print all `ok:`:
+
+- CLI `--version` answers (`0.1.0` at time of writing);
+- the fixed 128×128 `gen` from shipped resources hashes exactly
+  `1cb4e87b455eb70a1fab8085db9f77718981ed22913078caf897a5d3f990d298`
+  (the Linux build's hash — a mismatch is a real bug, not noise);
+- `savecheck.sh` passes 7/7 on that output;
+- the GUI runs a 30 s headless smoke with no error signatures.
+
+`cross-windows.sh` additionally proves self-containment: `objdump -p` must show
+only OS DLLs for the GUI (no `VCRUNTIME*`/ucrt/raylib/MSVCP) and it refuses a
+`/MD` raylib.lib. The GUI intentionally links `libcmt` (Odin passes
+`/NODEFAULTLIB:libcmt`; see §2) — treat a GUI-only failure as CRT suspicion.
+
+Still not covered here (Windows agent's job): real mouse/keyboard interaction
+(Xvfb + wine has no window-manager focus, synthetic input is dropped), a native
+Windows rebuild, and in-game save load. The `.bls` bytes themselves are proven
+platform-independent by the hash above.
+
 ## 15. Local toolchain notes (Odin `dev-2026-12-nightly:709b1cf` — syntax differs from older Odin!)
 
 Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
@@ -465,6 +494,26 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   must show no `eye_bin`, `smoke_*`, or `.tmp_*` artifacts (ignored
   build/scratch files, never committed). Update the ROADMAP.md done line
   in the same commit as the change it describes.
+
+### Release candidates (`scripts/release-rc.sh`)
+
+- `scripts/release-rc.sh` — the RC pipeline, in order: refuse a dirty tree
+  (unless `--allow-dirty`), pick `v<X.Y.Z>-rc<N>` from `VERSION` (N bumped
+  past every local/remote tag), run the pre-PR gates (`check.sh --build`,
+  `cross-windows.sh`, `check-win-wine.sh`), build Linux GUI+CLI natively,
+  package both platforms as `hm2bls-<os>-x64-<tag>.{tar.gz,zip}` (layout:
+  `bin/` + `hm2bls/resources/`, so resource lookup works unmodified), and
+  write `RELEASE_NOTES.md` (artifacts + sha256, verification summary,
+  changes since the previous tag, run instructions).
+- Default is a dry run into `/tmp/opencode/hm2bls-rc/<tag>/`. Only
+  `--publish` creates the GitHub **prerelease** (`gh release create
+  --prerelease`, pinned to the current commit) with both assets. RC tags
+  are never reused: the next run gets `rc<N+1>`.
+- Verify the staged archives before publishing when the layout changed:
+  unpack the tar/zip somewhere outside the repo and run `bin/hm2bls-cli
+  --version` plus a GUI smoke — resources are found relative to `bin/`.
+- Promoting an RC to a final release is a human call; the RC notes state
+  explicitly that it is not the final release.
 
 ## 18. Product roadmap
 
