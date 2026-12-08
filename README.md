@@ -94,6 +94,9 @@ The **Editor** button docks the paint column with four tabs:
   size, strength and edge softness, with stroke undo and PNG export.
 - **Colour** — paint terrain colours from 28 biome palettes, Scatter or Solid,
   or let auto-biome assign a whole palette.
+- **Selection** — Rect, Ellipse or Lasso select with copy/cut/paste, floating
+  move and feather; Replace/Add/Sub/Intersect modes on both the height and
+  colour layers.
 - **Make** — generate a complete map procedurally: theme, seed, scale,
   roughness, erosion and sea level, then tweak it by hand.
 - **Flora** — scatter trees and rocks on the finished terrain, with a density
@@ -122,6 +125,7 @@ images. The last session is restored on next launch.
 - Five brick presets, including ModTer with wedge/ramp autotiling
 - Nearest-colour mapping against your Blockland colourset (with cache)
 - Height brushes, biome painting, procedural maps, flora
+- Rect/Ellipse/Lasso selections with lossless float move and cut/copy/paste
 - Live voxel preview with brick-count / file-size estimate and palette overlay
 - Named presets, last-session restore
 - Headless CLI (`hm2bls-cli`) with the same pipeline, byte-identical output

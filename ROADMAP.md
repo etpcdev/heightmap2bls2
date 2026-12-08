@@ -47,13 +47,9 @@ history and PR bodies.
 - [x] **Flat layer brush** (S) — shipped 2026-10-12 (feat/flat-brush)
 - [x] **Nature brushes + brush shapes** (M) — shipped 2026-10-12 (feat/nature-brushes)
 - [x] **Procedural map menu** (L) — shipped 2026-10-12 (feat/proc-menu)
-- [ ] **Image editing tools** (L): lasso/box/circle selection with
-  copy/paste/cut (float, move, stamp down) on both paint layers —
-  Height grid plus both colour sources (File colormap and generated
-  Biome layer), with Replace/Add/Subtract/Intersect modes and
-  feather control (lossless guarantee applies to the feather=0 path).
-  Acceptance: a region can be selected, moved and stamped losslessly
-  on the Height grid, the File colormap, and the Biome layer.
+- [x] **Image editing tools** — shipped 2026-12-08 (`select.odin` +
+  `sel_height`/`sel_colour`: Rect/Ellipse/Lasso, float move, cut/copy/paste,
+  feather, Replace/Add/Sub/Inter, h16 preserved).
 - [ ] **Biome canvas helpers** (M, low priority): translucent heightmap
   overlay on the Biome-layer canvas with a transparency slider (view-only,
   never touches either grid; 0% = pure biome colours, 100% = heightmap),
@@ -65,36 +61,12 @@ history and PR bodies.
 - [x] **Biome paint performance** (M) — shipped 2026-10-14 (feat/biome-perf, feat/png-fast)
 - [x] **Biome quality parity** (M) — shipped 2026-10-14 (feat/biome-parity)
 - [x] **Exotic world-gen environments** (L) — shipped 2026-10-14 (feat/exotic-worlds)
-- [ ] **Flora & rocks generator** (L): trees, rocks, foliage and
-  similar structures built from default bricks only (new post-process
-  step over already-generated maps, seeded + deterministic); default
-  tree bricks as their own separate toggle, plus an on/off option in
-  the biome world generator. Acceptance: a generated map gains trees
-  and rocks placeable with the base game, toggleable per run. Note
-  2026-10-13: first attempt (feat/flora, colonization trees) dropped
-  per user verdict — looked spindly/buried; branch deleted. User is
-  prototyping flora in a separate project first, then handing off the
-  design details; revisit on handoff.
-- [ ] **Cross-platform Linux/Windows builds** (M, low priority / later):
-  full Windows compatibility (paths, fonts, native dialogs), with
-  Windows binaries cross-compiled from Linux. Acceptance: same inputs
-  give byte-identical `.bls` on both platforms, GUI smoke clean on
-  Windows. Status 2026-12-08: native Windows slice in PR #18 (builds,
-  Win32 dialogs, resizable/monitor-clamped window, headless guard;
-  determinism + savecheck proven on Windows, GUI smoke via llvmpipe).
-  Still open: Linux-side `odin check` + `gen` byte-parity vs Windows,
-  in-game load of a Windows-generated save, Linux→Windows cross-compile.
-  Update: `scripts/smoke.sh` passes on Windows (8s clean-log run, GL 4.6
-  via Microsoft D3D12 mapping layer; only benign font-raster warnings).
-  Update 2026-12-08 (Linux host): one-toolchain Linux→Windows cross-compile
-  works (`scripts/cross-windows.sh`, Odin `-target:windows_amd64
-  -linker:lld -windows-sdk-root:<xwin splat>`). Cross-built CLI runs under
-  wine and hashes byte-identical to the Linux build (`scripts/parity.sh`
-  1cb4e87b…); GUI smoke is clean under wine + Xvfb (GL 4.5 Mesa, resources
-  load, no error lines). Both exes are single self-contained files: raylib is
-  rebuilt `/MT` (`scripts/build-raylib-win.sh`) and the GUI links `libcmt`
-  explicitly, so no VCRUNTIME140/ucrt/raylib DLLs — only OS DLLs.
-  Remaining: same exe on real Windows (parity hash + in-game save load).
+- [x] **Flora & rocks generator** — shipped 2026-12-08 (`asset2bls/`, Flora
+  tab, density + preview estimate; per-biome tuning tracked below).
+- [x] **Cross-platform Linux/Windows builds** — shipped 2026-12-08: native
+  Windows slice (#18) + one-toolchain cross-compile (`scripts/cross-windows.sh`,
+  static single exe), byte-identical parity under wine, Windows smoke and
+  in-game load verified.
 - [x] **Headless CLI API coverage** (M) — shipped 2026-10-13 (feat/cli)
 - [ ] **Colorset generation** (M, spec: `heightmap2bls/COLORSET_GEN.md`):
   derive a Blockland-compatible colorset with 55 fixed optimal colours
@@ -127,10 +99,11 @@ history and PR bodies.
 - [x] **End-user usage guide** — shipped 2026-12-08: `README.md` (download,
   run, first steps, features, files/settings) with `docs/screenshot.png`; the
   human contributor workflow lives in `CONTRIBUTING.md`.
-- [ ] **CLI reference** (S): flags/examples/exit codes for
-  `gen`/`make`/`paint`/`biomes` plus `--times` and `--settings`.
-  Acceptance: every flag documented, matches `--help` output.
-  (Working draft exists at `docs/cli.md`.)
+- [x] **Per-user state + release pipeline** — shipped 2026-12-08: presets and
+  output in user folders (`HM2BLS_PRESETS_DIR` override, legacy migration),
+  `scripts/release.sh` (RC/final, add-ons in artifacts and as standalone assets).
+- [x] **CLI reference** — shipped 2026-12-08 (`docs/cli.md` covers every
+  subcommand/flag incl. `--times`, `--settings`, flora; matches `--help`).
 - [ ] **In-app help panel** (S): own Help button opening a modal
   panel/tab (Quick start, Tabs, Shortcuts, Selection-float workflow,
   Troubleshooting), no extra floating labels. Acceptance: all
@@ -142,12 +115,8 @@ history and PR bodies.
   numeric box. Acceptance: keyboard position always obvious in-app.
 - [ ] **Dropdown keyboard nav** (S): arrows + Enter/Esc drive Theme /
   preset / biome pickers. Acceptance: full selection without a mouse.
-- [ ] **File-dialog auto-detect** (M): probe the session
-  (`XDG_CURRENT_DESKTOP`, portal, `zenity`/`qarma`/`kdialog`, Win32
-  `GetOpenFileName`) and use the system default with a graceful
-  fallback chain, never telling the user to install anything.
-  Acceptance: GNOME→GTK picker, KDE→KDE picker, Windows→native,
-  no missing-tool error. Rewrites `gui/dialog.odin` + `AGENTS.md` §2.
+- [x] **File-dialog auto-detect** — shipped 2026-12-08 (#18): zenity/qarma/
+  kdialog per `XDG_CURRENT_DESKTOP`, Win32 dialogs, typed-path fallback.
 - [ ] **Contextual button colours** (S): buttons change colour where it
   matters — Generate green when ready / grey when preflight fails,
   Cancel + destructive actions red while armed, active tool
