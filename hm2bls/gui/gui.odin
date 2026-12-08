@@ -232,8 +232,9 @@ App :: struct {
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
 // matter where the app is launched from: the binary may sit beside
 // AGENTS.md or one level down in hm2bls/, so the exe folder and its parent
-// are both probed for hm2bls/resources. Falls back to "" (bare relative
-// paths, old behaviour) when neither hits.
+// are both probed for hm2bls/resources. Falls back to the exe folder
+// (paths resolve next to the binary; factory defaults fail to load there
+// instead of crashing) when neither hits.
 exe_base_dir :: proc(allocator := context.allocator) -> string {
 	if len(os.args) == 0 {
 		return ""
@@ -544,10 +545,39 @@ preset_menu_draw :: proc(ui: ^UI, app: ^App) {
 run :: proc() {
 	app := new_app()
 
+	// Resizable: small screens (VM consoles, laptops) must be able to
+	// shrink the window — the frame layout already adapts to the live
+	// window size (panel scrolls, footer/previews anchor to the edges).
+	rl.SetConfigFlags({.WINDOW_RESIZABLE})
 	rl.InitWindow(WIN_W, WIN_H, "heightmap2bls")
+	// Headless/VM/CI without GL drivers: exit cleanly instead of
+	// segfaulting on the dead window (smoke.sh relies on the exit code).
+	if !rl.IsWindowReady() {
+		return
+	}
+	// Open fitting the monitor: a fixed 1200x936 window overflows small
+	// VM consoles and can't be reached. Margin leaves room for taskbars
+	// and the title bar; the window is then centred so its decorations
+	// start onscreen. Skipped entirely on big monitors (1080p+).
+	mon := rl.GetCurrentMonitor()
+	clamped := false
+	if mw := int(rl.GetMonitorWidth(mon)) - 80; mw >= 640 && WIN_W > mw {
+		rl.SetWindowSize(c.int(mw), rl.GetScreenHeight())
+		clamped = true
+	}
+	if mh := int(rl.GetMonitorHeight(mon)) - 120; mh >= 480 && WIN_H > mh {
+		rl.SetWindowSize(rl.GetScreenWidth(), c.int(mh))
+		clamped = true
+	}
+	if clamped {
+		mp := rl.GetMonitorPosition(mon)
+		wx := int(mp.x) + max((int(rl.GetMonitorWidth(mon)) - int(rl.GetScreenWidth())) / 2, 0)
+		wy := int(mp.y) + max((int(rl.GetMonitorHeight(mon)) - int(rl.GetScreenHeight())) / 2, 0)
+		rl.SetWindowPosition(c.int(wx), c.int(wy))
+	}
 	// Esc is the editor's undock key (see frame): never let it kill the app.
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
-	rl.SetWindowMinSize(960, 780)
+	rl.SetWindowMinSize(640, 480)
 	rl.SetTargetFPS(60)
 	// System monospace for all UI text (fc-match / Fonts lookup with
 	// bundled-path fallbacks; helpers degrade to the default font).
@@ -1276,7 +1306,7 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	root, ok := browse_dir("Select Blockland root folder", "")
 	if !ok {
 		if dialog_tool() == .None {
-			app.status = "no system folder dialog found (install zenity)"
+			app.status = "no system folder picker available — type or paste the path"
 			app.status_ok = false
 		} else {
 			app.status = "Blockland root not selected"
@@ -1352,7 +1382,7 @@ file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int,
 			path^ = sel
 			cursor^ = len(sel)
 		} else if dialog_tool() == .None {
-			app.status = "no system file dialog found (install zenity)"
+			app.status = "no system file picker available — type or paste the path"
 			app.status_ok = false
 		}
 	}

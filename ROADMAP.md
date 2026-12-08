@@ -79,7 +79,13 @@ history and PR bodies.
   full Windows compatibility (paths, fonts, native dialogs), with
   Windows binaries cross-compiled from Linux. Acceptance: same inputs
   give byte-identical `.bls` on both platforms, GUI smoke clean on
-  Windows.
+  Windows. Status 2026-12-08: native Windows slice in PR #18 (builds,
+  Win32 dialogs, resizable/monitor-clamped window, headless guard;
+  determinism + savecheck proven on Windows, GUI smoke via llvmpipe).
+  Still open: Linux-side `odin check` + `gen` byte-parity vs Windows,
+  in-game load of a Windows-generated save, Linux→Windows cross-compile.
+  Update: `scripts/smoke.sh` passes on Windows (8s clean-log run, GL 4.6
+  via Microsoft D3D12 mapping layer; only benign font-raster warnings).
 - [x] **Headless CLI API coverage** (M) — shipped 2026-10-13 (feat/cli)
 - [ ] **Colorset generation** (M, spec: `heightmap2bls/COLORSET_GEN.md`):
   derive a Blockland-compatible colorset with 55 fixed optimal colours

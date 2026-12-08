@@ -28,8 +28,13 @@ colourset so brick `color_index` values are valid.
 - System X11/GL headers exist (`/usr/include/X11/Xlib.h`, `/usr/include/GL/gl.h`).
 - **GUI: raylib, hand-rolled immediate-mode widgets** (label, button,
   textbox, checkbox, number field, slider, dropdown, checkbox rows).
-- File picking uses **NATIVE system dialogs** (zenity, kdialog fallback,
-  via `os.process_exec`; NOT an in-app browser).
+- File picking uses **NATIVE system dialogs, auto-detected per session**
+  (Linux: `zenity` / `qarma` for GTK, `kdialog` for KDE chosen via
+  `XDG_CURRENT_DESKTOP` with graceful fallback; Windows: Win32
+  `GetOpenFileNameW` / `GetSaveFileNameW` / `SHBrowseForFolderW` via
+  `core:sys/windows`, no new dependencies; NOT an in-app browser).
+  If no picker exists the GUI must degrade to manual path entry —
+  never tell the user to install anything.
 - UI text uses the **system monospace font** (`fc-match monospace` on
   Linux, `%WINDIR%\Fonts` candidates on Windows, hardcoded fallbacks;
   raylib default font as last resort), loaded once at startup.
@@ -46,7 +51,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── widgets.odin          ← immediate-mode widgets + theme + font helpers
 │   │   ├── paint.odin            ← height/biome brush engine, editor pane, undo
 │   │   ├── preview3d.odin        ← voxel worker, twin meshes, stats/overlay header
-│   │   ├── dialog.odin           ← native file/folder dialogs (zenity/kdialog)
+│   │   ├── dialog.odin           ← native file/folder dialogs (auto-detected: zenity/qarma/kdialog on Linux, Win32 on Windows)
 │   │   └── font.odin             ← system monospace lookup + load
 │   ├── utils/
 │   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
