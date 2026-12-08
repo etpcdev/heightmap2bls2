@@ -232,8 +232,9 @@ App :: struct {
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
 // matter where the app is launched from: the binary may sit beside
 // AGENTS.md or one level down in hm2bls/, so the exe folder and its parent
-// are both probed for hm2bls/resources. Falls back to "" (bare relative
-// paths, old behaviour) when neither hits.
+// are both probed for hm2bls/resources. Falls back to the exe folder
+// (paths resolve next to the binary; factory defaults fail to load there
+// instead of crashing) when neither hits.
 exe_base_dir :: proc(allocator := context.allocator) -> string {
 	if len(os.args) == 0 {
 		return ""
@@ -545,6 +546,11 @@ run :: proc() {
 	app := new_app()
 
 	rl.InitWindow(WIN_W, WIN_H, "heightmap2bls")
+	// Headless/VM/CI without GL drivers: exit cleanly instead of
+	// segfaulting on the dead window (smoke.sh relies on the exit code).
+	if !rl.IsWindowReady() {
+		return
+	}
 	// Esc is the editor's undock key (see frame): never let it kill the app.
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(960, 780)
@@ -1276,7 +1282,7 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	root, ok := browse_dir("Select Blockland root folder", "")
 	if !ok {
 		if dialog_tool() == .None {
-			app.status = "no system folder dialog found (install zenity)"
+			app.status = "no system folder picker available — type or paste the path"
 			app.status_ok = false
 		} else {
 			app.status = "Blockland root not selected"
@@ -1352,7 +1358,7 @@ file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int,
 			path^ = sel
 			cursor^ = len(sel)
 		} else if dialog_tool() == .None {
-			app.status = "no system file dialog found (install zenity)"
+			app.status = "no system file picker available — type or paste the path"
 			app.status_ok = false
 		}
 	}

@@ -253,7 +253,7 @@ bm_export :: proc(app: ^App) {
 			app.status_ok = false
 		}
 	} else if dialog_tool() == .None {
-		app.status = "no system file dialog found (install zenity)"
+		app.status = "no system file picker available — type or paste the path"
 		app.status_ok = false
 	}
 }
@@ -474,7 +474,7 @@ biome_export :: proc(app: ^App) {
 			app.status_ok = false
 		}
 	} else if dialog_tool() == .None {
-		app.status = "no system file dialog found (install zenity)"
+		app.status = "no system file picker available — type or paste the path"
 		app.status_ok = false
 	}
 }
@@ -1417,7 +1417,7 @@ paint_export :: proc(app: ^App) {
 			app.status_ok = false
 		}
 	} else if dialog_tool() == .None {
-		app.status = "no system file dialog found (install zenity)"
+		app.status = "no system file picker available — type or paste the path"
 		app.status_ok = false
 	}
 }
