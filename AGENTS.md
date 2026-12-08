@@ -103,13 +103,18 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── biome.odin            ← 28 palettes + companions + classify + RNG
 │   │   └── presets.odin          ← JSON Settings save/load/list/delete
 │   └── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
-├── brickpacks/                   ← Blockland add-ons the non-default presets need
-│   ├── Brick_4n8brickH.zip       ← Mini preset (4x4/8x8 5brick)
-│   ├── Brick_4n8brickT.zip       ← MiniTall preset (4x4/8x8 30brick)
-│   └── Brick_ModTer_*.zip        ← ModTerLayered/ModTerFull (Basic, Ramps, 4x)
-├── testdata/                     ← format ground truth (§13)
-│   ├── brickparams.bls           ← 2.6 KB, tiny hand-made parameter test save
-│   └── Blockland Sign.bls        ← 5.4 KB, real save, empty description
+├── example/                      ← reference material (read-only reference!)
+│   ├── heightmap2bls/            ← the author's 2-years-old Python reference implementation
+│   │   ├── hm2bls.py             ← CLI (argparse) — feature list & flags
+│   │   ├── hm2bls/{__init__,blsutils,maps}.py ← pipeline + BLS writer + colourset (see §10)
+│   │   ├── res/default/{colorSet.txt,defaultBricks.json,colorMap.png}
+│   │   ├── res/{terrainBricks.json,terrainTall.json,Brick_4n8brick*.zip,brickTemplate.json}
+│   │   ├── demomaps/*.bls        ← outputs of the old tool (8–12 MB each)
+│   │   └── README.md             ← usage docs of the reference tool
+│   └── default_saves/*.bls       ← REAL game saves (ground truth for format verification)
+│       ├── brickparams.bls       ← 2.6 KB, tiny hand-made parameter test save
+│       ├── Blockland Sign.bls    ← 5.4 KB, real save, empty description
+│       └── Apartment/Cottage/…   ← real saves, non-empty descriptions
 ├── slopdev/res/                  ← large test maps (4033² etc., outside the repo)
 └── AGENTS.md                     ← this file
 ```
@@ -440,9 +445,9 @@ entries: `git show 8011532:progress/` (the last commit that had them).
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
-- The repo tracks everything (code, `brickpacks/`, `testdata/`).
-  Ignored (see `.gitignore`): regenerable outputs (legacy `hm2bls/out/`),
-  `__pycache__`, locally built binaries, editor junk.
+- The repo tracks everything (code, `res/` test maps, `example/` reference).
+  Ignored (see `.gitignore`): regenerable outputs (legacy `hm2bls/out/`,
+  `example/.../out/`), `__pycache__`, locally built binaries, editor junk.
 - `main` must always build (`odin check hm2bls` clean) and generate valid saves.
 - New features and fixes are developed on short-lived branches
   (`feat/<name>`, `fix/<name>`) cut from `main`.
