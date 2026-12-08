@@ -10,3 +10,4 @@ Paths are relative to the project root; most live here, stragglers elsewhere.
 | smoke.sh  | scripts/smoke.sh      | run GUI binary, scan log for errors               |
 | runlog.sh | scripts/runlog.sh     | run CMD to LOGFILE, keep the true exit code       |
 | parity.sh | scripts/parity.sh     | cross-OS check: fixed gen from shipped resources + sha256 |
+| cross-windows.sh | scripts/cross-windows.sh | cross-compile Windows GUI+CLI from Linux (`-windows-sdk-root`) |

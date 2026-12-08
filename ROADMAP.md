@@ -86,6 +86,13 @@ history and PR bodies.
   in-game load of a Windows-generated save, Linux→Windows cross-compile.
   Update: `scripts/smoke.sh` passes on Windows (8s clean-log run, GL 4.6
   via Microsoft D3D12 mapping layer; only benign font-raster warnings).
+  Update 2026-12-08 (Linux host): one-toolchain Linux→Windows cross-compile
+  works (`scripts/cross-windows.sh`, Odin `-target:windows_amd64
+  -linker:lld -windows-sdk-root:<xwin splat>`). Cross-built CLI runs under
+  wine and hashes byte-identical to the Linux build (`scripts/parity.sh`
+  1cb4e87b…); GUI smoke is clean under wine + Xvfb (GL 4.5 Mesa, resources
+  load, no error lines). Remaining: same exe on real Windows (parity hash +
+  in-game save load).
 - [x] **Headless CLI API coverage** (M) — shipped 2026-10-13 (feat/cli)
 - [ ] **Colorset generation** (M, spec: `heightmap2bls/COLORSET_GEN.md`):
   derive a Blockland-compatible colorset with 55 fixed optimal colours

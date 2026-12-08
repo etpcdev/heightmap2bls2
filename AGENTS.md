@@ -22,10 +22,36 @@ colourset so brick `color_index` values are valid.
 ## 2. Constraints
 
 - **Odin only**, default/bundled dependencies (vendor libs from the Odin SDK are OK).
-  Local toolchain: `odin` at `/usr/bin/odin`, SDK root `/usr/lib/odin/`.
+  Toolchain version on every dev box: `odin version` →
+  **`dev-2026-12-nightly:709b1cf`**. Install paths differ per machine, so never
+  hardcode them: Linux `/usr/local/bin/odin` (SDK root `/opt/odin/`), Windows
+  `C:\odin\odin.exe` (on `PATH`; Git Bash sees it as `/c/odin`).
+  If the vendor STB libs are missing, build them once per install:
+  Linux `sudo /opt/odin/vendor/stb/src/build_stb.sh`.
+- **Windows binaries are cross-compiled from Linux** with the same one toolchain:
+  `scripts/cross-windows.sh` → `hm2bls/hm2bls.exe` + `hm2bls/hm2bls-cli.exe`
+  (gitignored). One-time host setup, none of it in the repo:
+  1. `lld-link` — Debian: `apt install lld`.
+  2. SDK+CRT sysroot via [xwin](https://github.com/Jake-Shadle/xwin) 0.10:
+     `xwin --accept-license --cache-dir ~/.cache/xwin splat --output ~/winsysroot
+     --use-winsysroot-style --preserve-ms-arch-notation` (≈630 MB; the cache dir
+     must be on the same filesystem as the output or xwin fails on cross-device
+     rename).
+  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`
+     and `vendor/stb/lib/*.lib` from the **matching** `odin-windows-amd64-…`
+     release zip (raylib 6.2 static lib, MSVC-built stb libs).
+  Odin needs `-target:windows_amd64 -linker:lld -windows-sdk-root:<sysroot>`;
+  the script wraps it. Verify without Windows: `wine64` runs the CLI and
+  `scripts/parity.sh` hash-matches the Linux build; GUI smoke under wine +
+  Xvfb is clean. The GUI exe imports `VCRUNTIME140.dll` (raylib is /MD);
+  the CLI is static-CRT and needs nothing beyond stock Windows.
 - Vendored and available (verified): `vendor:stb/image`, `vendor:raylib`,
   `vendor:microui`, `vendor:nanovg`, `vendor:glfw`, `vendor:sdl2/sdl3`, `vendor:zlib`, …
-- System X11/GL headers exist (`/usr/include/X11/Xlib.h`, `/usr/include/GL/gl.h`).
+- System X11/GL **dev** headers/libs exist on Linux (`/usr/include/X11/Xlib.h`,
+  `/usr/include/GL/gl.h` + the `libX11.so` symlink). A bare runtime install lacks
+  them and the link fails with `cannot find -lX11` → `apt install libx11-dev
+  libgl-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev` (Debian).
+  Windows needs nothing beyond the MSVC/MinGW toolchain the Odin install ships with.
 - **GUI: raylib, hand-rolled immediate-mode widgets** (label, button,
   textbox, checkbox, number field, slider, dropdown, checkbox rows).
 - File picking uses **NATIVE system dialogs, auto-detected per session**
@@ -347,7 +373,7 @@ shortcuts). Read it when changing layout.
 Full reference (every subcommand, flag, exit code, parity proof) lives in
 `docs/cli.md`. Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli`.
 
-## 15. Local toolchain notes (Odin dev-2026-09 — syntax differs from older Odin!)
+## 15. Local toolchain notes (Odin `dev-2026-12-nightly:709b1cf` — syntax differs from older Odin!)
 
 Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 
