@@ -10,9 +10,10 @@
 #   1. lld-link            Debian: apt install lld
 #   2. SDK+CRT sysroot     xwin --accept-license splat --output ~/winsysroot \
 #                               --use-winsysroot-style --preserve-ms-arch-notation
-#   3. Windows vendor libs into the Odin install: extract vendor/raylib/windows/*
-#      and vendor/stb/lib/*.lib from the matching odin-windows-amd64 release zip,
-#      then run scripts/build-raylib-win.sh so raylib is the static-CRT (/MT) build.
+#   3. Windows vendor libs into the Odin install: extract vendor/raylib/windows/*,
+#      vendor/zlib/libz.lib and vendor/stb/lib/*.lib from the matching
+#      odin-windows-amd64 release zip, then run scripts/build-raylib-win.sh so
+#      raylib is the static-CRT (/MT) build.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
@@ -26,8 +27,9 @@ command -v odin >/dev/null 2>&1 || { echo "FAIL: 'odin' not on PATH"; exit 1; }
 command -v lld-link >/dev/null 2>&1 || { echo "FAIL: 'lld-link' not found (Debian: apt install lld)"; exit 1; }
 
 ODIN_ROOT="$(odin root)"
-for f in vendor/raylib/windows/raylib.lib vendor/stb/lib/stb_image.lib \
-	vendor/stb/lib/stb_image_write.lib vendor/stb/lib/stb_image_resize2.lib; do
+for f in vendor/raylib/windows/raylib.lib vendor/zlib/libz.lib \
+	vendor/stb/lib/stb_image.lib vendor/stb/lib/stb_image_write.lib \
+	vendor/stb/lib/stb_image_resize2.lib; do
 	[ -f "$ODIN_ROOT/$f" ] || {
 		echo "FAIL: missing $ODIN_ROOT/$f"
 		echo "      stage the Windows Odin release zip's vendor libs (AGENTS.md section 2)"

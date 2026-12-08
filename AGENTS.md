@@ -40,11 +40,11 @@ colourset so brick `color_index` values are valid.
      --use-winsysroot-style --preserve-ms-arch-notation` (≈630 MB; the cache dir
      must be on the same filesystem as the output or xwin fails on cross-device
      rename).
-  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`
-     and `vendor/stb/lib/*.lib` from the **matching** `odin-windows-amd64-…`
-     release zip, then run `scripts/build-raylib-win.sh` to replace raylib with a
-     static-CRT (`/MT`) build — the shipped `raylib.lib` is `/MD` and would make
-     the GUI import `VCRUNTIME140.dll`.
+  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`,
+     `vendor/zlib/libz.lib` and `vendor/stb/lib/*.lib` from the **matching**
+     `odin-windows-amd64-…` release zip, then run `scripts/build-raylib-win.sh`
+     to replace raylib with a static-CRT (`/MT`) build — the shipped
+     `raylib.lib` is `/MD` and would make the GUI import `VCRUNTIME140.dll`.
   Odin needs `-target:windows_amd64 -linker:lld -windows-sdk-root:<sysroot>`;
   the script wraps it. The GUI additionally links `libcmt.lib` explicitly
   (Odin passes `/NODEFAULTLIB:libcmt`, but the `/MT` raylib objects need those
@@ -210,11 +210,11 @@ For our tool each brick line looks like:
   - `y = 0.5·r + 0.25·H`,
   - uniform offsets are harmless (whole-map shift); what matters is the 0.5-unit pitch so
     columns tile exactly.
-- ⚠ The example's hand-tuned position formulas (`x = shape.x·i/2` etc. in `set_pos` /
-  `set_pos_large`) are internally inconsistent by ±0.25 units between brick sizes — do
-  **not** copy them verbatim; implement the clean rules above. The example's *demo map
-  outputs* do tile correctly (8x8 centres spaced 4 units, 4x4 spaced 2 units) — that is
-  the behaviour to reproduce.
+- ⚠ The original Python tool's hand-tuned position formulas (`set_pos` / `set_pos_large`)
+  are internally inconsistent by ±0.25 units between brick sizes — do not copy them
+  verbatim; implement the clean rules above. Its demo maps tile correctly (8x8 centres
+  spaced 4 units, 4x4 spaced 2 units) — that is the behaviour to reproduce. The old
+  project lives at https://github.com/etpcdev/heightmap2bls, not in this repo.
 
 ## 6. Colourset file format (input)
 
@@ -230,8 +230,8 @@ Text file, one colour per line: `r g b a` (4 whitespace-separated numbers).
   brick lines and the palette order in the save.
 - Must yield **≤ 64 colours**; the save always writes exactly 64 (pad the rest with
   `1.000000 0.000000 1.000000 0.000000`).
-- Bundled defaults: `example/heightmap2bls/res/default/colorSet.txt` (Blockland default,
-  mixes float and 0–255 lines) and `example/heightmap2bls/demomaps/colorSet.txt`.
+- Bundled default: `hm2bls/resources/colorset_default.txt` (Blockland default, mixes
+  float and 0–255 lines). Grooved coloursets parse the same way.
 
 ## 7. Colour mapping (pixel colour → colourset index)
 
@@ -243,9 +243,9 @@ Text file, one colour per line: `r g b a` (4 whitespace-separated numbers).
   per pixel without a cache.
 - The mapped index is what goes into each brick's `colorIndex` field.
 
-## 8. Pipeline (feature set — from the reference CLI, all become GUI controls)
+## 8. Pipeline (feature set inherited from the original Python tool; all are GUI controls)
 
-Order (matches `example/heightmap2bls/hm2bls.py`):
+Order (the old tool's script is at https://github.com/etpcdev/heightmap2bls):
 
 1. **Load heightmap** (greyscale; R channel → height 0–255; force RGBA via stb).
 2. **Resize both images** to target W×H if requested (bicubic in reference;
@@ -288,8 +288,9 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
 - First entry = small brick (per-pixel), second = large brick (merged blocks).
 - Presets: **default** `1x1x5`/`2x2x5` (no add-on needed — reference calls these the
   "default bricks"); **miniterrain add-on** `4x4 5brick`/`8x8 5brick`
-  (Goldtits `Brick_4n8brickH.zip`, in `example/.../res/`). `shape` = [studsX, studsY,
-  platesZ]; studs = pixel footprint.
+  (Goldtits `Brick_4n8brickH.zip` in `brickpacks/`); **miniterrain tall** `4x4 30brick`/
+  `8x8 30brick` (`Brick_4n8brickT.zip`). ModTer presets need `Brick_ModTer_*.zip`.
+  `shape` = [studsX, studsY, platesZ]; studs = pixel footprint.
 
 ## 9. Code map (current state — the §3 tree is authoritative)
 
@@ -304,17 +305,16 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
   `odin check hm2bls` for fast type-checking. No `odin.mod` required
   (package directory is enough).
 
-## 10. Reference implementation notes (and its known bugs)
+## 10. Original Python reference (history — NOT vendored in this repo)
 
-Read `example/heightmap2bls/hm2bls/{blsutils,maps,__init__}.py` for logic to port:
+The predecessor lives at **https://github.com/etpcdev/heightmap2bls** and is kept
+for provenance only: every behaviour we need is ported and specified in this file
+(§4–§8), so do not add it back or port from it. Its structure was:
+`blsutils.py` (colourset parse + nearest match + 64-line writer, brick line
+assembly), `maps.py` (load/resize/resize_z/clamp_step/ground),
+`__init__.py` (gapfill/optimize/create_save). All of it is now `utils/` here.
 
-- `BLS_ColorSet` — colorset parsing + `map_colors()` nearest-match + `get_colorset()`
-  (64-line writer with magenta padding).
-- `BLS_Brick.get_brick()` — exact line assembly incl. the empty-print double space.
-- `MapGenerator` — setup/gapfill/optimize/create_save loops.
-- `maps.py` — load/resize/resize_z/clamp_step/ground.
-
-Known bugs **not** to replicate:
+Bugs that existed there and are fixed here (kept as provenance):
 
 1. colourset `DIV` line check crashes on `DIV:Standard` (§6);
 2. optimize merges 2×2 regardless of the large brick's footprint (§8.9);
@@ -323,7 +323,7 @@ Known bugs **not** to replicate:
 5. writes `\n` only on Linux (§4 — must be `\r\n`);
 6. `set_pos`/`set_pos_large` offsets hand-tuned per brick file.
 
-Reference usage docs: `example/heightmap2bls/README.md`.
+Historical usage docs are in that project's README; nothing here depends on it.
 
 ## 11. Performance / practical limits
 
@@ -351,8 +351,8 @@ shortcuts). Read it when changing layout.
 3. Structural checks on generated saves (shell): line 1 exact header; line 2 =
    desc count; 64 colour lines; `Linecount N`; every brick line has 12 fields
    after `"`; file reports CRLF (`file` → "with CRLF line terminators").
-4. Compare structure against `example/default_saves/brickparams.bls` (tiny) and
-   `Blockland Sign.bls`.
+4. Compare structure against `testdata/brickparams.bls` (tiny) and
+   `testdata/Blockland Sign.bls` (both real saves).
 5. In-game smoke test (from reference README): write the output directly into the game's
    `saves/` folder (e.g. `.../Blockland/saves/map.bls`) while the game is running, then
    reload the save to hot-swap without restarting.
@@ -510,7 +510,9 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   `hm2bls-<os>-x64-<tag>.{tar.gz,zip}` (layout: `bin/` + `hm2bls/resources/`,
   so resource lookup works unmodified), and write `RELEASE_NOTES.md`
   (artifacts + sha256, verification summary, changes since the previous tag,
-  run instructions).
+  run instructions). Both archives also carry `addons/` with the five
+  `brickpacks/*.zip` (plus a README mapping pack → preset), and the same
+  packs are uploaded as standalone release assets.
 - Two kinds, same pipeline:
   - **RC (default):** tag `v<X.Y.Z>-rc<N>` from `VERSION`, N bumped past every
     local/remote tag, published as a GitHub **prerelease**. The notes say it is
@@ -539,5 +541,6 @@ bottom. Open choices awaiting a user call live in
 
 - No terrain mesh output, no Brickadia `.brs`, no parsing of arbitrary existing saves
   (except optionally reading a colourset out of a save later — not required).
-- No add-on downloading; `Brick_4n8brick*.zip` already exists under `example/.../res/`.
-- Do not modify anything under `example/` (reference material).
+- No add-on downloading; the required packs ship in `brickpacks/` and in every
+  release artifact's `addons/` folder.
+
