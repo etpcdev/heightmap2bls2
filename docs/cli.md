@@ -21,6 +21,8 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
 - `paint --hm H --out PNG [--theme NAME] [--seed N] [--times]` — heightmap
   straight to colormap PNG (biome-paint benchmark/inspection; default seed
   = fixed Auto-biome seed). `biomes` lists the 28 theme names + indices.
+  `--version` prints the release version (repo `VERSION` file, baked in at
+  compile time; the GUI shows it in the window title).
 - `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
   `make` adds procgen + paint norms/moisture/main; `paint` prints paint
   norms/moisture/main + png + wall).

@@ -9,6 +9,7 @@
 //   hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]
 //   hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]
 //   hm2bls-cli biomes
+//   hm2bls-cli --version
 package main
 
 import "core:encoding/json"
@@ -246,6 +247,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli biomes")
+	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
 	fmt.println("  --step N (1)  --blid N (999999)  --print NAME (Letters/-space)")
@@ -747,6 +749,9 @@ main :: proc() {
 	switch cmd {
 	case "--help", "-h", "help":
 		usage()
+		os.exit(0)
+	case "--version", "-V", "version":
+		fmt.println(hm.app_version())
 		os.exit(0)
 	case "biomes":
 		os.exit(run_biomes())

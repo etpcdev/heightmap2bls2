@@ -1,0 +1,8 @@
+# Keep LF endings on code/scripts everywhere (Windows checkouts must not
+# CRLF them). Generated saves keep CRLF in the working copy (the writer
+# emits \r\n explicitly; git must not touch them).
+*.sh   text eol=lf
+*.odin text eol=lf
+*.bls  binary
+*.exe  binary
+*.png  binary

@@ -549,7 +549,8 @@ run :: proc() {
 	// shrink the window — the frame layout already adapts to the live
 	// window size (panel scrolls, footer/previews anchor to the edges).
 	rl.SetConfigFlags({.WINDOW_RESIZABLE})
-	rl.InitWindow(WIN_W, WIN_H, "heightmap2bls")
+	title := strings.clone_to_cstring(fmt.tprintf("heightmap2bls %s", hm.app_version()), context.temp_allocator)
+	rl.InitWindow(WIN_W, WIN_H, title)
 	// Headless/VM/CI without GL drivers: exit cleanly instead of
 	// segfaulting on the dead window (smoke.sh relies on the exit code).
 	if !rl.IsWindowReady() {
