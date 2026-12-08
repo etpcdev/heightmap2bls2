@@ -22,10 +22,43 @@ colourset so brick `color_index` values are valid.
 ## 2. Constraints
 
 - **Odin only**, default/bundled dependencies (vendor libs from the Odin SDK are OK).
-  Local toolchain: `odin` at `/usr/bin/odin`, SDK root `/usr/lib/odin/`.
+  Toolchain version on every dev box: `odin version` →
+  **`dev-2026-12-nightly:709b1cf`**. Install paths differ per machine, so never
+  hardcode them: Linux `/usr/local/bin/odin` (SDK root `/opt/odin/`), Windows
+  `C:\odin\odin.exe` (on `PATH`; Git Bash sees it as `/c/odin`).
+  If the vendor STB libs are missing, build them once per install:
+  Linux `sudo /opt/odin/vendor/stb/src/build_stb.sh`.
+- **Windows binaries are cross-compiled from Linux** with the same one toolchain:
+  `scripts/cross-windows.sh` → `hm2bls/hm2bls.exe` + `hm2bls/hm2bls-cli.exe`
+  (gitignored). One-time host setup, none of it in the repo:
+  1. `lld-link` — Debian: `apt install lld`.
+  2. SDK+CRT sysroot via [xwin](https://github.com/Jake-Shadle/xwin) 0.10:
+     `xwin --accept-license --cache-dir ~/.cache/xwin splat --output ~/winsysroot
+     --use-winsysroot-style --preserve-ms-arch-notation` (≈630 MB; the cache dir
+     must be on the same filesystem as the output or xwin fails on cross-device
+     rename).
+  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`
+     and `vendor/stb/lib/*.lib` from the **matching** `odin-windows-amd64-…`
+     release zip, then run `scripts/build-raylib-win.sh` to replace raylib with a
+     static-CRT (`/MT`) build — the shipped `raylib.lib` is `/MD` and would make
+     the GUI import `VCRUNTIME140.dll`.
+  Odin needs `-target:windows_amd64 -linker:lld -windows-sdk-root:<sysroot>`;
+  the script wraps it. The GUI additionally links `libcmt.lib` explicitly
+  (Odin passes `/NODEFAULTLIB:libcmt`, but the `/MT` raylib objects need those
+  CRT objects; statically they resolve in `libucrt`, which Odin's `core:c/libc`
+  already uses). Result: **both exes are single self-contained files** — the GUI
+  imports only OS DLLs (kernel32, user32, gdi32, shell32, comdlg32, ole32,
+  winmm, bcrypt, ntdll), the CLI only kernel32/bcrypt/ntdll. No raylib DLL, no
+  VC++ redistributable. Verify without Windows: `wine64` runs the CLI and
+  `scripts/parity.sh` hash-matches the Linux build; GUI smoke under wine +
+  Xvfb is clean.
 - Vendored and available (verified): `vendor:stb/image`, `vendor:raylib`,
   `vendor:microui`, `vendor:nanovg`, `vendor:glfw`, `vendor:sdl2/sdl3`, `vendor:zlib`, …
-- System X11/GL headers exist (`/usr/include/X11/Xlib.h`, `/usr/include/GL/gl.h`).
+- System X11/GL **dev** headers/libs exist on Linux (`/usr/include/X11/Xlib.h`,
+  `/usr/include/GL/gl.h` + the `libX11.so` symlink). A bare runtime install lacks
+  them and the link fails with `cannot find -lX11` → `apt install libx11-dev
+  libgl-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev` (Debian).
+  Windows needs nothing beyond the MSVC/MinGW toolchain the Odin install ships with.
 - **GUI: raylib, hand-rolled immediate-mode widgets** (label, button,
   textbox, checkbox, number field, slider, dropdown, checkbox rows).
 - File picking uses **NATIVE system dialogs, auto-detected per session**
@@ -347,7 +380,36 @@ shortcuts). Read it when changing layout.
 Full reference (every subcommand, flag, exit code, parity proof) lives in
 `docs/cli.md`. Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli`.
 
-## 15. Local toolchain notes (Odin dev-2026-09 — syntax differs from older Odin!)
+### Windows cross-build workflow (Linux host, no VM)
+
+Run this whenever a change ships to Windows (full recipe in §2):
+
+```
+scripts/build-raylib-win.sh    # once per Odin install: static-CRT raylib 6.2
+scripts/cross-windows.sh       # -> hm2bls/hm2bls.exe, hm2bls/hm2bls-cli.exe
+scripts/check-win-wine.sh      # the gate: without it the exes are unproven
+```
+
+`check-win-wine.sh` runs under wine + Xvfb and must print all `ok:`:
+
+- CLI `--version` answers (`0.1.0` at time of writing);
+- the fixed 128×128 `gen` from shipped resources hashes exactly
+  `1cb4e87b455eb70a1fab8085db9f77718981ed22913078caf897a5d3f990d298`
+  (the Linux build's hash — a mismatch is a real bug, not noise);
+- `savecheck.sh` passes 7/7 on that output;
+- the GUI runs a 30 s headless smoke with no error signatures.
+
+`cross-windows.sh` additionally proves self-containment: `objdump -p` must show
+only OS DLLs for the GUI (no `VCRUNTIME*`/ucrt/raylib/MSVCP) and it refuses a
+`/MD` raylib.lib. The GUI intentionally links `libcmt` (Odin passes
+`/NODEFAULTLIB:libcmt`; see §2) — treat a GUI-only failure as CRT suspicion.
+
+Still not covered here (Windows agent's job): real mouse/keyboard interaction
+(Xvfb + wine has no window-manager focus, synthetic input is dropped), a native
+Windows rebuild, and in-game save load. The `.bls` bytes themselves are proven
+platform-independent by the hash above.
+
+## 15. Local toolchain notes (Odin `dev-2026-12-nightly:709b1cf` — syntax differs from older Odin!)
 
 Verified against the bundled stdlib/vendor code. Do NOT write old-style Odin:
 
@@ -432,6 +494,26 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   must show no `eye_bin`, `smoke_*`, or `.tmp_*` artifacts (ignored
   build/scratch files, never committed). Update the ROADMAP.md done line
   in the same commit as the change it describes.
+
+### Release candidates (`scripts/release-rc.sh`)
+
+- `scripts/release-rc.sh` — the RC pipeline, in order: refuse a dirty tree
+  (unless `--allow-dirty`), pick `v<X.Y.Z>-rc<N>` from `VERSION` (N bumped
+  past every local/remote tag), run the pre-PR gates (`check.sh --build`,
+  `cross-windows.sh`, `check-win-wine.sh`), build Linux GUI+CLI natively,
+  package both platforms as `hm2bls-<os>-x64-<tag>.{tar.gz,zip}` (layout:
+  `bin/` + `hm2bls/resources/`, so resource lookup works unmodified), and
+  write `RELEASE_NOTES.md` (artifacts + sha256, verification summary,
+  changes since the previous tag, run instructions).
+- Default is a dry run into `/tmp/opencode/hm2bls-rc/<tag>/`. Only
+  `--publish` creates the GitHub **prerelease** (`gh release create
+  --prerelease`, pinned to the current commit) with both assets. RC tags
+  are never reused: the next run gets `rc<N+1>`.
+- Verify the staged archives before publishing when the layout changed:
+  unpack the tar/zip somewhere outside the repo and run `bin/hm2bls-cli
+  --version` plus a GUI smoke — resources are found relative to `bin/`.
+- Promoting an RC to a final release is a human call; the RC notes state
+  explicitly that it is not the final release.
 
 ## 18. Product roadmap
 

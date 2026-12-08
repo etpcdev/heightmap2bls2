@@ -10,3 +10,7 @@ Paths are relative to the project root; most live here, stragglers elsewhere.
 | smoke.sh  | scripts/smoke.sh      | run GUI binary, scan log for errors               |
 | runlog.sh | scripts/runlog.sh     | run CMD to LOGFILE, keep the true exit code       |
 | parity.sh | scripts/parity.sh     | cross-OS check: fixed gen from shipped resources + sha256 |
+| cross-windows.sh | scripts/cross-windows.sh | cross-compile Windows GUI+CLI from Linux (`-windows-sdk-root`) |
+| build-raylib-win.sh | scripts/build-raylib-win.sh | static-CRT (/MT) raylib 6.2 `.lib` for the cross-built GUI |
+| check-win-wine.sh | scripts/check-win-wine.sh | wine+Xvfb gate: CLI version/parity hash/savecheck + GUI smoke |
+| release-rc.sh | scripts/release-rc.sh | build+verify+package RC (dry run; `--publish` makes a GH prerelease) |
