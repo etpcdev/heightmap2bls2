@@ -550,8 +550,10 @@ run_make :: proc(o: Gen_Opts) -> int {
 		height = size,
 		pixel_bytes = 4,
 		rgba = make([]u8, size * size * 4),
+		h16 = make([]u16, size * size),
 	}
 	defer delete(hm_img.rgba)
+	defer delete(hm_img.h16)
 	for i in 0 ..< size * size {
 		v := u8(clamp(int(hs[i] * 255 + 0.5), 0, 255))
 		off := i * 4
@@ -559,6 +561,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		hm_img.rgba[off+1] = v
 		hm_img.rgba[off+2] = v
 		hm_img.rgba[off+3] = 255
+		hm_img.h16[i] = u16(clamp(hs[i] * 65535.0 + 0.5, 0, 65535))
 	}
 	if o.hm_out != "" {
 		if !hm.save_image_png(o.hm_out, hm_img) {
@@ -566,13 +569,15 @@ run_make :: proc(o: Gen_Opts) -> int {
 			return 1
 		}
 	}
-	// Biome paint over the quantized grid (same R/255 conversion as the
-	// GUI worker launch), seeded from the proc seed like the Make tab.
-	hs2 := make([]f32, size * size)
-	defer delete(hs2)
-	for i in 0 ..< size * size {
-		hs2[i] = f32(hm_img.rgba[i*4]) / 255.0
+	// Biome paint over the stretched field (full-precision 0..1 read via
+	// the h16 truth filled above), seeded from the proc seed like the
+	// Make tab.
+	hs2, hs2_ok := hm.heights_f32_from_image(hm_img)
+	if !hs2_ok {
+		fmt.println("error: height conversion failed")
+		return 1
 	}
+	defer delete(hs2)
 	cm_img := hm.ImageRGBA{
 		width = size,
 		height = size,
@@ -652,11 +657,13 @@ run_paint :: proc(o: Gen_Opts) -> int {
 		return 1
 	}
 	defer delete(img.rgba)
-	hs := make([]f32, img.width * img.height)
-	defer delete(hs)
-	for i in 0 ..< len(hs) {
-		hs[i] = f32(img.rgba[i*4]) / 255.0
+	defer delete(img.h16)
+	hs, hs_ok := hm.heights_f32_from_image(img)
+	if !hs_ok {
+		fmt.printf("error: height conversion failed: %s\n", o.hm_path)
+		return 1
 	}
+	defer delete(hs)
 	out := hm.ImageRGBA{
 		width = img.width,
 		height = img.height,

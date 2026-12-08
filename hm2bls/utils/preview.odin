@@ -162,14 +162,9 @@ preview_compute :: proc(
 
 	hm_img: ImageRGBA
 	if use_hm_override && hm_override.rgba != nil {
+		// resize_image_rgba carries h16 (copied exact-size, bilinear on
+		// resample), so hm_img.h16 is owned and correctly sized here.
 		hm_img = resize_image_rgba(hm_override, pw, ph)
-		// h16 survives only an exact-size (copy) resize: resampling
-		// invalidates per-pixel truth, so a resampled grid falls back
-		// to its 8-bit rgba (heights_f32_from_image length-guards h16).
-		if hm_override.h16 != nil && hm_img.width == hm_override.width && hm_img.height == hm_override.height &&
-		   len(hm_override.h16) == hm_override.width * hm_override.height {
-			hm_img.h16 = hm_override.h16
-		}
 	} else {
 		loaded, hm_ok := load_image_rgba(hm_path, i32(pw), i32(ph))
 		if !hm_ok {
@@ -178,6 +173,7 @@ preview_compute :: proc(
 		hm_img = loaded
 	}
 	defer delete(hm_img.rgba)
+	defer delete(hm_img.h16)
 	pw, ph = hm_img.width, hm_img.height
 	if pw <= 0 || ph <= 0 {
 		return {}, false
@@ -492,12 +488,9 @@ preview_compute :: proc(
 		fw_img: ImageRGBA
 		fw_ok := false
 		if (use_hm_override && hm_override.rgba != nil) {
+			// resize carries h16 (owned, full-res dims) — no aliasing.
 			fw_img = resize_image_rgba(hm_override, fw, fh)
 			fw_ok = fw_img.rgba != nil
-			if fw_ok && hm_override.h16 != nil && fw == hm_override.width && fh == hm_override.height &&
-			   len(hm_override.h16) == hm_override.width * hm_override.height {
-				fw_img.h16 = hm_override.h16
-			}
 		} else {
 			fw_img, fw_ok = load_image_rgba(hm_path, i32(fw), i32(fh))
 		}
@@ -519,6 +512,9 @@ preview_compute :: proc(
 		}
 		if fw_img.rgba != nil {
 			delete(fw_img.rgba)
+		}
+		if fw_img.h16 != nil {
+			delete(fw_img.h16)
 		}
 	}
 	return Preview{
