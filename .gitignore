@@ -6,11 +6,6 @@ hm2bls/out/
 # checkouts and one-time migration leftovers never get committed.
 hm2bls/presets/
 
-# Python bytecode from the reference implementation
-__pycache__/
-*.pyc
-*.pyo
-
 # Locally built binaries (also see AGENTS.md: dev binaries live beside
 # AGENTS.md or in hm2bls/ and are never committed)
 hm2bls/hm2bls

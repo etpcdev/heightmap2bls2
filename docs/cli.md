@@ -12,7 +12,9 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   `--print` (Letters/-space), `--preset default|mini|minitall|layered|full`,
   `--ground/--no-ground` (off), `--gapfill/--no-gapfill` (on),
   `--optimize/--no-optimize` (off), `--owner/--no-owner` (off),
-  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8), `--times`.
+  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8),
+  `--flora/--no-flora` (off; trees & rocks, theme as biome),
+  `--flora-density PCT` (1..100, default 100), `--times`.
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
   synchronous biome paint + generate via the override seam (no worker, fixed
   seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),

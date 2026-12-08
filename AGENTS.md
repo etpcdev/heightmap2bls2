@@ -86,9 +86,15 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── gui.odin              ← App state, panel/header layout, presets UI, Generate
 │   │   ├── widgets.odin          ← immediate-mode widgets + theme + font helpers
 │   │   ├── paint.odin            ← height/biome brush engine, editor pane, undo
+│   │   ├── select.odin           ← selection + float engine (Rect/Ellipse/Lasso)
+│   │   ├── sel_height.odin       ← selection ops on the height grid
+│   │   ├── sel_colour.odin       ← selection ops on the colour grids
 │   │   ├── preview3d.odin        ← voxel worker, twin meshes, stats/overlay header
 │   │   ├── dialog.odin           ← native file/folder dialogs (auto-detected: zenity/qarma/kdialog on Linux, Win32 on Windows)
+│   │   ├── dialog_windows.odin   ← Win32 GetOpenFileName/GetSaveFileName/SHBrowseForFolder
 │   │   └── font.odin             ← system monospace lookup + load
+│   ├── cli/main.odin             ← headless driver: gen / make / paint / biomes
+│   ├── asset2bls/                ← procedural props & flora built from bricks
 │   ├── utils/
 │   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
 │   │   ├── preview.odin          ← capped grid, estimates, stats, coverage, raw
@@ -96,27 +102,32 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── colormap.odin         ← cached nearest-RGBA mapping
 │   │   ├── heights.odin          ← resize_z / clamp_step / ground
 │   │   ├── heightmap.odin        ← heightmap_from_image_rgba (R/255)
+│   │   ├── png16.odin            ← 16-bit PNG read/write
 │   │   ├── image_utils.odin      ← load_image_rgba via vendor:stb/image
 │   │   ├── flat_idx.odin         ← flat_idx(y, x, width)
 │   │   ├── bricks.odin           ← presets + shared wedge census
 │   │   ├── bls_writer.odin       ← CRLF writer, 64-line palette, positions
 │   │   ├── biome.odin            ← 28 palettes + companions + classify + RNG
+│   │   ├── procgen.odin          ← procedural height/biome generation (Make tab)
+│   │   ├── flora.odin            ← flora scatter params/placement
+│   │   ├── paths.odin            ← per-user presets/output paths + env override
+│   │   ├── version.odin          ← VERSION file -> app_version()
 │   │   └── presets.odin          ← JSON Settings save/load/list/delete
 │   └── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
-├── example/                      ← reference material (read-only reference!)
-│   ├── heightmap2bls/            ← the author's 2-years-old Python reference implementation
-│   │   ├── hm2bls.py             ← CLI (argparse) — feature list & flags
-│   │   ├── hm2bls/{__init__,blsutils,maps}.py ← pipeline + BLS writer + colourset (see §10)
-│   │   ├── res/default/{colorSet.txt,defaultBricks.json,colorMap.png}
-│   │   ├── res/{terrainBricks.json,terrainTall.json,Brick_4n8brick*.zip,brickTemplate.json}
-│   │   ├── demomaps/*.bls        ← outputs of the old tool (8–12 MB each)
-│   │   └── README.md             ← usage docs of the reference tool
-│   └── default_saves/*.bls       ← REAL game saves (ground truth for format verification)
-│       ├── brickparams.bls       ← 2.6 KB, tiny hand-made parameter test save
-│       ├── Blockland Sign.bls    ← 5.4 KB, real save, empty description
-│       └── Apartment/Cottage/…   ← real saves, non-empty descriptions
+├── heightmap2bls/                ← design notes (BIOME_LOGIC, COLORSET_GEN, DECISIONS)
+├── brickpacks/                   ← Blockland add-ons the non-default presets need
+│   ├── Brick_4n8brickH.zip       ← Mini preset (4x4/8x8 5brick)
+│   ├── Brick_4n8brickT.zip       ← MiniTall preset (4x4/8x8 30brick)
+│   └── Brick_ModTer_*.zip        ← ModTerLayered/ModTerFull (Basic, Ramps, 4x)
+├── testdata/                     ← format ground truth (§13)
+│   ├── brickparams.bls           ← 2.6 KB, tiny hand-made parameter test save
+│   └── Blockland Sign.bls        ← 5.4 KB, real save, empty description
+├── docs/                         ← cli.md, gui-layout.md, screenshot.png
+├── scripts/                      ← repeatable commands (index: scripts/README.md)
+├── README.md                     ← user-facing quickstart + first steps
+├── CONTRIBUTING.md               ← human workflow/conventions (defers here)
 ├── slopdev/res/                  ← large test maps (4033² etc., outside the repo)
-└── AGENTS.md                     ← this file
+└── AGENTS.md                     ← this file (agent rulebook)
 ```
 
 **User state lives outside the tree** (see §2): presets and the last-session
@@ -303,8 +314,10 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
 ## 9. Code map (current state — the §3 tree is authoritative)
 
 - Conversion logic is GUI-independent pure `utils` procs (pipeline,
-  preview, colorset, colormap, heights, bricks, bls_writer, biome,
-  presets), so it is smoke-tested headlessly via temp harnesses.
+  preview, colorset, colormap, heights, heightmap, bricks, bls_writer,
+  biome, procgen, flora, paths, png16, presets), so it is smoke-tested
+  headlessly through the CLI. `asset2bls/` is the brick-built prop/flora
+  library used by the Flora post-process; it has no GUI or pipeline deps.
 - GUI state lives in `gui.App`; settings round-trip through
   `hm.Settings` JSON (`presets.odin`, version-tagged, v1 files still load).
 - Text: every draw/measure goes through `ftext`/`fmeasure`
@@ -361,7 +374,7 @@ shortcuts). Read it when changing layout.
    after `"`; file reports CRLF (`file` → "with CRLF line terminators").
 4. Compare structure against `testdata/brickparams.bls` (tiny) and
    `testdata/Blockland Sign.bls` (both real saves).
-5. In-game smoke test (from reference README): write the output directly into the game's
+5. In-game smoke test: write the output directly into the game's
    `saves/` folder (e.g. `.../Blockland/saves/map.bls`) while the game is running, then
    reload the save to hot-swap without restarting.
 6. GUI smoke: window runs and exits clean (scan the raylib log for errors),
@@ -453,9 +466,9 @@ entries: `git show 8011532:progress/` (the last commit that had them).
 
 ## 17. Git workflow (local repo at the project root, branch `main`)
 
-- The repo tracks everything (code, `res/` test maps, `example/` reference).
-  Ignored (see `.gitignore`): regenerable outputs (legacy `hm2bls/out/`,
-  `example/.../out/`), `__pycache__`, locally built binaries, editor junk.
+- The repo tracks everything (code, `brickpacks/`, `testdata/`).
+  Ignored (see `.gitignore`): regenerable outputs (legacy `hm2bls/out/`),
+  `__pycache__`, locally built binaries, editor junk.
 - `main` must always build (`odin check hm2bls` clean) and generate valid saves.
 - New features and fixes are developed on short-lived branches
   (`feat/<name>`, `fix/<name>`) cut from `main`.
@@ -490,6 +503,9 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   `odin build hm2bls -out:<name>` beside AGENTS.md or into `hm2bls/`
   (both ignored); the app locates `hm2bls/resources/` from its own path,
   never from the working directory. Never commit a binary.
+- User-facing docs: `README.md` (download → run → first steps) and
+  `CONTRIBUTING.md` (human workflow). Keep them in sync when install paths,
+  presets, controls or gates change; they defer to this file for agent rules.
 - A branch merges to `main` only after it is tested and working, via a
   GitHub PR (`gh pr create`). Pre-PR gate: `scripts/check.sh --build`,
   `scripts/savecheck.sh` on every affected save (headless generation
