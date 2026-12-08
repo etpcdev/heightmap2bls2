@@ -1,6 +1,5 @@
 # Generated output saves (regenerable via the Generate button)
 hm2bls/out/
-example/heightmap2bls/out/
 
 # Legacy per-checkout state (presets/autosave moved to <config>/hm2bls2/presets;
 # default output moved to <Documents>/hm2bls2/map.bls). Kept ignored so old
