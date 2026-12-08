@@ -138,6 +138,22 @@ sel_h_drag_finish :: proc(app: ^App) -> bool {
 	return true
 }
 
+// sel_h_zero_h16 zeroes h16 inside the masked bbox (cut/delete pair for
+// sel_black_fill, which only touches rgba). Caller guards h16 presence.
+sel_h_zero_h16 :: proc(grid: ^hm.ImageRGBA, s: ^Selection, x0, y0, x1, y1: int) {
+	lo_x := clamp(min(x0, x1), 0, grid.width - 1)
+	hi_x := clamp(max(x0, x1), 0, grid.width - 1)
+	lo_y := clamp(min(y0, y1), 0, grid.height - 1)
+	hi_y := clamp(max(y0, y1), 0, grid.height - 1)
+	for gy in lo_y ..= hi_y {
+		for gx in lo_x ..= hi_x {
+			if s.mask[gy * s.img_w + gx] != 0 {
+				grid.h16[gy * grid.width + gx] = 0
+			}
+		}
+	}
+}
+
 // sel_h_capture bakes the masked bbox into the float buffer, EXPANDED by
 // the feather radius on each side (clamped to the grid) so Feather
 // softens outward Photoshop-style: float_px holds exact source RGBA
@@ -187,9 +203,19 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 		delete(s.float_m)
 		s.float_m = nil
 	}
+	if s.float_h != nil {
+		delete(s.float_h)
+		s.float_h = nil
+	}
 	fpx := make([]u8, fw * fh * 4)
 	fwt := make([]u8, fw * fh)
 	fmm := make([]u8, fw * fh)
+	// Capture h16 iff the grid carries it (colour grids never do).
+	has_h := grid.h16 != nil && len(grid.h16) == grid.width * grid.height
+	fhh: []u16
+	if has_h {
+		fhh = make([]u16, fw * fh)
+	}
 	for ly in 0 ..< fh {
 		for lx in 0 ..< fw {
 			gx := ex0 + lx
@@ -203,6 +229,9 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 				fpx[si + 1] = grid.rgba[di + 1]
 				fpx[si + 2] = grid.rgba[di + 2]
 				fpx[si + 3] = grid.rgba[di + 3]
+				if has_h {
+					fhh[ly * fw + lx] = grid.h16[gy * grid.width + gx]
+				}
 			}
 		}
 	}
@@ -210,6 +239,9 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 		sel_push_undo(app, .Height)
 		// Cut to black (RGB zeroed, alpha preserved).
 		sel_black_fill(grid.rgba, grid.width, grid.height, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
+		if has_h {
+			sel_h_zero_h16(grid, s, x0, y0, x1, y1)
+		}
 		sel_reupload_rect(app, .Height, x0, y0, x1, y1)
 		sel_bump_seq(app, .Height)
 	}
@@ -220,6 +252,9 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 	s.float_px = fpx
 	s.float_w = fwt
 	s.float_m = fmm
+	if has_h {
+		s.float_h = fhh
+	}
 	sel_bake_weights(s)
 	s.cap_exp = f
 	s.cap_sfx = ex0
@@ -270,6 +305,9 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 		return false
 	}
 	sel_push_undo(app, .Height)
+	// Stamp h16 alongside rgba when both float and grid carry it (the
+	// pair stays consistent; rgba-only grids skip this entirely).
+	stamp_h := s.float_h != nil && len(s.float_h) == s.fw * s.fh && grid.h16 != nil && len(grid.h16) == grid.width * grid.height
 	for gy in cy0 ..= cy1 {
 		ly := gy - s.fy
 		for gx in cx0 ..= cx1 {
@@ -285,6 +323,9 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 				grid.rgba[di + 1] = s.float_px[si + 1]
 				grid.rgba[di + 2] = s.float_px[si + 2]
 				grid.rgba[di + 3] = s.float_px[si + 3]
+				if stamp_h {
+					grid.h16[gy * grid.width + gx] = s.float_h[ly * s.fw + lx]
+				}
 			} else {
 				w := int(w8)
 				iw := 255 - w
@@ -292,6 +333,13 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 					sv := int(s.float_px[si + c])
 					dv := int(grid.rgba[di + c])
 					grid.rgba[di + c] = u8((sv * w + dv * iw + 127) / 255)
+				}
+				if stamp_h {
+					gi := gy * grid.width + gx
+					li := ly * s.fw + lx
+					sv := int(s.float_h[li])
+					dv := int(grid.h16[gi])
+					grid.h16[gi] = u16((sv * w + dv * iw + 127) / 255)
 				}
 			}
 		}
@@ -326,6 +374,10 @@ sel_h_cancel :: proc(app: ^App) {
 		delete(s.float_m)
 		s.float_m = nil
 	}
+	if s.float_h != nil {
+		delete(s.float_h)
+		s.float_h = nil
+	}
 	s.floating = false
 	s.cut_hole = false
 	s.fw = 0
@@ -359,6 +411,9 @@ sel_h_delete :: proc(app: ^App) -> bool {
 	sel_push_undo(app, .Height)
 	// Delete to black (RGB zeroed, alpha preserved).
 	sel_black_fill(grid.rgba, grid.width, grid.height, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
+	if grid.h16 != nil && len(grid.h16) == grid.width * grid.height {
+		sel_h_zero_h16(grid, s, x0, y0, x1, y1)
+	}
 	sel_reupload_rect(app, .Height, x0, y0, x1, y1)
 	sel_bump_seq(app, .Height)
 	app.status = strings.clone(fmt.tprintf("deleted %dx%d", x1 - x0 + 1, y1 - y0 + 1))

@@ -174,6 +174,8 @@ App :: struct {
 	edited:         bool,
 	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
 	paint_redo:     [dynamic][]u8,
+	paint_undo_h:   [dynamic][]u16, // paired h16 snapshots (nil entry = no h16)
+	paint_redo_h:   [dynamic][]u16,
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
 	paint_target:   Paint_Target, // Height / Colour / Make / Flora tab in the editor
@@ -659,6 +661,18 @@ app_free :: proc(app: ^App) {
 	paint_clear(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
+	for s in app.paint_undo_h {
+		if s != nil {
+			delete(s)
+		}
+	}
+	delete(app.paint_undo_h)
+	for s in app.paint_redo_h {
+		if s != nil {
+			delete(s)
+		}
+	}
+	delete(app.paint_redo_h)
 	delete(app.cm_undo)
 	delete(app.cm_redo)
 	delete(app.preset_name)
@@ -730,8 +744,14 @@ refresh_previews :: proc(app: ^App) {
 			// Image gone: drop edits too (undo of a stale grid must
 			// never resurrect under a future load).
 			paint_clear(app)
-			if app.hm_img.rgba != nil {
-				delete(app.hm_img.rgba)
+			app.hm_height_ref = 0
+			if app.hm_img.rgba != nil || app.hm_img.h16 != nil {
+				if app.hm_img.rgba != nil {
+					delete(app.hm_img.rgba)
+				}
+				if app.hm_img.h16 != nil {
+					delete(app.hm_img.h16)
+				}
 				app.hm_img = {}
 			}
 			if app.hm_tex.id != 0 {
@@ -742,8 +762,13 @@ refresh_previews :: proc(app: ^App) {
 		} else {
 			// New heightmap: edits belong to the old grid.
 			paint_clear(app)
-			if app.hm_img.rgba != nil {
-				delete(app.hm_img.rgba)
+			if app.hm_img.rgba != nil || app.hm_img.h16 != nil {
+				if app.hm_img.rgba != nil {
+					delete(app.hm_img.rgba)
+				}
+				if app.hm_img.h16 != nil {
+					delete(app.hm_img.h16)
+				}
 				app.hm_img = {}
 			}
 			load_texture(app, 0, app.hm_path)

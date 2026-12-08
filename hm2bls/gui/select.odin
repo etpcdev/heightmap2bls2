@@ -76,6 +76,7 @@ Selection :: struct {
 	float_px: []u8, // fw*fh*4 exact source pixels (zero where unmasked)
 	float_w:  []u8, // fw*fh baked weights 0..255 (feather applied)
 	float_m:  []u8, // fw*fh capture-time mask (re-bake source for Feather)
+	float_h:  []u16, // fw*fh h16 heights (Height selections on h16 grids only; nil = 8-bit)
 	cap_exp:  int, // feather expansion the float geometry was built with
 	cap_seq:  int, // target seq at capture (grid-touched gate for regrowth)
 	cap_sfx:  int, // float placement at capture (nudge-shift reference)
@@ -106,6 +107,10 @@ sel_deselect :: proc(s: ^Selection) {
 	if s.float_m != nil {
 		delete(s.float_m)
 		s.float_m = nil
+	}
+	if s.float_h != nil {
+		delete(s.float_h)
+		s.float_h = nil
 	}
 	if s.path != nil {
 		delete(s.path)
@@ -667,6 +672,13 @@ sel_rebake :: proc(app: ^App, t: Sel_Target) -> bool {
 	nm := make([]u8, nfw * nfh)
 	np := make([]u8, nfw * nfh * 4)
 	nw := make([]u8, nfw * nfh)
+	// h16 follows the float only when the capture carried it AND the
+	// grid still has it (a fresh 8-bit load drops the pair to rgba).
+	keep_h := s.float_h != nil && len(s.float_h) == s.fw * s.fh && g.h16 != nil && len(g.h16) == w * h
+	nh: []u16
+	if keep_h {
+		nh = make([]u16, nfw * nfh)
+	}
 	shx := s.fx - s.cap_sfx
 	shy := s.fy - s.cap_sfy
 	grid_ok := sel_seq(app, t) == s.cap_seq
@@ -686,6 +698,9 @@ sel_rebake :: proc(app: ^App, t: Sel_Target) -> bool {
 				np[nnp + 1] = s.float_px[npx + 1]
 				np[nnp + 2] = s.float_px[npx + 2]
 				np[nnp + 3] = s.float_px[npx + 3]
+				if keep_h {
+					nh[di] = s.float_h[oi]
+				}
 			} else if grid_ok {
 				sx := clamp(nx0 + lx - shx, 0, w - 1)
 				sy := clamp(ny0 + ly - shy, 0, h - 1)
@@ -695,15 +710,25 @@ sel_rebake :: proc(app: ^App, t: Sel_Target) -> bool {
 				np[nnp + 1] = g.rgba[gi + 1]
 				np[nnp + 2] = g.rgba[gi + 2]
 				np[nnp + 3] = g.rgba[gi + 3]
+				if keep_h {
+					nh[di] = g.h16[sy * w + sx]
+				}
 			}
 		}
 	}
 	delete(s.float_m)
 	delete(s.float_px)
 	delete(s.float_w)
+	if s.float_h != nil {
+		delete(s.float_h)
+		s.float_h = nil
+	}
 	s.float_m = nm
 	s.float_px = np
 	s.float_w = nw
+	if keep_h {
+		s.float_h = nh
+	}
 	s.fw = nfw
 	s.fh = nfh
 	s.fx = nx0

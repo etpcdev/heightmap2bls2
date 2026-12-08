@@ -162,6 +162,8 @@ preview_compute :: proc(
 
 	hm_img: ImageRGBA
 	if use_hm_override && hm_override.rgba != nil {
+		// resize_image_rgba carries h16 (copied exact-size, bilinear on
+		// resample), so hm_img.h16 is owned and correctly sized here.
 		hm_img = resize_image_rgba(hm_override, pw, ph)
 	} else {
 		loaded, hm_ok := load_image_rgba(hm_path, i32(pw), i32(ph))
@@ -171,28 +173,67 @@ preview_compute :: proc(
 		hm_img = loaded
 	}
 	defer delete(hm_img.rgba)
+	defer delete(hm_img.h16)
 	pw, ph = hm_img.width, hm_img.height
 	if pw <= 0 || ph <= 0 {
 		return {}, false
 	}
-	heights, _ := heights_from_image_rgba(hm_img, context.temp_allocator)
+	hf, hf_ok := heights_f32_from_image(hm_img, context.temp_allocator)
+	if !hf_ok || len(hf) != pw * ph {
+		return {}, false
+	}
+	// Plate units (bytes are plates here): the float twin of the legacy
+	// resize_z / clamp_step / ground_heights sequence in the same order,
+	// computed in f64 exactly like the int formulas. 8-bit inputs round
+	// back to the legacy plates at the store below; h16 inputs keep
+	// sub-plate precision until that same rounding point.
+	for v, i in hf {
+		hf[i] = v * 255.0
+	}
 	if max_z > 0 {
-		resize_z(heights, max_z)
+		mn, mx := hf[0], hf[0]
+		for v in hf {
+			mn = min(mn, v)
+			mx = max(mx, v)
+		}
+		if mx > mn {
+			span := f64(mx - mn)
+			base := f64(mn)
+			for v, i in hf {
+				hf[i] = f32(base + (f64(v) - base) / span * f64(max_z))
+			}
+		}
 	}
 	if is_full {
 		if unit > 1 {
-			clamp_step(heights, unit)
+			for v, i in hf {
+				hf[i] = f32(math.round(f64(v) / f64(unit)) * f64(unit))
+			}
 		}
 	} else if step > 1 {
-		clamp_step(heights, step)
+		for v, i in hf {
+			hf[i] = f32(math.round(f64(v) / f64(step)) * f64(step))
+		}
 	}
 	if do_ground || is_modter {
-		ground_heights(heights)
+		mn := hf[0]
+		for v in hf {
+			mn = min(mn, v)
+		}
+		if mn != 0 {
+			for v, i in hf {
+				hf[i] = v - mn
+			}
+		}
 	}
 	if is_full {
-		for v, i in heights {
-			heights[i] = v + brick_h
+		for v, i in hf {
+			hf[i] = v + f32(brick_h)
 		}
+	}
+	heights := make([]int, pw*ph, context.temp_allocator)
+	for v, i in hf {
+		heights[i] = int(math.round(f64(v)))
 	}
 	if preview_cancelled(cancel) {
 		return {}, false
@@ -447,14 +488,19 @@ preview_compute :: proc(
 		fw_img: ImageRGBA
 		fw_ok := false
 		if (use_hm_override && hm_override.rgba != nil) {
+			// resize carries h16 (owned, full-res dims) — no aliasing.
 			fw_img = resize_image_rgba(hm_override, fw, fh)
 			fw_ok = fw_img.rgba != nil
 		} else {
 			fw_img, fw_ok = load_image_rgba(hm_path, i32(fw), i32(fh))
 		}
 		if fw_ok && fw_img.width == fw && fw_img.height == fh {
-			fh_heights, _ := heights_from_image_rgba(fw_img, context.temp_allocator)
-			finalize_heights(fh_heights, max_z, step, do_ground, preset, modter_size)
+			fh_f32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
+			finalize_heights_f32(fh_f32, max_z, f32(step), do_ground, preset, modter_size)
+			fh_heights := make([]int, len(fh_f32), context.temp_allocator)
+			for v, i in fh_f32 {
+				fh_heights[i] = int(math.round(f64(v)))
+			}
 			fe := flora_estimate(
 				fh_heights, fw, fh,
 				preset, modter_size,
@@ -466,6 +512,9 @@ preview_compute :: proc(
 		}
 		if fw_img.rgba != nil {
 			delete(fw_img.rgba)
+		}
+		if fw_img.h16 != nil {
+			delete(fw_img.h16)
 		}
 	}
 	return Preview{

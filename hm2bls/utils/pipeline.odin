@@ -79,6 +79,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		hm_img = loaded
 	}
 	defer delete(hm_img.rgba)
+	defer delete(hm_img.h16)
 	w, h := hm_img.width, hm_img.height
 	if w <= 0 || h <= 0 {
 		return "heightmap is empty", false
@@ -108,8 +109,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		cm_img = loaded
 	}
 	defer delete(cm_img.rgba)
+	defer delete(cm_img.h16)
 	if cm_img.width != w || cm_img.height != h {
 		return "colormap size mismatch after resize", false
+	}
+	// Colour grids never carry the height truth: drop any h16 a 16-bit
+	// colour file decoded with, so mapping stays on the 8-bit path.
+	if cm_img.h16 != nil {
+		delete(cm_img.h16)
+		cm_img.h16 = nil
 	}
 
 	// --- load colorset ---
@@ -134,15 +142,31 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// NOTE: no defer here; ownership transfers to `indices` below, and the
 	// modTer branch frees the pixel arrays explicitly after resampling.
 
-	// --- heights (per pixel) ---
-	heights_px, _ := heights_from_image_rgba(hm_img)
-	if p.max_z > 0 {
-		resize_z(heights_px, p.max_z)
+	// --- heights (per pixel, f32 plates) ---
+	// THE read path: 0..1 floats (h16/65535 when present, else R/255),
+	// scaled x255 to plate units so finalize mirrors the legacy int
+	// math exactly (8-bit reads round to exact integers here). One
+	// rounding to int plates below; everything downstream (stacks,
+	// gapfill, optimize identity, emit, flora) uses those plates.
+	hf, hf_ok := heights_f32_from_image(hm_img)
+	if !hf_ok {
+		return "height conversion failed", false
 	}
+	plates := make([]f32, w*h)
+	have_h16 := hm_img.h16 != nil && len(hm_img.h16) == w*h
+	if have_h16 {
+		for i in 0 ..< w*h {
+			plates[i] = hf[i] * 255.0
+		}
+	} else {
+		for i in 0 ..< w*h {
+			plates[i] = math.round(hf[i] * 255.0)
+		}
+	}
+	delete(hf)
 
 	is_modter := preset_is_modter(p.preset)
 	is_full := p.preset == .ModTerFull
-	heights := heights_px
 	indices := indices_px
 	// Full-preset surface model: heights are SURFACE levels on a sub-step
 	// grid (quarters for 8/16/32/64, halves for 4x); every piece hangs
@@ -152,13 +176,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// One pixel = one brick cell. The cell size only sets brick
 	// dimensions (footprint, cube step) and world scale: W x H always
 	// means W x H bricks on the horizontal plane, for every preset.
-	// (Height math itself lives in finalize_heights, shared with the
-	// flora-estimate rebuild so both see identical full-res heights.)
+	// (Height math itself lives in finalize_heights_f32; rounding to int
+	// plates happens once, below, so merged-block identity in optimize
+	// compares rounded values.)
 	full_size := 0
 	if is_modter {
 		full_size = modter_valid_size(p.modter_size)
 	}
-	step, unit := finalize_heights(heights, p.max_z, p.step, p.do_ground, p.preset, p.modter_size)
+	step, unit := finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
+	heights := make([]int, w*h)
+	for v, i in plates {
+		heights[i] = int(math.round(v))
+	}
+	delete(plates)
 	defer delete(heights)
 	defer delete(indices)
 
