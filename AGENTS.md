@@ -39,12 +39,19 @@ colourset so brick `color_index` values are valid.
      rename).
   3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`
      and `vendor/stb/lib/*.lib` from the **matching** `odin-windows-amd64-…`
-     release zip (raylib 6.2 static lib, MSVC-built stb libs).
+     release zip, then run `scripts/build-raylib-win.sh` to replace raylib with a
+     static-CRT (`/MT`) build — the shipped `raylib.lib` is `/MD` and would make
+     the GUI import `VCRUNTIME140.dll`.
   Odin needs `-target:windows_amd64 -linker:lld -windows-sdk-root:<sysroot>`;
-  the script wraps it. Verify without Windows: `wine64` runs the CLI and
+  the script wraps it. The GUI additionally links `libcmt.lib` explicitly
+  (Odin passes `/NODEFAULTLIB:libcmt`, but the `/MT` raylib objects need those
+  CRT objects; statically they resolve in `libucrt`, which Odin's `core:c/libc`
+  already uses). Result: **both exes are single self-contained files** — the GUI
+  imports only OS DLLs (kernel32, user32, gdi32, shell32, comdlg32, ole32,
+  winmm, bcrypt, ntdll), the CLI only kernel32/bcrypt/ntdll. No raylib DLL, no
+  VC++ redistributable. Verify without Windows: `wine64` runs the CLI and
   `scripts/parity.sh` hash-matches the Linux build; GUI smoke under wine +
-  Xvfb is clean. The GUI exe imports `VCRUNTIME140.dll` (raylib is /MD);
-  the CLI is static-CRT and needs nothing beyond stock Windows.
+  Xvfb is clean.
 - Vendored and available (verified): `vendor:stb/image`, `vendor:raylib`,
   `vendor:microui`, `vendor:nanovg`, `vendor:glfw`, `vendor:sdl2/sdl3`, `vendor:zlib`, …
 - System X11/GL **dev** headers/libs exist on Linux (`/usr/include/X11/Xlib.h`,
