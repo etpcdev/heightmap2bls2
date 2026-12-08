@@ -62,6 +62,18 @@ estimate_bricks :: proc(width, height: int) -> int {
 	return width * height
 }
 
+// mirror_columns reverses every row of a flat w*h grid in place.
+mirror_columns :: proc(a: []$T, w, h: int) {
+	for row in 0 ..< h {
+		lo, hi := row * w, row * w + w - 1
+		for lo < hi {
+			a[lo], a[hi] = a[hi], a[lo]
+			lo += 1
+			hi -= 1
+		}
+	}
+}
+
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
@@ -191,6 +203,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	delete(plates)
 	defer delete(heights)
 	defer delete(indices)
+
+	// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
+	// camera looking along -Y, and in that view screen-right is -X while
+	// image columns increase to the right. Emitting straight from image
+	// columns therefore produced a horizontally mirrored map in game
+	// (verified with a 4033x4033 photo map, 2026-12-08). Mirror the whole
+	// generation grid once, here, so every later pass — gapfill, wedge and
+	// ramp census, optimize, flora, emit — sees the orientation the game
+	// actually shows. The paint editor and the 3D preview keep the
+	// unmirrored (screen-space) grid, which is why both looked correct.
+	mirror_columns(heights, w, h)
+	mirror_columns(indices, w, h)
 
 	small, large := preset_bricks(p.preset)
 	wedge: BrickDef
