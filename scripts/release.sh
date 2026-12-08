@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
-# Build, verify and (optionally) publish a release candidate.
-# Usage: scripts/release-rc.sh [--publish] [--allow-dirty] [--skip-verify] [--out DIR]
+# Build, verify and (optionally) publish a release: RC or final.
+# Usage: scripts/release.sh [--publish] [--final] [--allow-dirty]
+#                           [--allow-branch] [--skip-verify] [--out DIR]
 #
 # Always: gate (check.sh --build), Linux GUI+CLI build, Windows GUI+CLI
 # cross-build, wine verification (check-win-wine.sh), staged artifacts in
-# $OUT (default /tmp/opencode/hm2bls-rc/<tag>/) with release notes.
-# --publish additionally creates a GitHub *prerelease* (tag vX.Y.Z-rcN) with
-# both assets attached. Publishing is the only side effect; default is dry run.
+# $OUT (default /tmp/opencode/hm2bls-release/<tag>/) with release notes.
+# Default is a dry run. --publish creates the GitHub release with both
+# assets: a *prerelease* tagged vX.Y.Z-rcN by default, or a final release
+# tagged vX.Y.Z with --final (cut from main only, tag must not exist).
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 PUBLISH=0
+FINAL=0
 ALLOW_DIRTY=0
+ALLOW_BRANCH=0
 SKIP_VERIFY=0
 OUT=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--publish) PUBLISH=1 ;;
+	--final) FINAL=1 ;;
 	--allow-dirty) ALLOW_DIRTY=1 ;;
+	--allow-branch) ALLOW_BRANCH=1 ;;
 	--skip-verify) SKIP_VERIFY=1 ;;
 	--out) shift; OUT="${1:-}" ;;
-	*) echo "usage: $0 [--publish] [--allow-dirty] [--skip-verify] [--out DIR]"; exit 2 ;;
+	*) echo "usage: $0 [--publish] [--final] [--allow-dirty] [--allow-branch] [--skip-verify] [--out DIR]"; exit 2 ;;
 	esac
 	shift
 done
@@ -40,16 +46,30 @@ fi
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 COMMIT="$(git rev-parse --short HEAD)"
 
-echo "== preflight: pick RC number"
+echo "== preflight: pick tag"
 git fetch --tags --quiet origin 2>/dev/null || true
-N=1
-while git rev-parse -q --verify "refs/tags/v$VERSION-rc$N" >/dev/null 2>&1 \
-	|| git ls-remote --tags --exit-code origin "refs/tags/v$VERSION-rc$N" >/dev/null 2>&1; do
-	N=$((N + 1))
-done
-TAG="v$VERSION-rc$N"
-OUT="${OUT:-/tmp/opencode/hm2bls-rc/$TAG}"
-echo "     tag $TAG (branch $BRANCH, commit $COMMIT)"
+if [ "$FINAL" = 1 ]; then
+	TAG="v$VERSION"
+	if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1 \
+		|| git ls-remote --tags --exit-code origin "refs/tags/$TAG" >/dev/null 2>&1; then
+		echo "FAIL: tag $TAG already exists — bump VERSION before a final release"
+		exit 1
+	fi
+	if [ "$BRANCH" != "main" ] && [ "$ALLOW_BRANCH" = 0 ]; then
+		echo "FAIL: final releases are cut from 'main' (now on '$BRANCH')"
+		echo "      merge the PR first, or pass --allow-branch to override"
+		exit 1
+	fi
+else
+	N=1
+	while git rev-parse -q --verify "refs/tags/v$VERSION-rc$N" >/dev/null 2>&1 \
+		|| git ls-remote --tags --exit-code origin "refs/tags/v$VERSION-rc$N" >/dev/null 2>&1; do
+		N=$((N + 1))
+	done
+	TAG="v$VERSION-rc$N"
+fi
+OUT="${OUT:-/tmp/opencode/hm2bls-release/$TAG}"
+echo "     tag $TAG ($([ "$FINAL" = 1 ] && echo final || echo prerelease), branch $BRANCH, commit $COMMIT)"
 echo "     staging $OUT"
 
 if [ "$SKIP_VERIFY" = 0 ]; then
@@ -112,8 +132,12 @@ NOTES="$OUT/RELEASE_NOTES.md"
 {
 	echo "# heightmap2bls $TAG"
 	echo
-	echo "Release candidate for **v$VERSION** — not the final release. Please test"
-	echo "and report anything odd before this is promoted."
+	if [ "$FINAL" = 1 ]; then
+		echo "Final release of **v$VERSION**."
+	else
+		echo "Release candidate for **v$VERSION** — not the final release. Please test"
+		echo "and report anything odd before this is promoted."
+	fi
 	echo
 	echo "- Branch: \`$BRANCH\`  •  commit \`$COMMIT\`  •  $(date -u +%Y-%m-%d)"
 	echo "- Built with Odin \`$(odin version | awk '{print $3}')\`"
@@ -174,16 +198,19 @@ echo "notes:   $NOTES"
 if [ "$PUBLISH" = 1 ]; then
 	command -v gh >/dev/null 2>&1 || { echo "FAIL: gh not installed"; exit 1; }
 	gh auth status >/dev/null 2>&1 || { echo "FAIL: gh not authenticated (gh auth login)"; exit 1; }
-	echo "== publish: gh release create $TAG (prerelease)"
-	gh release create "$TAG" --prerelease \
-		--title "heightmap2bls $TAG" \
-		--notes-file "$NOTES" \
-		--target "$(git rev-parse HEAD)" \
-		"$OUT/$LINUX_ASSET" "$OUT/$WIN_ASSET" || exit 1
+	RELEASE_ARGS=(release create "$TAG"
+		--title "heightmap2bls $TAG"
+		--notes-file "$NOTES"
+		--target "$(git rev-parse HEAD)")
+	if [ "$FINAL" = 0 ]; then
+		RELEASE_ARGS+=(--prerelease)
+	fi
+	echo "== publish: gh ${RELEASE_ARGS[*]} <assets>"
+	gh "${RELEASE_ARGS[@]}" "$OUT/$LINUX_ASSET" "$OUT/$WIN_ASSET" || exit 1
 	echo "ok: published $TAG"
 else
 	echo
 	echo "dry run. publish with:"
-	echo "  scripts/release-rc.sh --publish"
+	echo "  scripts/release.sh --publish $([ "$FINAL" = 1 ] && echo '--final')"
 	echo "  (same tag if HEAD/tags are unchanged: $TAG)"
 fi
