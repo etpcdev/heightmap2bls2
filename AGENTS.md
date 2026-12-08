@@ -40,11 +40,11 @@ colourset so brick `color_index` values are valid.
      --use-winsysroot-style --preserve-ms-arch-notation` (≈630 MB; the cache dir
      must be on the same filesystem as the output or xwin fails on cross-device
      rename).
-  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`
-     and `vendor/stb/lib/*.lib` from the **matching** `odin-windows-amd64-…`
-     release zip, then run `scripts/build-raylib-win.sh` to replace raylib with a
-     static-CRT (`/MT`) build — the shipped `raylib.lib` is `/MD` and would make
-     the GUI import `VCRUNTIME140.dll`.
+  3. Windows vendor libs in the Odin install: extract `vendor/raylib/windows/*`,
+     `vendor/zlib/libz.lib` and `vendor/stb/lib/*.lib` from the **matching**
+     `odin-windows-amd64-…` release zip, then run `scripts/build-raylib-win.sh`
+     to replace raylib with a static-CRT (`/MT`) build — the shipped
+     `raylib.lib` is `/MD` and would make the GUI import `VCRUNTIME140.dll`.
   Odin needs `-target:windows_amd64 -linker:lld -windows-sdk-root:<sysroot>`;
   the script wraps it. The GUI additionally links `libcmt.lib` explicitly
   (Odin passes `/NODEFAULTLIB:libcmt`, but the `/MT` raylib objects need those
@@ -505,7 +505,9 @@ entries: `git show 8011532:progress/` (the last commit that had them).
   `hm2bls-<os>-x64-<tag>.{tar.gz,zip}` (layout: `bin/` + `hm2bls/resources/`,
   so resource lookup works unmodified), and write `RELEASE_NOTES.md`
   (artifacts + sha256, verification summary, changes since the previous tag,
-  run instructions).
+  run instructions). Both archives also carry `addons/` with the five
+  `brickpacks/*.zip` (plus a README mapping pack → preset), and the same
+  packs are uploaded as standalone release assets.
 - Two kinds, same pipeline:
   - **RC (default):** tag `v<X.Y.Z>-rc<N>` from `VERSION`, N bumped past every
     local/remote tag, published as a GitHub **prerelease**. The notes say it is

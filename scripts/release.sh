@@ -107,6 +107,40 @@ Keep the directory layout as shipped. Linux GUI runtime libs: libX11, libGL.
 EOF
 cp "$LINUX_DIR/README.txt" "$WIN_DIR/README.txt"
 
+echo "== package: brick add-ons"
+ADDONS=()
+for z in brickpacks/*.zip; do
+	[ -f "$z" ] && ADDONS+=("$z")
+done
+if [ ${#ADDONS[@]} -eq 0 ]; then
+	echo "FAIL: no brickpacks/*.zip to ship"
+	exit 1
+fi
+ADDON_README='
+Blockland add-ons bundled with heightmap2bls
+============================================
+
+Drop these .zip files into  Blockland/Add-Ons  and enable them in-game
+(Start Game -> Add-Ons). They are required only by the presets noted below;
+the Default preset needs no add-on.
+
+  Brick_4n8brickH.zip     Mini        (4x4 5brick / 8x8 5brick)   by goldtit
+  Brick_4n8brickT.zip     MiniTall    (4x4 30brick / 8x8 30brick)  by goldtit, gringo
+  Brick_ModTer_BasicPack.zip   ModTerLayered / ModTerFull   by [GSF]Ghost
+  Brick_ModTer_RampsPack.zip   ModTerLayered / ModTerFull   by [GSF]Ghost
+  Brick_ModTer_4xPack.zip      ModTerLayered / ModTerFull   by [GSF]Ghost
+
+Licenses: the add-ons ship as published by their authors; no license file or
+no-redistribution notice is present in any of them. heightmap2bls itself is
+GPLv3 (see the repository LICENSE).
+'
+for d in "$LINUX_DIR" "$WIN_DIR"; do
+	mkdir -p "$d/addons" || exit 1
+	cp "${ADDONS[@]}" "$d/addons/" || exit 1
+	printf '%s' "$ADDON_README" > "$d/addons/README.txt" || exit 1
+done
+echo "     ${#ADDONS[@]} packs staged in addons/ (also standalone assets)"
+
 if [ "$SKIP_VERIFY" = 0 ]; then
 	echo "== verify: wine + Xvfb (CLI parity hash, savecheck, GUI smoke)"
 	scripts/check-win-wine.sh || { echo "FAIL: check-win-wine.sh"; exit 1; }
@@ -120,6 +154,28 @@ tar -czf "$OUT/$LINUX_ASSET" -C "$OUT/linux" "hm2bls-$VERSION" || exit 1
 
 SHA_L="$(sha256sum "$OUT/$LINUX_ASSET" | awk '{print $1}')"
 SHA_W="$(sha256sum "$OUT/$WIN_ASSET" | awk '{print $1}')"
+ADDON_SHAS=()
+for z in "${ADDONS[@]}"; do
+	ADDON_SHAS+=("$(sha256sum "$z" | awk '{print $1}')")
+done
+
+# Which presets need which pack (for the notes table).
+addon_presets() {
+	case "$(basename "$1")" in
+	Brick_4n8brickH.zip) echo "Mini" ;;
+	Brick_4n8brickT.zip) echo "MiniTall" ;;
+	Brick_ModTer_*.zip) echo "ModTerLayered / ModTerFull" ;;
+	*) echo "optional" ;;
+	esac
+}
+addon_author() {
+	case "$(basename "$1")" in
+	Brick_4n8brickH.zip) echo "goldtit" ;;
+	Brick_4n8brickT.zip) echo "goldtit, gringo" ;;
+	Brick_ModTer_*.zip) echo "[GSF]Ghost" ;;
+	*) echo "?" ;;
+	esac
+}
 
 echo "== release notes"
 PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
@@ -156,6 +212,21 @@ NOTES="$OUT/RELEASE_NOTES.md"
 	echo "The Windows GUI is a single self-contained exe (no VC++ redistributable,"
 	echo "no raylib/CRT DLLs); it needs only stock Windows DLLs."
 	echo
+	echo "The archives also contain \`addons/\` with the Blockland add-ons the"
+	echo "non-default presets need; the same packs are attached as standalone"
+	echo "assets below."
+	echo
+	echo "## Add-ons included (also standalone assets)"
+	echo
+	echo "| pack | author | needed by | sha256 |"
+	echo "|---|---|---|---|"
+	i=0
+	while [ "$i" -lt ${#ADDONS[@]} ]; do
+		z="${ADDONS[$i]}"
+		echo "| \`$(basename "$z")\` | $(addon_author "$z") | $(addon_presets "$z") | \`${ADDON_SHAS[$i]}\` |"
+		i=$((i + 1))
+	done
+	echo
 	echo "## Verification (this build)"
 	echo
 	echo "- \`scripts/check.sh --build\` clean (type check + Linux GUI build)"
@@ -184,6 +255,9 @@ NOTES="$OUT/RELEASE_NOTES.md"
 	echo
 	echo "Headless CLI: \`hm2bls-cli gen --hm H.png --cm C.png --cs colorset.txt --out map.bls\`"
 	echo "(see \`docs/cli.md\` in the repo)."
+	echo
+	echo "License: GPLv3 (see \`LICENSE\`). Original Python project:"
+	echo "https://github.com/etpcdev/heightmap2bls"
 } > "$NOTES" || exit 1
 echo "     $NOTES"
 
@@ -193,6 +267,11 @@ echo "tag:     $TAG"
 echo "assets:"
 echo "  $OUT/$LINUX_ASSET  sha256 $SHA_L"
 echo "  $OUT/$WIN_ASSET    sha256 $SHA_W"
+i=0
+while [ "$i" -lt ${#ADDONS[@]} ]; do
+	echo "  ${ADDONS[$i]}  sha256 ${ADDON_SHAS[$i]}"
+	i=$((i + 1))
+done
 echo "notes:   $NOTES"
 
 if [ "$PUBLISH" = 1 ]; then
@@ -206,7 +285,7 @@ if [ "$PUBLISH" = 1 ]; then
 		RELEASE_ARGS+=(--prerelease)
 	fi
 	echo "== publish: gh ${RELEASE_ARGS[*]} <assets>"
-	gh "${RELEASE_ARGS[@]}" "$OUT/$LINUX_ASSET" "$OUT/$WIN_ASSET" || exit 1
+	gh "${RELEASE_ARGS[@]}" "$OUT/$LINUX_ASSET" "$OUT/$WIN_ASSET" "${ADDONS[@]}" || exit 1
 	echo "ok: published $TAG"
 else
 	echo
