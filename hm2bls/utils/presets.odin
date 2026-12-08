@@ -6,9 +6,10 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
-// Named JSON presets + last-session autosave. Files live in
-// <base>/hm2bls/presets/ (mirroring resources/, resolved the same way),
-// one flat version-tagged object per file. The GUI converts to/from App.
+// Named JSON presets + last-session autosave. Files live in the per-user
+// presets folder (see paths.odin: <config>/hm2bls2/presets, override
+// $HM2BLS_PRESETS_DIR), one flat version-tagged object per file. The GUI
+// converts to/from App.
 
 SETTINGS_VERSION :: 1
 PRESET_LAST      :: "last" // reserved autosave name (hidden from listings)
@@ -42,17 +43,6 @@ Settings :: struct {
 	flora_density: int,
 }
 
-// presets_dir resolves the presets folder the same way res_path resolves
-// resources: under the binary's base, bare-relative fallback otherwise.
-presets_dir :: proc(base: string, allocator := context.allocator) -> string {
-	if base == "" {
-		p, _ := filepath.join({"hm2bls", "presets"}, allocator)
-		return p
-	}
-	p, _ := filepath.join({base, "hm2bls", "presets"}, allocator)
-	return p
-}
-
 // preset_name_ok validates a user-visible preset name (no separators,
 // no traversal, bounded length). allow_last admits the reserved autosave.
 preset_name_ok :: proc(name: string, allow_last := false) -> bool {
@@ -74,22 +64,22 @@ preset_name_ok :: proc(name: string, allow_last := false) -> bool {
 	return true
 }
 
-preset_path :: proc(base, name: string, allocator := context.allocator) -> (string, bool) {
+preset_path :: proc(name: string, allocator := context.allocator) -> (string, bool) {
 	if !preset_name_ok(name, true) {
 		return "", false
 	}
-	dir := presets_dir(base, context.temp_allocator)
+	dir := presets_dir(context.temp_allocator)
 	p, _ := filepath.join({dir, strings.concatenate({name, ".json"}, context.temp_allocator)}, allocator)
 	return p, true
 }
 
-settings_ensure_dir :: proc(base: string) -> bool {
-	dir := presets_dir(base, context.temp_allocator)
+settings_ensure_dir :: proc() -> bool {
+	dir := presets_dir(context.temp_allocator)
 	return mkdir_all(dir)
 }
 
 // mkdir_all creates dir and any missing parents (os.make_directory is
-// single-level; presets/ hangs two below the base).
+// single-level; the presets folder hangs three levels below the root).
 mkdir_all :: proc(dir: string) -> bool {
 	if os.exists(dir) {
 		return true
@@ -112,12 +102,12 @@ mkdir_all :: proc(dir: string) -> bool {
 
 // settings_save marshals one pretty-printed JSON file. False on any
 // failure (bad name, mkdir, marshal, write) — caller reports status.
-settings_save :: proc(base, name: string, s: Settings) -> bool {
-	path, ok := preset_path(base, name, context.temp_allocator)
+settings_save :: proc(name: string, s: Settings) -> bool {
+	path, ok := preset_path(name, context.temp_allocator)
 	if !ok {
 		return false
 	}
-	if !settings_ensure_dir(base) {
+	if !settings_ensure_dir() {
 		return false
 	}
 	data, err := json.marshal(s, {pretty = true, use_spaces = true}, context.temp_allocator)
@@ -129,8 +119,8 @@ settings_save :: proc(base, name: string, s: Settings) -> bool {
 
 // settings_load parses one preset file; strings use allocator (temp +
 // clone at the call site is the usual pattern). Version mismatch fails.
-settings_load :: proc(base, name: string, allocator := context.allocator) -> (s: Settings, ok: bool) {
-	path, pok := preset_path(base, name, context.temp_allocator)
+settings_load :: proc(name: string, allocator := context.allocator) -> (s: Settings, ok: bool) {
+	path, pok := preset_path(name, context.temp_allocator)
 	if !pok {
 		return {}, false
 	}
@@ -149,9 +139,9 @@ settings_load :: proc(base, name: string, allocator := context.allocator) -> (s:
 
 // settings_list returns sorted preset stems (*.json minus the reserved
 // autosave). Caller owns the strings; empty (non-nil) when none/absent.
-settings_list :: proc(base: string, allocator := context.allocator) -> [dynamic]string {
+settings_list :: proc(allocator := context.allocator) -> [dynamic]string {
 	out := make([dynamic]string, allocator)
-	dir := presets_dir(base, context.temp_allocator)
+	dir := presets_dir(context.temp_allocator)
 	d, oerr := os.open(dir)
 	if oerr != nil {
 		return out
@@ -183,10 +173,76 @@ settings_list :: proc(base: string, allocator := context.allocator) -> [dynamic]
 	return out
 }
 
-settings_delete :: proc(base, name: string) -> bool {
-	path, ok := preset_path(base, name, context.temp_allocator)
+settings_delete :: proc(name: string) -> bool {
+	path, ok := preset_path(name, context.temp_allocator)
 	if !ok {
 		return false
 	}
 	return os.remove(path) == nil
+}
+
+// presets_migrate_legacy imports <base>/hm2bls/presets/*.json (the pre-user-
+// folder location) into the per-user folder once: only while that folder has
+// no JSON files of its own, so nothing is ever overwritten. The legacy folder
+// is left untouched. Returns the number of files copied.
+presets_migrate_legacy :: proc(base: string) -> (copied: int) {
+	if len(base) == 0 {
+		return 0
+	}
+	legacy, _ := filepath.join({base, "hm2bls", "presets"}, context.temp_allocator)
+	if !os.exists(legacy) {
+		return 0
+	}
+	dst := presets_dir(context.temp_allocator)
+
+	// Destination already has presets: treat it as the source of truth.
+	if d, oerr := os.open(dst); oerr == nil {
+		fis, rerr := os.read_dir(d, -1, context.temp_allocator)
+		os.close(d)
+		if rerr == nil {
+			has := false
+			for fi in fis {
+				if fi.type == .Regular && strings.has_suffix(fi.name, ".json") {
+					has = true
+					break
+				}
+			}
+			os.file_info_slice_delete(fis, context.temp_allocator)
+			if has {
+				return 0
+			}
+		}
+	}
+
+	d, oerr := os.open(legacy)
+	if oerr != nil {
+		return 0
+	}
+	defer os.close(d)
+	fis, rerr := os.read_dir(d, -1, context.temp_allocator)
+	if rerr != nil {
+		return 0
+	}
+	defer os.file_info_slice_delete(fis, context.temp_allocator)
+	if !settings_ensure_dir() {
+		return 0
+	}
+	for fi in fis {
+		if fi.type != .Regular || !strings.has_suffix(fi.name, ".json") {
+			continue
+		}
+		src, _ := filepath.join({legacy, fi.name}, context.temp_allocator)
+		data, derr := os.read_entire_file(src, context.temp_allocator)
+		if derr != nil {
+			continue
+		}
+		path, pok := preset_path(fi.name[:len(fi.name)-5], context.temp_allocator)
+		if !pok {
+			continue // e.g. last.json passes; junk names are skipped
+		}
+		if os.write_entire_file(path, data) == nil {
+			copied += 1
+		}
+	}
+	return copied
 }

@@ -2,8 +2,9 @@
 hm2bls/out/
 example/heightmap2bls/out/
 
-# Named presets + last-session autosave (user-local, created at runtime
-# under hm2bls/presets/ by the preset strip; none ship with the repo)
+# Legacy per-checkout state (presets/autosave moved to <config>/hm2bls2/presets;
+# default output moved to <Documents>/hm2bls2/map.bls). Kept ignored so old
+# checkouts and one-time migration leftovers never get committed.
 hm2bls/presets/
 
 # Python bytecode from the reference implementation

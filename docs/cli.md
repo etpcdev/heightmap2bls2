@@ -27,7 +27,9 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   `make` adds procgen + paint norms/moisture/main; `paint` prints paint
   norms/moisture/main + png + wall).
 - `--settings REF` loads a GUI Settings JSON as the base (preset NAME from
-  the shared `hm2bls/presets/` folder, or a direct `.json`/path); explicit
+  the shared per-user presets folder — `<config>/hm2bls2/presets/`
+  (Linux `~/.config/hm2bls2/presets/`, Windows `%LOCALAPPDATA%\hm2bls2\presets\`,
+  override `HM2BLS_PRESETS_DIR`) — or a direct `.json`/path); explicit
   flags win. `--save-settings REF` writes the final opts the same way
   (round-trip is byte-identical). Headless runs take everything in the
   file including hm/cm paths (the GUI's keep-images rule is GUI-only).
