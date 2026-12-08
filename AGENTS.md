@@ -210,6 +210,14 @@ For our tool each brick line looks like:
   - `y = 0.5·r + 0.25·H`,
   - uniform offsets are harmless (whole-map shift); what matters is the 0.5-unit pitch so
     columns tile exactly.
+- ⚠ **Image columns run opposite to world +X.** With the map upright in game
+  (camera looking along `-Y`), screen-right is `-X`, so emitting straight from image
+  columns mirrors every map horizontally — observed in game with a 4033² photo map on
+  2026-12-08. `generate()` therefore mirrors the height and colour grids once, right
+  after they are built (`mirror_columns` in `pipeline.odin`); gapfill, the wedge/ramp
+  census, optimize, flora and emit all run in game orientation afterwards. The paint
+  editor and the 3D preview keep the unmirrored grid — both read like the source image
+  on screen, which is why the flip was invisible in the app.
 - ⚠ The original Python tool's hand-tuned position formulas (`set_pos` / `set_pos_large`)
   are internally inconsistent by ±0.25 units between brick sizes — do not copy them
   verbatim; implement the clean rules above. Its demo maps tile correctly (8x8 centres
