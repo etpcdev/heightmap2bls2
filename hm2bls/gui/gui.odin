@@ -556,13 +556,24 @@ run :: proc() {
 		return
 	}
 	// Open fitting the monitor: a fixed 1200x936 window overflows small
-	// VM consoles and can't be reached. Margin leaves room for taskbars.
+	// VM consoles and can't be reached. Margin leaves room for taskbars
+	// and the title bar; the window is then centred so its decorations
+	// start onscreen. Skipped entirely on big monitors (1080p+).
 	mon := rl.GetCurrentMonitor()
+	clamped := false
 	if mw := int(rl.GetMonitorWidth(mon)) - 80; mw >= 640 && WIN_W > mw {
 		rl.SetWindowSize(c.int(mw), rl.GetScreenHeight())
+		clamped = true
 	}
-	if mh := int(rl.GetMonitorHeight(mon)) - 80; mh >= 480 && WIN_H > mh {
+	if mh := int(rl.GetMonitorHeight(mon)) - 120; mh >= 480 && WIN_H > mh {
 		rl.SetWindowSize(rl.GetScreenWidth(), c.int(mh))
+		clamped = true
+	}
+	if clamped {
+		mp := rl.GetMonitorPosition(mon)
+		wx := int(mp.x) + max((int(rl.GetMonitorWidth(mon)) - int(rl.GetScreenWidth())) / 2, 0)
+		wy := int(mp.y) + max((int(rl.GetMonitorHeight(mon)) - int(rl.GetScreenHeight())) / 2, 0)
+		rl.SetWindowPosition(c.int(wx), c.int(wy))
 	}
 	// Esc is the editor's undock key (see frame): never let it kill the app.
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
