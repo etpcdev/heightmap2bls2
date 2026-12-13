@@ -29,6 +29,31 @@ UI :: struct {
 	font_ok:        bool, // false = fall back to raylib's default font
 	clip_on:        bool, // scroll-clip active: widgets outside clip ignore mouse
 	clip:           Rect, // live region (screen coords) while clip_on
+	modal:          bool, // a modal (Help) owns the keyboard this frame
+	// Tab navigation: every numeric box registers its id in draw order, so
+	// Tab/Shift+Tab walk the panel in the order the eye reads it (see
+	// int_box + tab_nav in gui.odin). Fixed capacity: no per-frame alloc.
+	nav_ids:        [96]int,
+	nav_len:        int,
+}
+
+// ui_nav_register records a focusable numeric widget for Tab navigation.
+// Duplicates are skipped: a slider row and its number box share an id, and
+// registering once per id keeps Tab from stalling on the pair.
+ui_nav_register :: proc(ui: ^UI, id: int) {
+	if id == 0 {
+		return
+	}
+	for i in 0 ..< ui.nav_len {
+		if ui.nav_ids[i] == id {
+			return
+		}
+	}
+	if ui.nav_len >= len(ui.nav_ids) {
+		return
+	}
+	ui.nav_ids[ui.nav_len] = id
+	ui.nav_len += 1
 }
 
 // ui_live reports whether a widget rect may take mouse input (always
@@ -90,7 +115,15 @@ col_accent_hover :: rl.Color{80, 140, 240, 255}
 col_white        :: rl.Color{255, 255, 255, 255}
 col_warn         :: rl.Color{255, 170, 60, 255}
 col_danger       :: rl.Color{255, 90, 90, 255}
+col_danger_hover :: rl.Color{255, 120, 120, 255}
 col_ok           :: rl.Color{110, 220, 120, 255}
+// Contextual button colours: ready/positive (Generate) and inert/disabled.
+col_go           :: rl.Color{50, 150, 85, 255}
+col_go_hover     :: rl.Color{65, 180, 105, 255}
+col_disabled     :: rl.Color{44, 46, 52, 255}
+// Keyboard focus ring: amber, so the Tab position is readable next to the
+// blue hover/active accent (requirement: focus distinct from hover).
+col_focus_ring   :: rl.Color{250, 200, 70, 255}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -128,9 +161,102 @@ draw_rect_outline :: proc(r: Rect, color: rl.Color) {
 	rl.DrawRectangleLines(c.int(r.x), c.int(r.y), c.int(r.w), c.int(r.h), color)
 }
 
+// draw_focus_ring marks the keyboard-focused field with an amber outline
+// just outside its border: colour alone tells focus (amber) apart from
+// hover (blue border) and active/selected (blue fill).
+draw_focus_ring :: proc(r: Rect) {
+	rl.DrawRectangleLines(c.int(r.x) - 1, c.int(r.y) - 1, c.int(r.w) + 2, c.int(r.h) + 2, col_focus_ring)
+}
+
+// measure_slice is fmeasure for a string slice (temp cstring, no leak).
+measure_slice :: proc(s: string) -> int {
+	if len(s) == 0 {
+		return 0
+	}
+	return fmeasure(strings.clone_to_cstring(s, context.temp_allocator))
+}
+
+// ---------------------------------------------------------------------------
+// Destructive-action arming (two-press confirm)
+// ---------------------------------------------------------------------------
+
+// How long an armed destructive button stays armed (seconds).
+ARM_SECS :: 5.0
+
+// Arm_State is the caller-owned two-press state for destructive buttons.
+// The first press arms (the label gains a '?'), a second press inside
+// ARM_SECS acts, and a click anywhere else disarms (arm_update).
+Arm_State :: struct {
+	id:   int, // armed widget id (0 = none armed)
+	t:    f64, // rl.GetTime() at the arming press
+	rect: Rect, // the armed button, so an outside click can disarm it
+}
+
+// arm_update disarms on a click outside the armed button. Call once per
+// frame before the buttons are drawn.
+arm_update :: proc(ui: ^UI, arm: ^Arm_State) {
+	if arm.id == 0 {
+		return
+	}
+	if rl.GetTime() - arm.t > ARM_SECS {
+		arm.id = 0
+		return
+	}
+	if ui.mouse_clicked && !point_in(ui.mouse_pos, arm.rect) {
+		arm.id = 0
+	}
+}
+
+// arm_button is a destructive button that needs two presses: the first
+// arms it (red, armed_label like "Clear?"), the second within ARM_SECS
+// returns true. Never loses data on a single press.
+arm_button :: proc(ui: ^UI, arm: ^Arm_State, id: int, r: Rect, label, armed_label: string) -> bool {
+	hover := point_in(ui.mouse_pos, r) && ui_live(ui, r)
+	armed := arm.id == id
+	bg := col_field_bg
+	fg := col_text
+	if armed {
+		bg = col_danger
+		fg = col_white
+	}
+	if hover {
+		bg = col_danger_hover if armed else col_accent_hover
+	}
+	draw_rect(r, bg)
+	draw_rect_outline(r, col_border)
+	draw_text_centred(r, armed_label if armed else label, fg)
+	if hover && ui.mouse_released {
+		if armed {
+			arm.id = 0
+			return true
+		}
+		arm.id = id
+		arm.t = rl.GetTime()
+		arm.rect = r
+	}
+	return false
+}
+
 draw_label :: proc(text: string, x, y: int, color := col_text) {
 	c_text := strings.clone_to_cstring(text, context.temp_allocator)
 	ftext(c_text, x, y, color)
+}
+
+// draw_label_fit draws one line truncated with "..." so it never leaves its
+// column (long hints/status text would otherwise overrun into the previews).
+draw_label_fit :: proc(text: string, x, y, max_w: int, color := col_text) {
+	if max_w <= 0 {
+		return
+	}
+	s := text
+	if measure_slice(s) > max_w {
+		cut := len(s)
+		for cut > 0 && measure_slice(s[:cut]) + measure_slice("...") > max_w {
+			cut -= 1
+		}
+		s = strings.concatenate({s[:cut], "..."}, context.temp_allocator)
+	}
+	draw_label(s, x, y, color)
 }
 
 // draw_text_centred draws text vertically+horizontally centered inside r.
@@ -145,11 +271,21 @@ draw_text_centred :: proc(r: Rect, text: string, color: rl.Color) {
 // ---------------------------------------------------------------------------
 
 // button returns true the frame the mouse is released inside it.
-button :: proc(ui: ^UI, r: Rect, text: string, hovered_bg := col_field_bg, text_color := col_text) -> bool {
+// hovered_bg is the resting background (name kept from the original
+// signature); hover_bg is the tint under the pointer, so contextual
+// colours (green Generate, red Cancel) keep their identity on hover.
+button :: proc(
+	ui: ^UI,
+	r: Rect,
+	text: string,
+	hovered_bg := col_field_bg,
+	text_color := col_text,
+	hover_bg := col_accent_hover,
+) -> bool {
 	hover := point_in(ui.mouse_pos, r) && ui_live(ui, r)
 	bg := hovered_bg
 	if hover {
-		bg = col_accent_hover
+		bg = hover_bg
 	}
 	draw_rect(r, bg)
 	draw_rect_outline(r, col_border)
@@ -196,7 +332,7 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 		cursor^ = len(text^)
 	}
 
-	if ui.focus == id {
+	if ui.focus == id && !ui.modal {
 		// navigation
 		if rl.IsKeyPressed(rl.KeyboardKey.HOME) {
 			cursor^ = 0
@@ -213,6 +349,12 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 			if cursor^ < len(text^) {
 				cursor^ += 1
 			}
+		}
+		// Esc releases the box (the value already lives in the string, so
+		// nothing to restore; frame() lets the key reach here while a box
+		// is focused and keeps it away from the editor/dropdown chain).
+		if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
+			ui.focus = 0
 		}
 
 		// backspace / delete
@@ -264,9 +406,14 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 	border := col_border
 	if ui.focus == id {
 		border = col_field_focus
+	} else if point_in(ui.mouse_pos, r) && ui_live(ui, r) {
+		border = col_accent
 	}
 	draw_rect(r, bg)
 	draw_rect_outline(r, border)
+	if ui.focus == id {
+		draw_focus_ring(r)
+	}
 
 	// clip to visible width: show the tail (where the caret usually is)
 	start := 0
@@ -304,50 +451,186 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 	return edited
 }
 
-// int_box: integer field. Digits append (capped at 9 digits), backspace pops.
-// returns true if the value changed this frame.
-int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int) -> bool {
+// One numeric edit session at a time (focus is unique), owned here like
+// _slider_drag_id so no call site has to thread state through.
+_num: Num_Edit
+
+// int_box: integer field with caret editing.
+//  - Clicking places the caret at the clicked character (fmeasure prefix
+//    widths), Tab focus lands with the caret at the end and types straight
+//    into the draft ("type-immediately").
+//  - Digits insert at the caret, Backspace/Delete remove around it,
+//    Left/Right/Home/End move it, Up/Down step the value (clamped when the
+//    caller passes a range), Enter commits + clamps, Esc restores the value
+//    the session started from.
+//  - lo/hi/has_range are optional: typed values stay authoritative (a
+//    neighbouring slider just clamps its thumb), only Enter/unfocus clamps.
+// Returns true if the value changed this frame.
+int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int, lo := 0, hi := 0, has_range := false) -> bool {
 	pad_x := 4
 	inner_w := r.w - 2 * pad_x
+	allow_neg := num_is_neg_range(lo, has_range)
+	ui_nav_register(ui, id)
 
-	if ui.mouse_clicked && point_in(ui.mouse_pos, r) && ui_live(ui, r) {
-		ui.focus = id
+	// A session that lost focus (Tab, click elsewhere, dropdown) commits
+	// here: its box still draws every frame, so the commit always lands.
+	if _num.active && _num.id == id && ui.focus != id {
+		value^ = num_commit(&_num, lo, hi, has_range)
+		_num.active = false
 	}
 
 	changed := false
+	hover := point_in(ui.mouse_pos, r) && ui_live(ui, r)
 
-	if ui.focus == id {
+	if ui.mouse_clicked && hover {
+		if !(_num.active && _num.id == id) {
+			num_begin(&_num, id, value^)
+		}
+		ui.focus = id
+		// caret at the character boundary nearest the click
+		prefix: [NUM_DRAFT_CAP + 1]int
+		for i in 0 ..= _num.len {
+			prefix[i] = measure_slice(string(_num.buf[:i]))
+		}
+		click_x := int(ui.mouse_pos.x) - (r.x + pad_x)
+		_num.caret = num_caret_for_offset(prefix[:_num.len + 1], click_x)
+	}
+
+	// Focus by Tab (or a widget stealing it back) starts the session right
+	// away, so typing lands immediately: no second click needed.
+	if ui.focus == id && !(_num.active && _num.id == id) {
+		num_begin(&_num, id, value^)
+	}
+
+	// A modal (Help) owns the keyboard: the box keeps its draft and caret
+	// visible but receives no keys while it is up.
+	if ui.focus == id && !ui.modal {
+		edit := false
+
+		if rl.IsKeyPressed(rl.KeyboardKey.LEFT) {
+			num_move(&_num, -1)
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.RIGHT) {
+			num_move(&_num, 1)
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.HOME) {
+			num_move(&_num, -_num.len)
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.END) {
+			_num.caret = _num.len
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.BACKSPACE) {
+			edit = num_backspace(&_num) || edit
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.DELETE) {
+			edit = num_delete(&_num) || edit
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.UP) {
+			edit = num_step(&_num, 1, lo, hi, has_range) || edit
+		}
+		if rl.IsKeyPressed(rl.KeyboardKey.DOWN) {
+			edit = num_step(&_num, -1, lo, hi, has_range) || edit
+		}
+
+		// printable characters: digits only (a leading '-' when allowed)
 		for code := rl.GetCharPressed(); code != 0; code = rl.GetCharPressed() {
-			if code >= '0' && code <= '9' && abs(value^) < 100_000_000 {
-				value^ = value^ * 10 + int(code - '0')
+			if code < 32 || code > 127 {
+				continue
+			}
+			edit = num_insert(&_num, u8(code), allow_neg) || edit
+		}
+
+		// Ctrl+V pastes the clipboard's digits at the caret
+		ctrl := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
+		if ctrl && rl.IsKeyPressed(rl.KeyboardKey.V) {
+			clip := rl.GetClipboardText()
+			if clip != nil {
+				digits: [NUM_DRAFT_CAP]u8
+				n := num_filter_digits(digits[:], string(clip), allow_neg)
+				for i in 0 ..< n {
+					edit = num_insert(&_num, digits[i], allow_neg) || edit
+				}
+			}
+		}
+
+		if rl.IsKeyPressed(rl.KeyboardKey.ENTER) || rl.IsKeyPressed(rl.KeyboardKey.KP_ENTER) {
+			// commit + clamp, then keep the box focused with the clamped text
+			nv := num_commit(&_num, lo, hi, has_range)
+			num_set_value(&_num, nv)
+			edit = false
+			if nv != value^ {
+				value^ = nv
+				changed = true
+			}
+		} else if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
+			// cancel: back to the value the session started from
+			restored := _num.at_focus
+			_num.active = false
+			ui.focus = 0
+			if restored != value^ {
+				value^ = restored
 				changed = true
 			}
 		}
-		if rl.IsKeyPressed(rl.KeyboardKey.BACKSPACE) {
-			value^ /= 10
-			changed = true
+
+		if edit {
+			nv := num_value(&_num)
+			if nv != value^ {
+				value^ = nv
+				changed = true
+			}
 		}
 	}
 
+	// draw
 	bg := col_field_bg
 	border := col_border
 	if ui.focus == id {
 		border = col_field_focus
+	} else if hover {
+		border = col_accent
 	}
 	draw_rect(r, bg)
 	draw_rect_outline(r, border)
+	if ui.focus == id {
+		draw_focus_ring(r)
+	}
 
-	text := fmt.tprintf("%d", value^)
-	if len(text) > 0 {
-		c_text := strings.clone_to_cstring(text, context.temp_allocator)
-		if fmeasure(c_text) > inner_w {
-			if len(text) > 3 {
-				text = strings.concatenate({"…", text[len(text)-3:]}, context.temp_allocator)
-			}
+	editing := ui.focus == id && _num.active && _num.id == id
+	text: string
+	if editing {
+		text = string(_num.buf[:_num.len])
+	} else {
+		text = fmt.tprintf("%d", value^)
+	}
+
+	// Visible window: start far enough right that the caret (or the tail,
+	// when not editing) fits inside the box. Long paths/ids truncate from
+	// the left, which is where the noise is.
+	start := 0
+	if editing {
+		for start < _num.caret && measure_slice(text[start:_num.caret]) > inner_w {
+			start += 1
+		}
+	} else {
+		for start < len(text) && measure_slice(text[start:]) > inner_w {
+			start += 1
 		}
 	}
-	c_final := strings.clone_to_cstring(text, context.temp_allocator)
-	ftext(c_final, r.x + pad_x, r.y + (r.h - 16) / 2, col_text)
+	vis := text[start:]
+
+	rl.BeginScissorMode(c.int(r.x + 1), c.int(r.y + 1), c.int(r.w - 2), c.int(r.h - 2))
+	draw_label(vis, r.x + pad_x, r.y + (r.h - 16) / 2, col_text)
+	if editing {
+		// static caret (no blink: it reads as a text cursor, never a flash)
+		caret_x := r.x + pad_x + measure_slice(text[start:_num.caret])
+		rl.DrawRectangle(c.int(caret_x), c.int(r.y + 4), 1, c.int(r.h - 8), col_text)
+	}
+	rl.EndScissorMode()
+	// restore an enclosing scroll clip (raylib has no scissor stack)
+	if ui.clip_on {
+		rl.BeginScissorMode(c.int(ui.clip.x), c.int(ui.clip.y), c.int(ui.clip.w), c.int(ui.clip.h))
+	}
 
 	return changed
 }
@@ -494,7 +777,7 @@ slider_num_row :: proc(
 			last_manual^ = value^
 		}
 	}
-	if int_box(ui, id, box, value) {
+	if int_box(ui, id, box, value, min, max, true) {
 		changed = true
 		if allow_auto && value^ != 0 {
 			last_manual^ = value^

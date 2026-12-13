@@ -37,6 +37,13 @@ ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
 ID_PRESET   :: 22
 
+// Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
+ID_ARM_PRESET_DEL :: 30
+ID_ARM_RESET      :: 31
+ID_ARM_SLOT_HM    :: 32
+ID_ARM_SLOT_CM    :: 33
+ID_ARM_BIOME_CLEAR :: 34
+
 // Layout rhythm: labels occupy 18px above their box.
 ROW_LABEL_BOX   :: 48 // label (18) + box (24) + gap (6)
 ROW_CHECK       :: 26 // checkbox (20) + gap (6)
@@ -230,6 +237,24 @@ App :: struct {
 	preset_current: string, // last loaded/saved preset (heap clone, "" = none)
 	preset_menu_open: bool, // dropdown list expanded (drawn last = on top)
 	preset_btn_rect:  Rect, // dropdown button rect (anchors the menu)
+	preset_sel:       int, // keyboard-highlighted menu row (arrows + Enter)
+
+	// QOL bundle (see help.odin + generate.odin)
+	help_open:   bool, // Help panel visible (F1 / footer button)
+	help_sel:    int, // Help panel section
+	help_scroll: f32, // Help body scroll offset (px)
+	status_hist: [5]string, // newest-first status log for the Help panel
+	status_hist_n: int,
+	arm:         Arm_State, // two-press confirm shared by destructive buttons
+	gen_busy:    bool, // generation worker running; GUI stays interactive
+	gen_job:     ^Gen_Job, // worker input/output (owned until finish)
+	gen_thread:  ^thread.Thread, // live generation worker (nil when idle)
+	gen_started: time.Time, // launch time (elapsed readout while busy)
+	gen_wrote_ns: i64, // mtime of the last successful write (overwrite guard)
+	ow_armed:    bool, // overwrite guard armed for a second press
+	ow_path:     string, // output the arm applies to (heap clone)
+	ow_until:    f64, // rl.GetTime() deadline for the arm
+	biome_sel:   int, // keyboard-highlighted theme menu cell
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -518,16 +543,62 @@ preset_menu_rect :: proc(app: ^App) -> Rect {
 	return Rect{x = b.x, y = b.y + b.h, w = b.w, h = (len(app.preset_names) + 1) * 26}
 }
 
+// preset_menu_choose activates menu entry i (0 = Default, else preset
+// i-1). Shared by the mouse and the keyboard paths.
+preset_menu_choose :: proc(app: ^App, i: int) {
+	entries := len(app.preset_names) + 1
+	if i < 0 || i >= entries {
+		return
+	}
+	if i == 0 {
+		reset_settings_keep_images(app)
+		preset_save_last(app)
+		preset_set_current(app, "Default")
+		app.status = "settings reset to defaults (images kept)"
+		app.status_ok = true
+	} else {
+		preset_use(app, app.preset_names[i - 1])
+	}
+	app.preset_menu_open = false
+}
+
+// preset_menu_open_focus arms the keyboard highlight on the active preset
+// (or Default) whenever the list opens.
+preset_menu_open_focus :: proc(app: ^App) {
+	app.preset_sel = 0
+	if len(app.preset_current) > 0 {
+		for n, i in app.preset_names {
+			if n == app.preset_current {
+				app.preset_sel = i + 1
+			}
+		}
+	}
+}
+
 // preset_menu_draw renders the dropdown list last (on top of previews).
 // Default restores factory settings; any other entry loads that preset.
+// Arrows move the highlight, Enter picks it, Esc closes (handled in frame).
 preset_menu_draw :: proc(ui: ^UI, app: ^App) {
 	r := preset_menu_rect(app)
 	draw_rect(r, col_panel)
 	draw_rect_outline(r, col_border)
 	entries := len(app.preset_names) + 1
+	if rl.IsKeyPressed(rl.KeyboardKey.DOWN) {
+		app.preset_sel = menu_step(app.preset_sel, 1, entries)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.UP) {
+		app.preset_sel = menu_step(app.preset_sel, -1, entries)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) || rl.IsKeyPressed(rl.KeyboardKey.KP_ENTER) {
+		preset_menu_choose(app, app.preset_sel)
+		return
+	}
 	for i in 0 ..< entries {
 		name := "Default" if i == 0 else app.preset_names[i-1]
 		b := Rect{x = r.x, y = r.y + i * 26, w = r.w, h = 26}
+		if point_in(ui.mouse_pos, b) {
+			app.preset_sel = i
+		}
 		bg := col_field_bg
 		fg := col_text_dim
 		if app.preset_current == name {
@@ -535,16 +606,12 @@ preset_menu_draw :: proc(ui: ^UI, app: ^App) {
 			fg = col_white
 		}
 		if button(ui, b, name, bg, fg) {
-			if i == 0 {
-				reset_settings_keep_images(app)
-				preset_save_last(app)
-				preset_set_current(app, "Default")
-				app.status = "settings reset to defaults (images kept)"
-				app.status_ok = true
-			} else {
-				preset_use(app, name)
-			}
-			app.preset_menu_open = false
+			preset_menu_choose(app, i)
+			return
+		}
+		if i == app.preset_sel {
+			// keyboard highlight: same amber ring as the focused fields
+			draw_focus_ring(b)
 		}
 	}
 }
@@ -631,6 +698,15 @@ app_free :: proc(app: ^App) {
 		rl.UnloadFont(app.font)
 		app.font_ok = false
 	}
+	if app.gen_busy {
+		// Same contract as the preview/paint workers: abort, join, collect
+		// (the run has no GL resources, so the order is flexible).
+		if app.gen_job != nil {
+			sync.atomic_store(&app.gen_job.cancel, true)
+		}
+		for !thread.is_done(app.gen_thread) {}
+		gen_finish(app)
+	}
 	if app.pv_busy {
 		// Join + commit while the GL context is alive; the unload below
 		// then frees everything through the normal path (leak-free exit).
@@ -690,6 +766,12 @@ app_free :: proc(app: ^App) {
 		delete(n)
 	}
 	delete(app.preset_names)
+	for s in app.status_hist {
+		if len(s) > 0 {
+			delete(s)
+		}
+	}
+	delete(app.ow_path)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -838,10 +920,33 @@ frame :: proc(app: ^App) {
 	screen_h := int(rl.GetScreenHeight())
 
 	refresh_previews(app)
+	gen_poll(app)
+	// Destructive buttons: a click anywhere else disarms the pending press.
+	arm_update(&ui, &app.arm)
 
-	// Esc closes the topmost dropdown first, else undocks the paint editor.
+	// Help panel (F1 or the footer button): its input pass runs before any
+	// panel widget so the modal swallows this frame's mouse edges; the
+	// visuals draw last, on top of everything (see the end of frame).
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) {
+		app.help_open = !app.help_open
+	}
+	if app.help_open {
+		help_panel(&ui, app, true)
+		ui.mouse_clicked = false
+		ui.mouse_released = false
+		ui.mouse_down = false
+	}
+	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
+	ui.modal = app.help_open
+
+	// Esc closes the topmost thing: Help, a focused text/number box (the
+	// widget itself cancels + defocuses), a dropdown, else the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
-		if app.preset_menu_open {
+		if app.help_open {
+			app.help_open = false
+		} else if app.ui_focus != 0 {
+			// consumed by the focused box
+		} else if app.preset_menu_open {
 			app.preset_menu_open = false
 		} else if app.biome_menu_open {
 			app.biome_menu_open = false
@@ -851,8 +956,10 @@ frame :: proc(app: ^App) {
 	}
 	// Global shortcuts (listed on the Generate button + Heightmap row):
 	// Ctrl+G generates, Ctrl+O picks the heightmap. Control combos never
-	// reach text boxes (GetCharPressed yields nothing for them).
-	if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
+	// reach text boxes (GetCharPressed yields nothing for them). The Help
+	// modal owns the keyboard while it is up.
+	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
+	if ctrl_key && !app.help_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -866,7 +973,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -930,6 +1037,13 @@ frame :: proc(app: ^App) {
 	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset", true, .Colorset)
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
+	// First-run / recovery hint: a fresh install with a moved binary or a
+	// relocated Blockland folder gets a "where to point" line instead of
+	// only red status text after a failed Generate.
+	if hint := first_run_hint(app, context.temp_allocator); len(hint) > 0 {
+		row.y += ROW_INFO
+		draw_label_fit(hint, row.x, row.y - 4, row.w, col_warn)
+	}
 	// --- parameters ----------------------------------------------------------
 	// Width/Length = brick counts on the horizontal plane (0 = native image
 	// size). Applies uniformly: 250x250 at 64x cubes is 250x250 huge bricks.
@@ -1094,8 +1208,26 @@ frame :: proc(app: ^App) {
 	rl.DrawRectangle(c.int(panel.x), c.int(fy), c.int(panel_w), 1, col_border)
 	frow := Rect{x = panel.x + 16, w = panel.w - 32, h = 28}
 	frow.y = fy + 8
-	if button(&ui, frow, "Generate .bls (Ctrl+G)", col_accent, col_white) {
-		generate_bls(app)
+	// Contextual colour: green while preflight passes, inert grey while it
+	// fails (the state reads at a glance), red Cancel while a run is live.
+	help_btn := Rect{x = frow.x + frow.w - 62, y = frow.y, w = 62, h = 28}
+	gen_btn := Rect{x = frow.x, y = frow.y, w = frow.w - 68, h = 28}
+	if app.gen_busy {
+		if button(&ui, gen_btn, "Cancel generation", col_danger, col_white, col_danger_hover) {
+			gen_cancel(app)
+		}
+	} else {
+		ready := can_generate(app)
+		gen_bg := col_go if ready else col_disabled
+		gen_hover := col_go_hover if ready else col_disabled
+		gen_fg := col_white if ready else col_text_dim
+		if button(&ui, gen_btn, "Generate .bls (Ctrl+G)", gen_bg, gen_fg, gen_hover) {
+			generate_bls(app)
+		}
+	}
+	if button(&ui, help_btn, "Help", col_accent if app.help_open else col_field_bg,
+		col_white if app.help_open else col_text) {
+		app.help_open = !app.help_open
 	}
 
 	// timer (own field) + stage split, measured to fit the panel: verbose
@@ -1128,12 +1260,17 @@ frame :: proc(app: ^App) {
 	}
 	frow.y += ROW_INFO
 	// Status is the attention line: orange, and truncated to the panel
-	// (long paths would otherwise overrun into the preview area).
+	// (long paths would otherwise overrun into the preview area). While a
+	// generation runs the line shows live elapsed time; Cancel is on the
+	// Generate button above.
 	st := app.status
+	if app.gen_busy {
+		st = fmt.tprintf("generating... %.1f s (Cancel to abort)", time.duration_seconds(time.since(app.gen_started)))
+	}
 	if len(st) > 52 {
 		st = strings.concatenate({st[:49], "..."}, context.temp_allocator)
 	}
-	draw_label(st, frow.x, frow.y, col_ok if app.status_ok else col_warn)
+	draw_label_fit(st, frow.x, frow.y, frow.w, col_ok if app.status_ok else col_warn)
 
 	// --- preview area: slim paint bar, 2D pair, live 3D voxel pane below --
 	// (the paint editor itself docks to the window's right when open) ----
@@ -1178,6 +1315,9 @@ frame :: proc(app: ^App) {
 			col_accent if app.preset_menu_open else col_field_bg,
 			col_white if app.preset_menu_open else col_text) {
 			app.preset_menu_open = !app.preset_menu_open
+			if app.preset_menu_open {
+				preset_menu_open_focus(app)
+			}
 		}
 		bx += 144
 		_ = text_box(&ui, ID_PRESET, Rect{x = bx, y = by + 3, w = 110, h = 24}, &app.preset_name, &app.preset_cursor)
@@ -1198,7 +1338,7 @@ frame :: proc(app: ^App) {
 			}
 		}
 		bx += 60
-		if button(&ui, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", col_field_bg, col_text) {
+		if arm_button(&ui, &app.arm, ID_ARM_PRESET_DEL, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", "Del?") {
 			name := strings.trim_space(app.preset_name)
 			if hm.settings_delete(name) {
 				preset_refresh_list(app)
@@ -1210,7 +1350,7 @@ frame :: proc(app: ^App) {
 			}
 		}
 		bx += 48
-		if button(&ui, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", col_field_bg, col_text) {
+		if arm_button(&ui, &app.arm, ID_ARM_RESET, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", "Reset?") {
 			reset_settings_keep_images(app)
 			preset_save_last(app)
 			preset_set_current(app, "Default")
@@ -1258,15 +1398,17 @@ frame :: proc(app: ^App) {
 		right := Rect{x = left.x + left.w + 2 * pad, y = two_d.y, w = half - pad, h = two_d.h}
 		draw_preview(&ui, app, left, "Heightmap (terrain heights)", "heightmap",
 			res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png", allocator = context.temp_allocator),
-			&app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap")
+			&app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap",
+			arm_id = ID_ARM_SLOT_HM)
 		if app.colour_source == .Biome {
 			draw_preview(&ui, app, right, "Colourmap (biome layer)", "colormap",
 				"", &app.bm_loaded, &app.bm_img, &app.bm_tex, &app.cm_path, &app.cm_cursor, "", false, .Biome,
-				"no biome layer - Auto-biome creates one")
+				"no biome layer - Auto-biome creates one", ID_ARM_SLOT_CM)
 		} else {
 			draw_preview(&ui, app, right, "Colourmap (terrain colours)", "colormap",
 				res_path(app.base_dir, "hm2bls", "resources", "white1024.png", allocator = context.temp_allocator),
-				&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap")
+				&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap",
+				arm_id = ID_ARM_SLOT_CM)
 		}
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
@@ -1284,8 +1426,97 @@ frame :: proc(app: ^App) {
 	if app.biome_menu_open {
 		biome_menu_draw(&ui, app)
 	}
+	// Help modal draws on top of everything, non-interactively: its input
+	// pass already ran at the top of the frame (see help_panel).
+	if app.help_open {
+		hui := ui
+		hui.mouse_pos = rl.Vector2{-1, -1}
+		hui.mouse_clicked = false
+		hui.mouse_released = false
+		hui.mouse_down = false
+		help_panel(&hui, app, false)
+	}
+	// Tab / Shift+Tab walk the numeric fields in panel order (they register
+	// in draw order, so the cycle always matches what is on screen).
+	tab_nav(&ui, app)
+	status_history_poll(app)
 
 	app.ui_focus = ui.focus
+}
+
+// tab_nav cycles keyboard focus through the registered numeric fields:
+// Tab forward, Shift+Tab back, first field when nothing numeric is focused.
+// The box it lands on starts its edit session next frame, so typing goes
+// straight in — no second click (see int_box).
+tab_nav :: proc(ui: ^UI, app: ^App) {
+	if ui.nav_len == 0 {
+		return
+	}
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open {
+		return
+	}
+	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
+	ui.focus = tab_next(ui.nav_ids[:ui.nav_len], ui.focus, back)
+}
+
+// tab_next is the pure index step behind Tab navigation: forward/backward
+// through the registered ids, wrapping, and entering at the first (or last,
+// for Shift+Tab) field when the current focus is not a registered one.
+tab_next :: proc(ids: []int, cur: int, back: bool) -> int {
+	if len(ids) == 0 {
+		return 0
+	}
+	idx := -1
+	for id, i in ids {
+		if id == cur {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ids[len(ids) - 1] if back else ids[0]
+	}
+	if back {
+		return ids[(idx - 1 + len(ids)) % len(ids)]
+	}
+	return ids[(idx + 1) % len(ids)]
+}
+
+// menu_step is the pure arrow-key step shared by the dropdowns: it moves a
+// highlight by delta inside [0, count) and wraps at both ends.
+menu_step :: proc(cur: int, delta: int, count: int) -> int {
+	if count <= 0 {
+		return 0
+	}
+	n := (cur + delta) % count
+	if n < 0 {
+		n += count
+	}
+	return n
+}
+
+// status_history_poll keeps the last few status lines for the Help panel, so
+// an error survives the next action that overwrites the footer line. Only a
+// changed message is recorded (a repeated identical line is not doubled).
+status_history_poll :: proc(app: ^App) {
+	if len(app.status) == 0 {
+		return
+	}
+	if app.status_hist_n > 0 && app.status_hist[0] == app.status {
+		return
+	}
+	last := len(app.status_hist) - 1
+	if app.status_hist[last] != "" {
+		delete(app.status_hist[last])
+		app.status_hist[last] = ""
+	}
+	for i := last; i > 0; i -= 1 {
+		app.status_hist[i] = app.status_hist[i - 1]
+	}
+	app.status_hist[0] = strings.clone(app.status)
+	if app.status_hist_n < len(app.status_hist) {
+		app.status_hist_n += 1
+	}
 }
 
 // preview_key snapshots every setting that affects the voxel preview or the
@@ -1326,6 +1557,11 @@ refresh_voxel :: proc(app: ^App) {
 			return
 		}
 		voxel_finish(app)
+	}
+	// One heavy job at a time: while a generation runs the preview keeps
+	// its last model instead of competing for the same cores.
+	if app.gen_busy {
+		return
 	}
 	if app.pv_key == app.pv_built_key || app.pv_cooldown > 0 {
 		return
@@ -1384,7 +1620,9 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	picked := filepath.base(root)
 	if target == .Colorset {
 		if !os.exists(cand) {
-			app.status = strings.clone(fmt.tprintf("picked %s: no config/server/colorSet.txt", picked), context.allocator)
+			app.status = strings.clone(fmt.tprintf(
+				"picked %s: no config/server/colorSet.txt - point at the Blockland folder itself (the one with config/ and saves/ inside)",
+				picked), context.allocator)
 			app.status_ok = false
 			return
 		}
@@ -1399,7 +1637,9 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 		saves_dir := filepath.dir(cand)
 		cfg_dir, _ := filepath.join({root, "config"}, context.temp_allocator)
 		if !os.exists(saves_dir) || !os.exists(cfg_dir) {
-			app.status = strings.clone(fmt.tprintf("picked %s: need saves/ + config/ inside", picked), context.allocator)
+			app.status = strings.clone(fmt.tprintf(
+				"picked %s: need saves/ + config/ inside - point at the Blockland folder itself (usually .../Blockland, not saves/)",
+				picked), context.allocator)
 			app.status_ok = false
 			return
 		}
@@ -1479,6 +1719,7 @@ draw_preview :: proc(
 	pickable := true, // false: slot is view-only (biome layer has no file)
 	reset_kind := Slot_Reset_Kind.Image,
 	empty_text := "no file",
+	arm_id := ID_ARM_SLOT_HM, // distinct per slot: the Reset confirm is per-button
 ) {
 	draw_rect_outline(r, col_border)
 
@@ -1514,7 +1755,9 @@ draw_preview :: proc(
 	}
 
 	// Reset draws last: bottom-right, above the bitmap, clear of caption.
-	if button(ui, reset_btn, "Reset", col_field_bg, col_text_dim) {
+	// Two-press (Reset?): a slot reset drops the loaded image path, which
+	// must never happen on a single stray press.
+	if arm_button(ui, &app.arm, arm_id, reset_btn, "Reset", "Reset?") {
 		if reset_kind == .Biome {
 			bm_clear(app)
 			app.colour_source = .File
@@ -1541,16 +1784,21 @@ draw_preview :: proc(
 // preflight fails fast on bad setups with one status reason — missing
 // paths/files, unloaded or empty heightmap, pixel/brick guards — instead
 // of dying mid-pipeline after seconds of work. Heap-cloned message (the
-// caller assigns it straight to app.status).
+// caller assigns it straight to app.status). Messages name the recovery
+// action, not just the fault: a fresh install has no idea where a
+// Blockland folder is supposed to live.
 preflight :: proc(app: ^App) -> (string, bool) {
+	if app.gen_busy {
+		return "generation already running (Cancel first)", false
+	}
 	if app.bm_busy {
 		return "biome paint still running (Cancel in the editor)", false
 	}
 	if app.hm_path == "" {
-		return "no heightmap selected", false
+		return "no heightmap selected - pick one with ... on the Heightmap row", false
 	}
 	if !os.exists(app.hm_path) {
-		return "heightmap file missing", false
+		return "heightmap file missing - pick it again with ... on the Heightmap row", false
 	}
 	if app.colour_source == .Biome {
 		if app.bm_img.rgba == nil {
@@ -1558,17 +1806,17 @@ preflight :: proc(app: ^App) -> (string, bool) {
 		}
 	} else {
 		if app.cm_path == "" && app.cm_seq == 0 {
-			return "no colormap selected", false
+			return "no colormap selected - pick one with ... on the Colormap row", false
 		}
 		if app.cm_path != "" && !os.exists(app.cm_path) {
-			return "colormap file missing", false
+			return "colormap file missing - pick it again with ... on the Colormap row", false
 		}
 	}
 	if app.cs_path == "" {
-		return "no colorset selected", false
+		return "no colorset selected - BL Root picks it from your Blockland folder", false
 	}
 	if !os.exists(app.cs_path) {
-		return "colorset file missing", false
+		return "colorset file missing - BL Root picks it from your Blockland folder (it holds config/server/colorSet.txt)", false
 	}
 	if app.hm_img.rgba == nil {
 		return "heightmap not loaded", false
@@ -1591,7 +1839,15 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	return "", true
 }
 
+// generate_bls is the Generate press handler: preflight -> overwrite guard
+// -> async launch. The pipeline itself runs on the worker thread (see
+// generate.odin), so the window keeps repainting and Cancel stays live.
 generate_bls :: proc(app: ^App) {
+	if app.gen_busy {
+		app.status = strings.clone("generation running (Cancel first)")
+		app.status_ok = false
+		return
+	}
 	// Preflight first: bad setups fail fast with one reason line instead
 	// of dying mid-pipeline after seconds of work.
 	if msg, ok := preflight(app); !ok {
@@ -1599,85 +1855,22 @@ generate_bls :: proc(app: ^App) {
 		app.status_ok = false
 		return
 	}
+	// Overwrite guard: an output that already exists, is newer than every
+	// input and was not written by this session is someone else's file —
+	// ask for a second press before clobbering it.
+	out_exists := os.exists(app.out_path)
+	out_ns := output_mtime_ns(app.out_path)
+	in_ns := newest_input_ns(app, app.colour_source != .Biome)
+	if overwrite_needs_confirm(out_exists, out_ns, in_ns, app.gen_wrote_ns) && !overwrite_armed(app) {
+		overwrite_arm(app)
+		app.status = strings.clone(fmt.tprintf(
+			"%s is newer than the inputs - press Generate again to overwrite",
+			filepath.base(app.out_path)))
+		app.status_ok = false
+		return
+	}
+	overwrite_disarm(app)
 	// Whatever runs now becomes the restored session next launch.
 	preset_save_last(app)
-	params := hm.Generate_Params{
-		hm_path     = app.hm_path,
-		cm_path     = app.cm_path,
-		cs_path     = app.cs_path,
-		out_path    = app.out_path,
-		target_w    = app.target_w,
-		target_l    = app.target_l,
-		max_z       = app.max_z,
-		step        = app.step,
-		bl_id       = app.bl_id,
-		do_ground   = app.ground,
-		do_gapfill  = app.gapfill,
-		do_optimize = app.optimize,
-		preset      = app.preset,
-		write_owner = app.write_owner,
-		modter_wedges = app.modter_wedges,
-		modter_size = app.modter_size,
-		modter_gran = app.modter_gran,
-		print_name = app.print_name,
-		flora = app.flora,
-		flora_biome = app.biome_idx,
-		flora_seed = hm.flora_seed(app.proc_seed),
-		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
-	}
-	// Painted edits feed generation directly (resampled to target dims
-	// inside generate); the source file on disk is never touched.
-	if app.paint_seq > 0 && app.hm_img.rgba != nil {
-		params.use_hm_override = true
-		params.hm_override = app.hm_img
-	}
-	// Colour source: the Biome layer feeds generation directly when
-	// selected (resampled to WxH inside generate); the File path keeps
-	// today's behaviour (file, or brush-painted grid via cm_seq).
-	use_biome := app.colour_source == .Biome && app.bm_img.rgba != nil
-	if use_biome {
-		params.use_cm_override = true
-		params.cm_override = app.bm_img
-	} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
-		// Biome-brush edits feed generation the same way (resampled to
-		// WxH inside generate); the source file on disk is never touched.
-		params.use_cm_override = true
-		params.cm_override = app.cm_img
-	}
-	// Stage timings ride a local (pointer params can't take field
-	// addresses, so the sink stages here and copies back after).
-	times := hm.Gen_Times{}
-	params.times = &times
-	start := time.now()
-	status, ok := hm.generate(params)
-	secs := time.duration_seconds(time.since(start))
-	app.gen_secs = secs
-	app.gen_ok = ok
-	app.gen_times = times
-	// Status shows the file name only; full paths would overrun the panel.
-	short, _ := strings.replace(status, app.out_path, filepath.base(app.out_path), 1, context.temp_allocator)
-	if use_biome {
-		// Visible proof the biome layer (not the disk files) was used.
-		short = strings.concatenate({short, " (biome)"}, context.temp_allocator)
-	} else if params.use_hm_override || params.use_cm_override {
-		// Visible proof the edited grids (not the disk files) were used.
-		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
-	}
-	app.status = strings.clone(short)
-	app.status_ok = ok
-	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).
-	delete(app.size_text)
-	if ok {
-		if fi, err := os.stat(app.out_path, context.temp_allocator); err == nil {
-			parts := strings.split(status, " ", context.temp_allocator)
-			nbricks := parts[0] if len(parts) > 0 else "?"
-			app.size_text = strings.clone(fmt.tprintf("Save: %s · %s (%s bricks)",
-				filepath.base(app.out_path), hm.format_bytes(int(fi.size), context.temp_allocator), nbricks))
-		} else {
-			app.size_text = strings.clone("Save: wrote, size unknown")
-		}
-	} else {
-		app.size_text = strings.clone("Save: failed")
-	}
-	log.infof("generate: ok=%v %s (%.2fs)", ok, status, secs)
+	gen_launch(app)
 }
