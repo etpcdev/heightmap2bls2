@@ -195,7 +195,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	defer modter_plan_destroy(&plan)
 	small, large := preset_bricks(p.preset)
 	wedge: BrickDef
-	pieces: ModTer_Pieces
 	// Grid dims follow the preset: W x H pixels for classic/Layered, the
 	// reduced cell grid for Full.
 	gw, gh := w, h
@@ -219,7 +218,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		plan.colours = nil
 		gw, gh = plan.w, plan.h
 	} else {
-		step, unit := finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
+		_, _ = finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
 		heights = make([]int, w*h)
 		for v, i in plates {
 			heights[i] = int(math.round(v))
@@ -229,8 +228,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			small, large = cube, cube
 			wedge = wdef
 		}
-		_ = step
-		_ = unit
 	}
 	delete(plates)
 	defer {
