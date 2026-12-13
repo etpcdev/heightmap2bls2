@@ -8,6 +8,7 @@
 //   hm2bls-cli gen --hm H --cm C --cs S --out O [options]
 //   hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]
 //   hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]
+//   hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]
 //   hm2bls-cli biomes
 //   hm2bls-cli --version
 package main
@@ -244,6 +245,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
+	fmt.println("  hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
@@ -260,6 +262,9 @@ usage :: proc() {
 	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (3)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
+	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
+	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
+	fmt.println("  make opts above synthesise a colour map when --cm is omitted")
 }
 
 parse_preset :: proc(s: string) -> (hm.Brick_Preset, bool) {
@@ -702,6 +707,104 @@ run_paint :: proc(o: Gen_Opts) -> int {
 	return 0
 }
 
+// synth_colour_grid builds a colour grid without any input image: the same
+// recipe path the Make tab / `make` uses (recipe fBm -> droplet erosion ->
+// talus -> peak stretch -> biome paint), returning only what a colourset
+// needs. Deterministic for the same opts.
+synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
+	size := clamp(o.proc_size, 16, 1024)
+	recipe := hm.PROC_RECIPES[clamp(o.theme, 0, hm.BIOME_COUNT - 1)]
+	sea_user := (50 - f32(clamp(o.proc_sea, 0, 100))) / 50 * 0.2
+	hs := hm.procgen_heights2(
+		size,
+		o.proc_seed,
+		recipe,
+		clamp(o.proc_octaves, 1, 8),
+		f32(clamp(o.proc_scale, 1, 8)) / 3,
+		sea_user,
+	)
+	defer delete(hs)
+	hm.proc_erode_droplets(
+		hs,
+		size,
+		size,
+		clamp(o.proc_erosion, 0, 60) * 2000,
+		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
+	)
+	hm.proc_erode(hs, size, size, 5)
+	height_ref := hm.procgen_stretch_peak(hs)
+
+	img = hm.ImageRGBA{
+		width = size,
+		height = size,
+		pixel_bytes = 4,
+		rgba = make([]u8, size * size * 4),
+	}
+	hm.biome_paint(hs, size, size, o.theme, o.proc_seed, img.rgba, nil, nil, height_ref)
+	return img, true
+}
+
+// run_colorset writes a generated 64-colour colourset: the 55 curated base
+// colours plus 9 slots sampled from a colour grid (utils/colorset_gen.odin,
+// spec heightmap2bls/COLORSET_GEN.md). The grid is --cm when given, else a
+// synthesised biome-painted one (--theme/--size/--seed/make opts), so the
+// feature is scriptable and headless-testable with no GUI and no art.
+run_colorset :: proc(o: Gen_Opts) -> int {
+	if o.out_path == "" {
+		fmt.println("error: colorset needs --out")
+		return 2
+	}
+	grid: hm.ImageRGBA
+	defer {
+		if grid.rgba != nil {
+			delete(grid.rgba)
+		}
+		if grid.h16 != nil {
+			delete(grid.h16)
+		}
+	}
+	if o.cm_path != "" {
+		img, load_ok := hm.load_image_rgba(o.cm_path, 0, 0)
+		if !load_ok {
+			fmt.printf("error: cannot load colour map: %s\n", o.cm_path)
+			return 1
+		}
+		grid = img
+	} else {
+		img, synth_ok := synth_colour_grid(o)
+		if !synth_ok {
+			fmt.println("error: cannot synthesise a colour grid")
+			return 1
+		}
+		grid = img
+	}
+	colours, info := hm.colorset_generate(grid, o.theme)
+	if !hm.colorset_write(o.out_path, colours[:]) {
+		fmt.printf("error: cannot write %s\n", o.out_path)
+		return 1
+	}
+	fmt.printf("wrote %d colours -> %s\n", hm.COLORSET_SLOTS, o.out_path)
+	src := "theme palette"
+	if info.source == .Grid {
+		src = fmt.tprintf(
+			"%dx%d grid (%d px, stride %d)",
+			info.width,
+			info.height,
+			info.pixels,
+			info.stride,
+		)
+	}
+	fmt.printf(
+		"  %d fixed + %d sampled (%s) + %d from theme; theme %s\n",
+		hm.COLORSET_FIXED,
+		info.sampled,
+		src,
+		info.from_theme,
+		hm.BIOME_TABLE[info.theme].name,
+	)
+	return 0
+}
+
 run_biomes :: proc() -> int {
 	for i in 0 ..< hm.BIOME_COUNT {
 		fmt.printf("%2d  %s\n", i, hm.BIOME_TABLE[i].name)
@@ -774,6 +877,12 @@ main :: proc() {
 			os.exit(2)
 		}
 		os.exit(run_make(o))
+	case "colorset":
+		o, ok := setup_opts(rest)
+		if !ok {
+			os.exit(2)
+		}
+		os.exit(run_colorset(o))
 	case "paint":
 		o := default_opts()
 		i := 0
