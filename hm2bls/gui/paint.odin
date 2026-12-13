@@ -2905,6 +2905,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
+	// Colorset generation (spec heightmap2bls/COLORSET_GEN.md): 55 curated
+	// base colours + 9 sampled from the active colour grid, saved via the
+	// native Save-As dialog (or the typed path when no picker exists).
+	// Button-only: generating never swaps the loaded colourset.
+	y = colorset_gen_row(ui, app, r, y)
 	// Canvas view controls shared by both Colour canvases: zoom (- / + /
 	// Fit, shift+wheel at the cursor, mmb drag pans) and the heightmap
 	// overlay opacity. View state only — neither grid is touched.
