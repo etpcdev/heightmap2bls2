@@ -12,7 +12,9 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   `--print` (Letters/-space), `--preset default|mini|minitall|layered|full`,
   `--ground/--no-ground` (off), `--gapfill/--no-gapfill` (on),
   `--optimize/--no-optimize` (off), `--owner/--no-owner` (off),
-  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8),
+  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8; Layered cell size,
+  also accepted as the Full granularity alias), `--gran 4|8|16|32|64` (4;
+  Full base cell + minimum brick footprint),
   `--flora/--no-flora` (off; trees & rocks, theme as biome),
   `--flora-density PCT` (1..100, default 100), `--times`.
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
