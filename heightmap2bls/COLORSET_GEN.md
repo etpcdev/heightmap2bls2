@@ -44,3 +44,37 @@ byte-identical file; in-game load by the user.
 Tracked in `heightmap2bls/DECISIONS.md` (single source of truth) —
 currently: sampling source (painted-pixels-first vs theme-table-always),
 overwrite policy (always Save-As vs offer overwrite).
+
+## Implemented (2026-12-13)
+
+Engine: `hm2bls/utils/colorset_gen.odin` (`colorset_generate`,
+`colorset_write`, `COLORSET_FIXED_RGB`). CLI: `hm2bls-cli colorset`.
+GUI: the `Gen` row at the top of the Colour tab
+(`hm2bls/gui/colorset_gen.odin`, drawn from `paint.odin`).
+
+Resolved calls (per the recommended options): **painted pixels first**
+(Biome layer when it is the active colour source, else the loaded/painted
+colormap, theme table only when neither exists) and **always Save-As** (or
+the typed path when the session has no native picker — never a silent
+overwrite; the loaded Colorset row is left untouched).
+
+Deviations from the text above, for the record:
+
+- **0..1 float format**, not 0–255 ints: the loader accepts both, the
+  shipped default mixes both, and floats keep the writer exact (6 decimals).
+- Groups are `Nature 16 / Rock 12 / Water 8 / Builds 19 / Biome 9` (the
+  55 fixed slots are grouped by ramp, not as one `Base` block); the DIV
+  labels exist only for the 3D palette overlay's columns.
+- The button sits on the Colour tab rather than the Colorset file row, so
+  it lives next to the grid it samples and can show a target-path box for
+  the no-picker fallback; it still never re-loads the row on its own.
+
+Sampling method (deterministic, no RNG): 32³ RGB histogram over the grid
+(row-major, power-of-two stride so at most 262 144 pixels are examined;
+fully transparent pixels skipped), each bin reduced to its mean colour and
+pixel count, candidates sorted by (count desc, bin index asc), greedy
+accept while ≥ 30 RGB units from the fixed base and from earlier picks,
+halving the threshold down to a floor of 6, then a theme-palette top-up
+(ramp order, then the dominant colour) if fewer than 9 were found. Integer
+histogram sums only — the file is byte-identical across runs and platforms.
+
