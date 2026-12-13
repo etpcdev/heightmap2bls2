@@ -33,6 +33,10 @@ Settings :: struct {
 	preset:        int, // Brick_Preset as int (range-checked on apply)
 	modter_wedges: bool,
 	modter_size:   int, // validated on apply
+	// ModTer Full granularity (base cell studs 4/8/16/32/64). Added without
+	// bumping SETTINGS_VERSION: old files load as 0 and apply maps it to the
+	// finest granularity (4), which is the documented default.
+	modter_gran:   int,
 	print_name:    string,
 	pv_shade:      bool,
 	// Flora post-process (trees & rocks). Added without bumping

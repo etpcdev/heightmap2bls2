@@ -96,7 +96,8 @@ App :: struct {
 	flora_density: int, // flora thinning percent 1..100
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
-	modter_size: int, // ModTer cell size in studs: 4/8/16/32/64
+	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
+	modter_gran: int, // ModTer Full granularity: base cell studs 4/8/16/32/64
 	print_name:  string, // ModTer bricks print (default Letters/-space = blank)
 	print_cursor: int,
 	gen_secs: f64, // last generation wall time, -1 = never ran
@@ -332,6 +333,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
+	app.modter_gran = 4
 	app.pv_shade = true
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
@@ -389,6 +391,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
+		modter_gran = app.modter_gran,
 		print_name = app.print_name,
 		pv_shade = app.pv_shade,
 		flora = app.flora,
@@ -439,6 +442,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	}
 	app.modter_wedges = s.modter_wedges
 	app.modter_size = hm.modter_valid_size(s.modter_size)
+	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
@@ -939,10 +943,21 @@ frame :: proc(app: ^App) {
 	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true)
 	row.y += ROW_LABEL_BOX
 	if is_modter {
-		sz0 := hm.modter_valid_size(app.modter_size)
 		if is_full {
-			draw_label(fmt.tprintf("Step %d plates, 1/4 unit %d (%dx)", hm.modter_step(sz0), hm.modter_unit(sz0), sz0), row.x, row.y, col_text_dim)
+			g := hm.modter_gran_valid(app.modter_gran)
+			draw_label(
+				fmt.tprintf(
+					"Step fixed: %d plates (4x cube) | gran %dx = %d px/cell",
+					hm.MODTER_QUANTUM,
+					g,
+					hm.modter_gran_scale(g),
+				),
+				row.x,
+				row.y,
+				col_text_dim,
+			)
 		} else {
+			sz0 := hm.modter_valid_size(app.modter_size)
 			draw_label(fmt.tprintf("Step fixed: %d plates (%dx cube)", hm.modter_step(sz0), sz0), row.x, row.y, col_text_dim)
 		}
 		row.y += ROW_INFO_LABEL
@@ -957,6 +972,10 @@ frame :: proc(app: ^App) {
 	// --- toggles -------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
 	if is_modter {
+		// Full shows Granularity (the base cell = minimum brick footprint);
+		// Layered keeps its cube size. Both are 4/8/16/32/64 studs.
+		draw_label("Granularity (base cell)" if is_full else "Cell size", row.x, row.y, col_text_dim)
+		row.y += 16
 		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 		size_btn_w := (size_row.w - 16) / 5
 		sizes := hm.ModTer_Sizes
@@ -965,12 +984,17 @@ frame :: proc(app: ^App) {
 			b := Rect{x = size_row.x + i * (size_btn_w + 4), y = size_row.y, w = size_btn_w, h = size_row.h}
 			bg := col_field_bg
 			fg := col_text_dim
-			if app.modter_size == v {
+			selected := (app.modter_gran == v) if is_full else (app.modter_size == v)
+			if selected {
 				bg = col_accent
 				fg = col_white
 			}
 			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg) {
-				app.modter_size = v
+				if is_full {
+					app.modter_gran = v
+				} else {
+					app.modter_size = v
+				}
 			}
 		}
 		row.y += ROW_RADIO
@@ -1594,6 +1618,7 @@ generate_bls :: proc(app: ^App) {
 		write_owner = app.write_owner,
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
+		modter_gran = app.modter_gran,
 		print_name = app.print_name,
 		flora = app.flora,
 		flora_biome = app.biome_idx,

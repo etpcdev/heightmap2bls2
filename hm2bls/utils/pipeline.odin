@@ -40,6 +40,10 @@ Generate_Params :: struct {
 	write_owner:   bool, // emit +-OWNER lines; off = public bricks like real saves
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size:   int, // ModTer cell size in studs: 4/8/16/32/64 (px per cell)
+	// ModTer Full granularity: base cell size in studs (4/8/16/32/64). One
+	// cell covers gran/4 pixels per axis, so raising it coarsens the sampling
+	// and shrinks the brick count without moving the map (1 px = 4 studs).
+	modter_gran:   int,
 	print_name:    string, // ModTer bricks: print texture ("" = none, default "Letters/-space")
 	// Paint-editor override: when set, heights come from this in-memory
 	// grid (resampled to target dims) instead of reloading hm_path.
@@ -179,62 +183,87 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 
 	is_modter := preset_is_modter(p.preset)
 	is_full := p.preset == .ModTerFull
+	full_gran := modter_gran_valid(p.modter_gran)
+	full_step := modter_step(full_gran)
+	// Ownership: `indices`/`heights` are always the generation grid (pixels
+	// for every classic/Layered preset, base cells for Full) and are freed by
+	// the function-scope defer below. The tiler's plan transfers its own
+	// arrays into them, so nothing is freed twice.
 	indices := indices_px
-	// Full-preset surface model: heights are SURFACE levels on a sub-step
-	// grid (quarters for 8/16/32/64, halves for 4x); every piece hangs
-	// below its surface, so after grounding the whole field is lifted one
-	// full step: the lowest surface then sits exactly one full cube on the
-	// ground and no piece bottom ever goes below plate 0.
-	// One pixel = one brick cell. The cell size only sets brick
-	// dimensions (footprint, cube step) and world scale: W x H always
-	// means W x H bricks on the horizontal plane, for every preset.
-	// (Height math itself lives in finalize_heights_f32; rounding to int
-	// plates happens once, below, so merged-block identity in optimize
-	// compares rounded values.)
-	full_size := 0
-	if is_modter {
-		full_size = modter_valid_size(p.modter_size)
-	}
-	step, unit := finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
-	heights := make([]int, w*h)
-	for v, i in plates {
-		heights[i] = int(math.round(v))
-	}
-	delete(plates)
-	defer delete(heights)
-	defer delete(indices)
-
-	// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
-	// camera looking along -Y, and in that view screen-right is -X while
-	// image columns increase to the right. Emitting straight from image
-	// columns therefore produced a horizontally mirrored map in game
-	// (verified with a 4033x4033 photo map, 2026-12-08). Mirror the whole
-	// generation grid once, here, so every later pass — gapfill, wedge and
-	// ramp census, optimize, flora, emit — sees the orientation the game
-	// actually shows. The paint editor and the 3D preview keep the
-	// unmirrored (screen-space) grid, which is why both looked correct.
-	mirror_columns(heights, w, h)
-	mirror_columns(indices, w, h)
-
+	heights: []int
+	plan: Modter_Plan
+	defer modter_plan_destroy(&plan)
 	small, large := preset_bricks(p.preset)
 	wedge: BrickDef
 	pieces: ModTer_Pieces
-	if is_modter {
-		cube, w := modter_set(modter_valid_size(p.modter_size))
-		small, large = cube, cube
-		wedge = w
-	}
+	// Grid dims follow the preset: W x H pixels for classic/Layered, the
+	// reduced cell grid for Full.
+	gw, gh := w, h
 	if is_full {
-		pieces = modter_pieces(full_size)
-		modter_pieces_corners(full_size, &pieces)
-		full_cube := pieces.cube[MT_HFULL]
-		small, large = full_cube, full_cube
+		scale := modter_gran_scale(full_gran)
+		cw := (w + scale - 1) / scale
+		ch := (h + scale - 1) / scale
+		hf := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
+		cc := modter_reduce_colours(indices_px, w, h, cw, ch, scale, context.temp_allocator)
+		delete(indices)
+		indices = nil
+		surf := modter_prepare_heights(hf, p.max_z, full_gran, context.temp_allocator)
+		// Same X-axis fix as the classic path, applied to the cell grid before
+		// the tiler so every piece angle/census sees game orientation.
+		mirror_columns(surf, cw, ch)
+		mirror_columns(cc, cw, ch)
+		plan = modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill)
+		heights = plan.heights
+		plan.heights = nil
+		indices = plan.colours
+		plan.colours = nil
+		gw, gh = plan.w, plan.h
+	} else {
+		step, unit := finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
+		heights = make([]int, w*h)
+		for v, i in plates {
+			heights[i] = int(math.round(v))
+		}
+		if is_modter {
+			cube, wdef := modter_set(modter_valid_size(p.modter_size))
+			small, large = cube, cube
+			wedge = wdef
+		}
+		_ = step
+		_ = unit
+	}
+	delete(plates)
+	defer {
+		if heights != nil {
+			delete(heights)
+		}
+		if indices != nil {
+			delete(indices)
+		}
+	}
+	if !is_full {
+		// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
+		// camera looking along -Y, and in that view screen-right is -X while
+		// image columns increase to the right. Emitting straight from image
+		// columns therefore produced a horizontally mirrored map in game
+		// (verified with a 4033x4033 photo map, 2026-12-08). Mirror the whole
+		// generation grid once, here, so every later pass — gapfill, wedge and
+		// ramp census, optimize, flora, emit — sees the orientation the game
+		// actually shows. The paint editor and the 3D preview keep the
+		// unmirrored (screen-space) grid, which is why both looked correct.
+		// (Full mirrors its reduced cell grid above, before the tiler.)
+		mirror_columns(heights, w, h)
+		mirror_columns(indices, w, h)
 	}
 
-	// World pitch of one cell (= one pixel, or one modTer cell): half the
-	// small brick's stud footprint, so same-size bricks tile edge-to-edge.
+		// World pitch of one cell (= one pixel, or one Full base cell): half
+	// the small brick's stud footprint, so same-size bricks tile edge-to-edge.
 	pitch_x := f32(small.shape_x) * 0.5
 	pitch_y := f32(small.shape_y) * 0.5
+	if is_full {
+		pitch_x = modter_step_px(full_gran)
+		pitch_y = pitch_x
+	}
 	if p.times != nil {
 		p.times.mapping = time.duration_seconds(time.since(t1))
 	}
@@ -387,281 +416,20 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		delete(wa)
 	}
 
-	// --- ModTerFull autotile, pass 1: candidates as a pure function of the
-	// surface grid. Heights are SURFACES on the unit grid; every piece hangs
-	// below its surface, so exact unit drops place toes exactly on downhill
-	// surfaces. Flat -> fractional/full cube; exactly one lower cardinal
-	// with a piece-sized drop -> ramp/steep; no lower cardinals + one
-	// exactly-low diagonal -> CB pit bevel; perpendicular lower pair +
-	// lower diagonal forming a convex corner with uniform toe height -> CC
-	// (closed pyramid), wedge where CC doesn't ship (4x sub-step).
-	// Anything else -> flat cube (always hole-free: cube sides accept any
-	// abutting height). CA stays out (dominated, see bricks.odin).
-	top_kind:  []u8
-	top_class: []int
-	top_angle: []int
-	top_variant: []u8 // corner variant (MT_CA..MT_CD), only when kind == MT_CORNER
-	if is_full {
-		top_kind = make([]u8, w*h)
-		top_class = make([]int, w*h)
-		top_angle = make([]int, w*h)
-		top_variant = make([]u8, w*h)
-	}
-	// NOTE: this defer block must stay at function scope. An earlier
-	// revision had one conditional defer per array; Odin defers run at
-	// the end of the ENCLOSING BLOCK, so those freed the arrays instantly
-	// (heap-use-after-free, only visible on large maps). ASan caught it.
-	defer {
-		if top_kind != nil {
-			delete(top_kind)
-		}
-		if top_class != nil {
-			delete(top_class)
-		}
-		if top_angle != nil {
-			delete(top_angle)
-		}
-		if top_variant != nil {
-			delete(top_variant)
-		}
-	}
-	if is_full {
-		// Candidate selection (pass 1 + CA pockets) is shared with the
-		// flora estimate's slope mask (modter_full_topkinds, bricks.odin);
-		// the landing/flank + chain-breaking refines below stay here.
-		// `at`/`flat_class_of` are thin shims over the same shared
-		// helpers so the refines read identically.
-		top_kind, top_class, top_angle, top_variant = modter_full_topkinds(heights, w, h, full_size, &pieces)
-		sz := full_size
-		at :: proc(hs: []int, w, h, col, row: int) -> (v: int, ok: bool) {
-			return modter_grid_at(hs, w, h, col, row)
-		}
-		flat_class_of :: proc(sz, step, unit, hv: int) -> int {
-			return modter_flat_class_of(sz, step, unit, hv)
-		}
-
-		// --- pass 2: ramp landing + flank compatibility. Toes land exactly
-		// by construction (exact unit drops), so landing only checks kinds:
-		// a flat cube top or a same-direction ramp continuation. Flanks need
-		// cube tops (any height) at or above the toe plane, or identical
-		// siblings. Rejections downgrade to flat cubes, which satisfy every
-		// check, so one pass is enough (no cascade).
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				if top_kind[idx] != MT_RAMP {
-					continue
-				}
-				hv := heights[idx]
-				angle := top_angle[idx]
-				rise := pieces.ramp[top_class[idx]].shape_z
-				toe := hv - rise
-				ldx, ldy := modter_ramp_dir(angle)
-				// landing: flat cube top, CB rim (toe meets its top or face
-				// edges edge-to-edge at the same plane; CB faces are full
-				// so any abutment T-junctions safely), or a same-direction
-				// ramp continuation
-				lv, lok := at(heights, w, h, col+ldx, row+ldy)
-				_ = lv
-				landing_ok := false
-				if lok {
-					lidx := (row+ldy)*w + (col+ldx)
-					if top_kind[lidx] == MT_CUBE {
-						landing_ok = true
-					} else if top_kind[lidx] == MT_CORNER && top_variant[lidx] == MT_CB {
-						landing_ok = true
-					} else if top_kind[lidx] == MT_RAMP && top_angle[lidx] == angle {
-						landing_ok = true
-					}
-				}
-				// flanks: solid cube/CB tops at/above the toe plane (full
-				// closed faces T-junction safely), or identical siblings
-				// (same surface, kind, class and direction). CB cells are
-				// terminal (assigned pre-refine, never changed) and
-				// downgrades only produce cubes, so one pass is enough.
-				flank_ok := true
-				s1x, s1y, s2x, s2y: int
-				if ldx != 0 {
-					s1x, s1y = col, row - 1
-					s2x, s2y = col, row + 1
-				} else {
-					s1x, s1y = col - 1, row
-					s2x, s2y = col + 1, row
-				}
-				sxs := [2][2]int{{s1x, s1y}, {s2x, s2y}}
-				for s in sxs {
-					fv, fok := at(heights, w, h, s[0], s[1])
-					if !fok {
-						flank_ok = false
-						break
-					}
-					if fv < toe {
-						flank_ok = false
-						break
-					}
-					fidx := s[1]*w + s[0]
-					if top_kind[fidx] != MT_CUBE &&
-						!(top_kind[fidx] == MT_CORNER &&
-							(top_variant[fidx] == MT_CB)) {
-						if !(top_kind[fidx] == MT_RAMP && top_class[fidx] == top_class[idx] &&
-							top_angle[fidx] == angle && fv == hv) {
-							flank_ok = false
-							break
-						}
-					}
-				}
-				if !landing_ok || !flank_ok {
-					top_kind[idx] = MT_CUBE
-					top_class[idx] = flat_class_of(sz, step, unit, hv)
-					top_angle[idx] = 0
-				}
-			}
-		}
-
-		// --- pass 3: open-face chain breaking (CA + wedges). Decoded .blb
-		// geometry (verified 4x/8x, all classes): CA and wedge cells have NO
-		// quads on two sides (W/S at angle 0) -- open rectangles from piece
-		// bottom to surface. Every other side of every piece has face quads,
-		// and every other piece (cube/CB/CC/ramp) has at most ONE open side
-		// (ramp toe), so rays entering an opening always terminate on
-		// interior far walls -- EXCEPT through a second aligned opening
-		// (wedge/CA zigzag chains or facing pairs), which see through to
-		// sky. Hence: a CA/wedge whose open side faces another CA/wedge's
-		// open side is downgraded to a flat cube. Cubes/CB/CC/ramps never
-		// trigger and never need checks. Downgrades only produce cubes
-		// (opaque), so accept conditions only improve for later cells:
-		// single pass, any order.
-		// rot_cw maps angle-0 sides to placed sides (angles go clockwise
-		// seen from above: toe W->N->E->S verified in game).
-		rot_cw :: proc(x, y: int) -> (int, int) {
-			return y, -x
-		}
-		open_sides :: proc(angle: int, s1x, s1y, s2x, s2y: ^int) {
-			ax, ay := -1, 0 // W
-			bx, by := 0, -1 // S
-			for _ in 0 ..< angle {
-				ax, ay = rot_cw(ax, ay)
-				bx, by = rot_cw(bx, by)
-			}
-			s1x^, s1y^ = ax, ay
-			s2x^, s2y^ = bx, by
-		}
-		faces_open :: proc(kind, variant: u8, angle, dx, dy: int) -> bool {			if (kind == MT_CORNER && variant == MT_CA) || kind == MT_WEDGE {
-				s1x, s1y, s2x, s2y := 0, 0, 0, 0
-				open_sides(angle, &s1x, &s1y, &s2x, &s2y)
-				return (dx == s1x && dy == s1y) || (dx == s2x && dy == s2y)
-			}
-			return false
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				kind := top_kind[idx]
-				is_ca := kind == MT_CORNER && top_variant[idx] == MT_CA
-				if !is_ca && kind != MT_WEDGE {
-					continue
-				}
-				s1x, s1y, s2x, s2y := 0, 0, 0, 0
-				open_sides(top_angle[idx], &s1x, &s1y, &s2x, &s2y)
-				sides := [2][2]int{{s1x, s1y}, {s2x, s2y}}
-				bad := false
-				for s in sides {
-					nc, nr := col + s[0], row + s[1]
-					// Open sides face in-bounds relief by construction
-					// (all triggers require in-bounds lower cells there).
-					if nc < 0 || nc >= w || nr < 0 || nr >= h {
-						continue
-					}
-					nidx := nr*w + nc
-					// A facing opening continues the chain (rays pass
-					// through both interiors to sky); anything with face
-					// quads terminates them. Ramps never chain (single toe
-					// opening: every entry ray terminates inside).
-					if faces_open(top_kind[nidx], top_variant[nidx], top_angle[nidx], -s[0], -s[1]) {
-						bad = true
-						break
-					}
-				}
-				if bad {
-					hv := heights[idx]
-					top_kind[idx] = MT_CUBE
-					top_class[idx] = flat_class_of(sz, step, unit, hv)
-					top_angle[idx] = 0
-				}
-			}
-		}
-	}
-
-	// --- ModTerFull shape-aware gapfill (after top selection, which it
-	// depends on). Fractional tops are shorter than a full band, so
-	// counting full bands from the surface bottoms out above low neighbours
-	// (vertical wall slits). Counting from each column's actual piece
-	// bottom instead seals exactly -- and reduces to the classic formula
-	// for full-height tops. 8-neighbourhood, like layered modTer.
-	if is_full && p.do_gapfill {
-		top_pbottom := make([]int, w*h)
-		defer delete(top_pbottom)
-		for i in 0 ..< w*h {
-			shape := pieces.cube[top_class[i]].shape_z
-			if top_kind[i] == MT_RAMP {
-				shape = pieces.ramp[top_class[i]].shape_z
-			} else if top_kind[i] == MT_WEDGE {
-				shape = pieces.wedge[top_class[i]].shape_z
-			} else if top_kind[i] == MT_CORNER {
-				shape = pieces.corners[top_variant[i]][top_class[i]].shape_z
-			}
-			top_pbottom[i] = heights[i] - shape
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				pbot := top_pbottom[idx]
-				best := 1
-				for dr in -1 ..< 2 {
-					for dc in -1 ..< 2 {
-						if dr == 0 && dc == 0 {
-							continue
-						}
-						nc, nr := col + dc, row + dr
-						if nc < 0 || nc >= w || nr < 0 || nr >= h {
-							continue
-						}
-						nidx := nr*w + nc
-						nh := heights[nidx]
-						// Corner tops are partial-footprint (sloped/open
-						// sides): a taller neighbour stopping at the corner
-						// surface leaves a vertical slit alongside the
-						// corner body. Extend high neighbours down to the
-						// corner piece bottom so their full-footprint
-						// filler walls overlap the filler below the corner.
-						if top_kind[nidx] == MT_CORNER {
-							nh = top_pbottom[nidx]
-						}
-						if nh < pbot {
-							if n := (pbot - nh + step - 1) / step + 1; n > best {
-								best = n
-							}
-						}
-					}
-				}
-				stacks[idx] = best
-			}
-		}
-	}
-
 	// --- brick estimate guard (before the heavy emit) ---
+	// Full takes its exact count from the tiler (tops + fillers + backings);
+	// the classic/Layered path sums the per-column stacks.
 	total_est := 0
-	for s, i in stacks {
-		total_est += s
-		// Wedge backing cubes (one per unstacked wedge column) are not in stacks.
-		if wedge_angle[i] >= 0 && s < 2 {
-			total_est += 1
-		}
-		// Open-bottom top pieces (wedges, CA tips) on unstacked columns
-		// need one backing cube each; not counted in stacks.
-		if is_full && (top_kind[i] == MT_WEDGE ||
-			(top_kind[i] == MT_CORNER && top_variant[i] == MT_CA)) && s < 2 {
-			total_est += 1
+	if is_full {
+		total_est = plan.bricks
+	} else {
+		for s, i in stacks {
+			total_est += s
+			// Wedge backing cubes (one per unstacked wedge column) are not in
+			// stacks.
+			if wedge_angle[i] >= 0 && s < 2 {
+				total_est += 1
+			}
 		}
 	}
 	if total_est > MAX_BRICKS {
@@ -682,6 +450,39 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if is_modter {
 		prt = p.print_name
 	}
+	if is_full {
+		// Full: emit the tiler's pieces. One brick per piece at its own
+		// footprint (not one per covered cell), then a ladder of same-size
+		// cubes that seals the drop down to the lowest surface around the
+		// footprint, plus one backing cube behind an open-bottom piece.
+		// Every cell is covered by exactly one piece (see modter_tile).
+		for pc in plan.pieces {
+			bx := cell_center(pc.col, pitch_x, pc.span)
+			by := cell_center(pc.row, pitch_y, pc.span)
+			ci := int(pc.color)
+			pstep := modter_step(pc.size)
+			cube := modter_plan_def(&plan, Modter_Piece{size = pc.size, kind = MT_CUBE, class = MT_HFULL})
+			if pc.backing {
+				// Spanning [h-step, h): covers the open half-bottom without
+				// ever going below plate 0 (the tiler guards h >= step).
+				bottom := pc.pbot + pc.rise - pstep
+				brick_line(&bb, cube.ui_name, bx, by, brick_z(bottom, pstep), 0, ci, p.bl_id, p.write_owner, prt)
+				brick_count += 1
+			}
+			b := pc.pbot
+			for _ in 0 ..< pc.fillers {
+				b -= pstep
+				if b < 0 {
+					b = 0
+				}
+				brick_line(&bb, cube.ui_name, bx, by, brick_z(b, pstep), 0, ci, p.bl_id, p.write_owner, prt)
+				brick_count += 1
+			}
+			def := modter_plan_def(&plan, pc)
+			brick_line(&bb, def.ui_name, bx, by, brick_z(pc.pbot, def.shape_z), pc.angle, ci, p.bl_id, p.write_owner, prt)
+			brick_count += 1
+		}
+	} else {
 	for row in 0 ..< h {
 		for col in 0 ..< w {
 			idx := row * w + col
@@ -693,48 +494,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			ci := int(indices[idx])
 			bx := cell_center(col, pitch_x, 1)
 			by := cell_center(row, pitch_y, 1)
-			if is_full {
-				// Surface model: heights[] holds the SURFACE level and the
-				// top piece hangs below it (bottom = S - shape). Filler
-				// bands stack below the piece toward the lowest-neighbour
-				// surface, exactly like the layered towers.
-				surf := top
-				kind := top_kind[idx]
-				class := top_class[idx]
-				def := pieces.cube[class]
-				angle := 0
-				if kind == MT_RAMP {
-					def = pieces.ramp[class]
-					angle = top_angle[idx]
-				} else if kind == MT_WEDGE {
-					def = pieces.wedge[class]
-					angle = top_angle[idx]
-				} else if kind == MT_CORNER {
-					// Closed corners (CB/CC/CD) need no backing; CA needs
-					// it (open half-bottom) and gets it below.
-					def = pieces.corners[top_variant[idx]][class]
-					angle = top_angle[idx]
-				}
-				pbottom := surf - def.shape_z
-				// Open-bottom pieces (wedges, CA tips) need solid below:
-				// filler (count>=2) or one backing cube. Toe surfaces are
-				// grounded (min surface is one full step), so the backing
-				// bottom never goes below plate 0. Ramps, cubes and closed
-				// corners are sealed and need nothing.
-				if (kind == MT_WEDGE ||
-					(kind == MT_CORNER && top_variant[idx] == MT_CA)) && count < 2 {
-					bbottom := pbottom - step
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bbottom, step), 0, ci, p.bl_id, p.write_owner, prt)
-					brick_count += 1
-				}
-				for s in 0 ..< count - 1 {
-					bottom := pbottom - (count - 1 - s) * step
-					brick_line(&bb, small.ui_name, bx, by, brick_z(bottom, step), 0, ci, p.bl_id, p.write_owner, prt)
-					brick_count += 1
-				}
-				brick_line(&bb, def.ui_name, bx, by, brick_z(pbottom, def.shape_z), angle, ci, p.bl_id, p.write_owner, prt)
-				brick_count += 1
-			} else if wedge_angle[idx] >= 0 {
+			if wedge_angle[idx] >= 0 {
 				// Wedge replaces the top band. Its open half-bottom (and the
 				// hollow under its slope face) must sit on a solid cube top:
 				// count >= 2 guarantees filler cubes below, otherwise emit
@@ -770,19 +530,22 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	}
+
 	// --- flora post-process (trees & rocks, asset2bls) ---
 	// Scattered onto the finished terrain: assets rest on the surface grid,
 	// colours snap to the colorset, lines go into bb as regular bricks.
+	// Full scatters over the tiler's CELL grid (shape_x = granularity), so the
+	// world rectangle stays pixel-count * 4 studs at every granularity; the
+	// slope mask is the plan's per-cell kind (non-cube = sloped).
 	flora_n := 0
 	flora_viol := 0
 	flora_note := ""
 	if p.flora {
 		sloped: []bool
 		if is_full {
-			sloped = make([]bool, w * h)
-			for i in 0 ..< w * h {
-				sloped[i] = top_kind[i] != MT_CUBE
-			}
+			sloped = make([]bool, gw * gh)
+			modter_plan_sloped(&plan, sloped)
 		} else if is_modter {
 			sloped = make([]bool, w * h)
 			for i in 0 ..< w * h {
@@ -790,11 +553,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 		}
 		violations := 0
-		fshape_x, fshape_z, fis_full := flora_shapes(p.preset, p.modter_size)
+		fcell := p.modter_size
+		if is_full {
+			fcell = full_gran
+		}
+		fshape_x, fshape_z, fis_full := flora_shapes(p.preset, fcell)
 		fctx := Flora_Ctx{
 			heights = heights,
-			w = w,
-			h = h,
+			w = gw,
+			h = gh,
 			shape_x = fshape_x,
 			shape_z = fshape_z,
 			is_full = fis_full,
