@@ -35,6 +35,7 @@ ID_STEP     :: 13
 ID_BLID     :: 14
 ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
+ID_CS_GEN_PATH :: 17
 ID_PRESET   :: 22
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
@@ -88,6 +89,9 @@ App :: struct {
 	cm_cursor:  int,
 	cs_cursor:  int,
 	out_cursor: int,
+	// colorset generation target (session state, see gui/colorset_gen.odin)
+	cs_gen_path:   string,
+	cs_gen_cursor: int,
 
 	// parameters
 	target_w:    int, // 0 = keep native size
@@ -215,6 +219,14 @@ App :: struct {
 	sel_h:          Selection, // Height-tab selection + float state
 	sel_c:          Selection, // Colour-tab selection (active source grid)
 
+	// canvas view state (session-local zoom/pan + height overlay; see
+	// canvas.odin). Deliberately never persisted: zoom is a per-session
+	// inspection aid, not a generation setting.
+	cv_hm:      hm.Canvas_View, // Height tab canvas
+	cv_cm:      hm.Canvas_View, // Colour tab File grid canvas
+	cv_bm:      hm.Canvas_View, // Colour tab Biome layer canvas
+	hm_overlay: int, // heightmap overlay opacity on the colour canvases, 0..100
+
 	// procedural map generator (Make tab; see utils/procgen.odin).
 	// Session-local like brush settings (never persisted to presets).
 	proc_seed:    int, // noise + colour seed (Dice randomizes)
@@ -322,6 +334,10 @@ new_app :: proc() -> App {
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
 		pv_dist = 200,
+		cv_hm = hm.canvas_view_reset(),
+		cv_cm = hm.canvas_view_reset(),
+		cv_bm = hm.canvas_view_reset(),
+		hm_overlay = 35,
 	}
 	apply_factory_defaults(&app)
 	// One-time import of presets saved next to the binary by older builds.
@@ -818,10 +834,12 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 		app.hm_img = img
 		app.hm_tex = tex
 		app.hm_loaded = path
+		app.cv_hm = hm.canvas_view_reset() // new grid: fit the view again
 	} else {
 		app.cm_img = img
 		app.cm_tex = tex
 		app.cm_loaded = path
+		app.cv_cm = hm.canvas_view_reset()
 	}
 	return true
 }

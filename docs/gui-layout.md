@@ -22,5 +22,8 @@ current width by the editor column instead of resetting it):
 - **Paint editor column (docks right):** Height/Colour tabs sharing Size/Str
   rows; Height tools Raise/Lower/Smudge/Noise (brushes to 3000px, wheel sizes,
   stroke undo, PNG export); Colour palettes (28) with Scatter/Solid + auto-biome.
+  Height and both Colour canvases share a Zoom row (`-` / `+` / Fit / %)
+  with shift+wheel zoom at the cursor and middle-drag pan; the Colour
+  canvases add a Hmap overlay slider (view only).
 - Shortcuts: Ctrl+G generate, Ctrl+O heightmap picker, Ctrl+Z/Y paint undo/redo,
   Esc closes dropdown, else undocks the editor (never quits).
