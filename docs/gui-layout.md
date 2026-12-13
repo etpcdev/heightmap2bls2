@@ -9,18 +9,34 @@ current width by the editor column instead of resetting it):
 
 - **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
   text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
+  Missing files/roots get a named first-run hint under the rows.
   Brick preset radios (Default / Mini / MiniTall / ModTer Layered / ModTer Full),
-  modTer cell/wedge/print controls, BL_ID, Width/Length/Max-height sliders with
-  Auto + int-box override, Step, checkboxes: ground / gapfill / optimize / owner.
-  **Generate** button, brick-count estimate + size, stage timings, status line.
+  ModTer cell/wedge/print controls (Full shows the Granularity row), BL_ID,
+  Width/Length/Max-height sliders with Auto + int-box override, Step,
+  checkboxes: ground / gapfill / optimize / owner.
+  **Generate** is async: green when ready, grey when preflight fails, red
+  Cancel while running; the same button re-arms for an overwrite confirmation.
+  Brick-count estimate + size, stage timings, status line.
   Preset strip above the previews: dropdown (modal, Default + saved), name box,
-  Save/Del/Reset (Reset keeps loaded images).
+  Save/Del/Reset (Del and Reset need a second press; Reset keeps loaded images).
 - **Right — previews:** heightmap + colourmap slots on top (click to change,
-  per-slot Reset restores the shipped default), live 3D voxel pane below
-  (orbit/wheel/pan, Shade/Raw/Pal toggles, estimate + breakdown + terrain-stats
-  header lines, palette overlay, cancellable worker rebuilds).
-- **Paint editor column (docks right):** Height/Colour tabs sharing Size/Str
-  rows; Height tools Raise/Lower/Smudge/Noise (brushes to 3000px, wheel sizes,
-  stroke undo, PNG export); Colour palettes (28) with Scatter/Solid + auto-biome.
-- Shortcuts: Ctrl+G generate, Ctrl+O heightmap picker, Ctrl+Z/Y paint undo/redo,
-  Esc closes dropdown, else undocks the editor (never quits).
+  per-slot Reset restores the shipped default and needs a second press), live
+  3D voxel pane below (orbit/wheel/pan, Shade/Raw/Pal toggles, estimate +
+  breakdown + terrain-stats header lines, palette overlay, cancellable worker
+  rebuilds).
+- **Paint editor column (docks right):** Height/Colour/Make/Flora tabs.
+  Height and Colour share Size/Str rows and the selection tools
+  (Rect/Ellipse/Lasso, copy/cut/paste, float move, feather,
+  Replace/Add/Sub/Intersect); Height tools are Raise/Lower/Smudge/Noise/Flat
+  (brushes to 3000px, wheel sizes, stroke undo, PNG export); Colour has the
+  28 biome palettes with Scatter/Solid + auto-biome, the Gen colorset row, the
+  Zoom row and the Hmap overlay slider; Make is the procedural generator;
+  Flora scatters trees and rocks with a density slider.
+  Both Colour canvases zoom (`-` / `+` / Fit / %), shift+wheel at the cursor
+  and middle-drag pan; the Hmap slider is view only.
+- **Numeric fields:** click places a caret at the clicked digit; arrows,
+  Home/End, Delete, Enter/Esc and Up/Down (step) edit it. Tab/Shift+Tab walk
+  the fields, the focused field has an amber ring.
+- **Shortcuts:** Ctrl+G generate, Ctrl+O heightmap picker, Ctrl+Z/Y paint
+  undo/redo, F1 Help, Ctrl+X/C/V/D/A + Enter selections. Esc closes the
+  topmost thing: Help, focused box, dropdown, else the editor (never quits).

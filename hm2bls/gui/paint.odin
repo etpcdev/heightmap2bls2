@@ -500,25 +500,26 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.cm_img.rgba == nil {
 		return
 	}
-	sel_track_cursor(ui, r, &app.cm_img, .Colour)
+	sel_track_cursor(ui, r, &app.cm_img, .Colour, app.cv_cm)
 	// Selection tool armed: canvas drags select/move instead of painting.
 	// First (brush Size/Str boxes must not gate selection).
 	if app.sel_c.armed {
-		sel_canvas_handle(ui, app, r, .Colour)
+		sel_canvas_handle(ui, app, r, .Colour, app.cv_cm)
 		return
 	}
 	if app.paint_size < PAINT_SIZE_MIN || app.paint_strength < PAINT_STR_MIN {
 		return
 	}
 	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.cm_img, inner)
-	mx := ui.mouse_pos.x
-	my := ui.mouse_pos.y
-	px := int(math.floor((mx - ox) / scale))
-	py := int(math.floor((my - oy) / scale))
-	valid := px >= 0 && py >= 0 && px < app.cm_img.width && py < app.cm_img.height
+	px, py, on_img := canvas_px_at(&app.cm_img, r, app.cv_cm, ui.mouse_pos.x, ui.mouse_pos.y)
+	valid := on_img && point_in(ui.mouse_pos, inner)
 
 	if ui.mouse_clicked && valid {
+		if app.gen_busy {
+			app.status = "generation running (Cancel first)"
+			app.status_ok = false
+			return
+		}
 		biome_begin_stroke(app)
 		app.cm_painting = true
 		app.cm_last_x = px
@@ -554,8 +555,12 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.status_ok = true
 	}
 	// Same wheel bindings as the height brush (shared Size/Str rows).
+	// Shift+wheel belongs to canvas zoom (canvas_nav_handle): both read the
+	// same per-frame wheel value, so the modifier decides the owner.
 	if point_in(ui.mouse_pos, r) {
-		if w := rl.GetMouseWheelMove(); w != 0 {
+		w := rl.GetMouseWheelMove()
+		shift := rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
+		if w != 0 && !shift {
 			if rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL) {
 				app.paint_strength = clamp(app.paint_strength + int(w) * 2, PAINT_STR_MIN, PAINT_STR_MAX)
 			} else {
@@ -599,6 +604,11 @@ Biome_Job :: struct {
 // The sync prelude (validation, undo snapshot) matches the old
 // synchronous apply exactly; only the paint itself went async.
 biome_launch :: proc(app: ^App, kind: Biome_Kind) {
+	if app.gen_busy {
+		app.status = "generation running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	w, h := app.hm_img.width, app.hm_img.height
 	if w <= 0 || h <= 0 {
 		return
@@ -711,10 +721,14 @@ biome_finish :: proc(app: ^App) {
 		// Commit: the old grid was already backed up at launch, so the
 		// swap is the whole undoable step. Sizes match by construction
 		// (stale check above), no wholesale realloc needed.
+		old_w, old_h := app.bm_img.width, app.bm_img.height
 		if app.bm_img.rgba != nil {
 			delete(app.bm_img.rgba)
 		}
 		app.bm_img = hm.ImageRGBA{width = job.w, height = job.h, pixel_bytes = 4, rgba = job.out}
+		if old_w != job.w || old_h != job.h {
+			app.cv_bm = hm.canvas_view_reset() // new size: fit the zoom again
+		}
 		job.out = nil // ownership moved to the layer
 		bm_reload_texture(app)
 		app.bm_seq += 1
@@ -743,6 +757,11 @@ biome_finish :: proc(app: ^App) {
 // via the single backup. Deterministic: fixed seed, same heights in.
 // Async: returns immediately; the worker commits on completion.
 autobiome_apply :: proc(app: ^App) {
+	if app.gen_busy {
+		app.status = "generation running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	if app.hm_img.rgba == nil {
 		app.status = "auto-biome needs a heightmap"
 		app.status_ok = false
@@ -789,6 +808,11 @@ paint_reload_texture :: proc(app: ^App) {
 // are undoable (one snapshot per layer). Deterministic: the same
 // settings always yield the same grids (byte-identical saves).
 procgen_apply :: proc(app: ^App) {
+	if app.gen_busy {
+		app.status = "generation running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	if app.bm_busy {
 		app.status = "biome paint already running (Cancel first)"
 		app.status_ok = false
@@ -856,15 +880,41 @@ biome_menu_rect :: proc(app: ^App) -> Rect {
 }
 
 // biome_menu_draw renders the theme list last (on top).
-// Selecting sets the shared theme (Colour tab grid mirrors it).
+// Selecting sets the shared theme (Colour tab grid mirrors it). Keyboard:
+// arrows move the highlight (2-column grid: Up/Down step a row, Left/Right a
+// column), Enter picks, Esc closes (frame handles Esc).
 biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 	r := biome_menu_rect(app)
 	draw_rect(r, col_panel)
 	draw_rect_outline(r, col_border)
+	sel := clamp(app.biome_sel, 0, hm.BIOME_COUNT - 1)
+	// 2-column grid: Up/Down move a row (±2), Left/Right a column (±1).
+	// Clamped, not wrapped: a wrap would jump half the list in one key.
+	if rl.IsKeyPressed(rl.KeyboardKey.DOWN) && sel + 2 < hm.BIOME_COUNT {
+		sel = menu_step(sel, 2, hm.BIOME_COUNT)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.UP) && sel - 2 >= 0 {
+		sel = menu_step(sel, -2, hm.BIOME_COUNT)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.RIGHT) && sel + 1 < hm.BIOME_COUNT {
+		sel = menu_step(sel, 1, hm.BIOME_COUNT)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.LEFT) && sel - 1 >= 0 {
+		sel = menu_step(sel, -1, hm.BIOME_COUNT)
+	}
+	app.biome_sel = sel
+	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) || rl.IsKeyPressed(rl.KeyboardKey.KP_ENTER) {
+		app.biome_idx = sel
+		app.biome_menu_open = false
+		return
+	}
 	for i in 0 ..< hm.BIOME_COUNT {
 		row := i / 2
 		col := i % 2
 		b := Rect{x = r.x + col * 160, y = r.y + row * 26, w = 160, h = 26}
+		if point_in(ui.mouse_pos, b) {
+			app.biome_sel = i
+		}
 		bg := col_field_bg
 		fg := col_text_dim
 		if app.biome_idx == i {
@@ -874,6 +924,9 @@ biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 		if button(ui, b, hm.BIOME_TABLE[i].name, bg, fg) {
 			app.biome_idx = i
 			app.biome_menu_open = false
+		}
+		if i == app.biome_sel {
+			draw_focus_ring(b) // keyboard highlight, same amber as the fields
 		}
 		rl.DrawRectangle(c.int(b.x + 5), c.int(b.y + 7), 12, 12,
 			rl.Color{hm.BIOME_TABLE[i].sr, hm.BIOME_TABLE[i].sg, hm.BIOME_TABLE[i].sb, 255})
@@ -892,12 +945,15 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 		col_accent if app.biome_menu_open else col_field_bg,
 		col_white if app.biome_menu_open else col_text) {
 		app.biome_menu_open = !app.biome_menu_open
+		if app.biome_menu_open {
+			app.biome_sel = clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+		}
 	}
 	y += 30
 
 	// Seed row: int_box + Dice (sliders are useless across 1e9 values).
 	draw_label("Seed", r.x + 8, y + 4, col_text_dim)
-	int_box(ui, ID_PROC_SEED, Rect{x = r.x + 72, y = y, w = 130, h = 24}, &app.proc_seed)
+	int_box(ui, ID_PROC_SEED, Rect{x = r.x + 72, y = y, w = 130, h = 24}, &app.proc_seed, 0, PROC_SEED_MAX, true)
 	if button(ui, Rect{x = r.x + 210, y = y, w = 80, h = 24}, "Dice", col_field_bg, col_text) {
 		app.proc_seed = rand.int_range(0, PROC_SEED_MAX + 1)
 	}
@@ -1638,11 +1694,11 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.hm_img.rgba == nil {
 		return
 	}
-	sel_track_cursor(ui, r, &app.hm_img, .Height)
+	sel_track_cursor(ui, r, &app.hm_img, .Height, app.cv_hm)
 	// Selection tool armed: canvas drags select/move instead of brush
 	// stamps. First (brush Size/Str boxes must not gate selection).
 	if app.sel_h.armed {
-		sel_canvas_handle(ui, app, r, .Height)
+		sel_canvas_handle(ui, app, r, .Height, app.cv_hm)
 		return
 	}
 	// Flat ignores strength (cleared Str box must not block it).
@@ -1653,14 +1709,15 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.hm_img, inner)
-	mx := ui.mouse_pos.x
-	my := ui.mouse_pos.y
-	px := int(math.floor((mx - ox) / scale))
-	py := int(math.floor((my - oy) / scale))
-	valid := px >= 0 && py >= 0 && px < app.hm_img.width && py < app.hm_img.height
+	px, py, on_img := canvas_px_at(&app.hm_img, r, app.cv_hm, ui.mouse_pos.x, ui.mouse_pos.y)
+	valid := on_img && point_in(ui.mouse_pos, inner)
 
 	if ui.mouse_clicked && valid {
+		if app.gen_busy {
+			app.status = "generation running (Cancel first)"
+			app.status_ok = false
+			return
+		}
 		paint_begin_stroke(app)
 		app.painting = true
 		app.paint_last_x = px
@@ -1697,11 +1754,14 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	// Mouse wheel over the canvas resizes the brush (up = bigger);
 	// with Ctrl held it adjusts strength instead, with Alt (in Flat
-	// mode) it adjusts the Altitude instead.
+	// mode) it adjusts the Altitude instead. Shift+wheel is canvas zoom
+	// (canvas_nav_handle; both read the same per-frame wheel value).
 	if point_in(ui.mouse_pos, r) {
-		if w := rl.GetMouseWheelMove(); w != 0 {
-			ctrl := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-			alt := rl.IsKeyDown(rl.KeyboardKey.LEFT_ALT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_ALT)
+		w := rl.GetMouseWheelMove()
+		ctrl := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
+		alt := rl.IsKeyDown(rl.KeyboardKey.LEFT_ALT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_ALT)
+		shift := rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
+		if w != 0 && !shift {
 			if alt && app.paint_mode == .Flat {
 				app.paint_flat = clamp(app.paint_flat + int(w) * 5, PAINT_FLAT_MIN, PAINT_FLAT_MAX)
 			} else if ctrl {
@@ -1742,23 +1802,27 @@ paint_slider_row :: proc(ui: ^UI, label: string, value: ^int, id: int, r: Rect, 
 	slider := Rect{x = r.x + label_w, y = r.y, w = r.w - label_w - 4 - box_w, h = r.h}
 	box := Rect{x = slider.x + slider.w + 4, y = r.y, w = box_w, h = r.h}
 	slider_int(ui, id, slider, value, lo, hi, false)
-	int_box(ui, id, box, value)
+	int_box(ui, id, box, value, lo, hi, true)
 }
 
-// paint_canvas draws the editable heightmap fitted into the canvas rect.
+// paint_canvas draws the editable heightmap fitted into the canvas rect
+// (zoom/pan come from the canvas view; the pane is scissor-clipped so a
+// zoomed image never spills onto neighbouring widgets).
 paint_canvas :: proc(app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
 	if app.hm_img.rgba == nil {
 		draw_label("no heightmap", r.x + 8, r.y + 8, col_text_dim)
 		return
 	}
-	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.hm_img, inner)
+	canvas_begin(app, .Height, r)
+	scale, ox, oy := canvas_fit(&app.hm_img, r, app.cv_hm)
+	canvas_clip(r)
 	rl.DrawTextureEx(app.hm_tex, rl.Vector2{ox, oy}, 0, scale, col_white)
 	fw := int(math.floor(f32(app.hm_img.width) * scale))
 	fh := int(math.floor(f32(app.hm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
-	sel_overlay(app, &app.hm_img, r, &app.sel_h, sel_h_drag)
+	sel_overlay(app, &app.hm_img, r, &app.sel_h, sel_h_drag, app.cv_hm)
+	canvas_clip_end()
 }
 
 // paint_cursor_overlay draws the brush ring around the mouse when it hovers
@@ -1772,10 +1836,9 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.hm_img, inner)
-	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
-	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
-	if px < 0 || py < 0 || px >= app.hm_img.width || py >= app.hm_img.height {
+	scale, ox, oy := canvas_fit(&app.hm_img, r, app.cv_hm)
+	px, py, valid := canvas_px_at(&app.hm_img, r, app.cv_hm, ui.mouse_pos.x, ui.mouse_pos.y)
+	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
 	cx := ox + (f32(px) + 0.5) * scale
@@ -1784,27 +1847,31 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if rad < 3 {
 		rad = 3
 	}
-	rl.DrawCircleLines(c.int(cx), c.int(cy), rad, col_accent_hover)
-	rl.DrawCircle(c.int(cx), c.int(cy), 2, col_accent_hover)
+	canvas_brush_ring(cx, cy, rad, col_accent_hover)
 }
 
 // bm_canvas draws the generated biome layer (view-only: regenerations
-// land here, brush strokes stay on the File grid).
+// land here, brush strokes stay on the File grid). The heightmap overlay
+// rides on top as a translucent guide, so biomes can be picked against the
+// landforms; neither grid is touched by it.
 bm_canvas :: proc(app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
 	if app.bm_img.rgba == nil {
 		draw_label("no biome layer - Auto-biome creates one", r.x + 8, r.y + 8, col_text_dim)
 		return
 	}
-	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.bm_img, inner)
+	canvas_begin(app, .Colour_Biome, r)
+	scale, ox, oy := canvas_fit(&app.bm_img, r, app.cv_bm)
+	canvas_clip(r)
 	rl.DrawTextureEx(app.bm_tex, rl.Vector2{ox, oy}, 0, scale, col_white)
+	canvas_height_overlay(app, &app.bm_img, r, app.cv_bm)
 	fw := int(math.floor(f32(app.bm_img.width) * scale))
 	fh := int(math.floor(f32(app.bm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 	if app.colour_source == .Biome {
-		sel_overlay(app, &app.bm_img, r, &app.sel_c, sel_c_drag)
+		sel_overlay(app, &app.bm_img, r, &app.sel_c, sel_c_drag, app.cv_bm)
 	}
+	canvas_clip_end()
 }
 
 // biome_canvas draws the editable colormap fitted into the canvas rect.
@@ -1814,15 +1881,18 @@ biome_canvas :: proc(app: ^App, r: Rect) {
 		draw_label("no colormap - Auto-biome creates one", r.x + 8, r.y + 8, col_text_dim)
 		return
 	}
-	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.cm_img, inner)
+	canvas_begin(app, .Colour_File, r)
+	scale, ox, oy := canvas_fit(&app.cm_img, r, app.cv_cm)
+	canvas_clip(r)
 	rl.DrawTextureEx(app.cm_tex, rl.Vector2{ox, oy}, 0, scale, col_white)
+	canvas_height_overlay(app, &app.cm_img, r, app.cv_cm)
 	fw := int(math.floor(f32(app.cm_img.width) * scale))
 	fh := int(math.floor(f32(app.cm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 	if app.colour_source == .File {
-		sel_overlay(app, &app.cm_img, r, &app.sel_c, sel_c_drag)
+		sel_overlay(app, &app.cm_img, r, &app.sel_c, sel_c_drag, app.cv_cm)
 	}
+	canvas_clip_end()
 }
 
 // biome_cursor_overlay draws the brush ring for the colour canvas.
@@ -1835,10 +1905,9 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(&app.cm_img, inner)
-	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
-	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
-	if px < 0 || py < 0 || px >= app.cm_img.width || py >= app.cm_img.height {
+	scale, ox, oy := canvas_fit(&app.cm_img, r, app.cv_cm)
+	px, py, valid := canvas_px_at(&app.cm_img, r, app.cv_cm, ui.mouse_pos.x, ui.mouse_pos.y)
+	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
 	cx := ox + (f32(px) + 0.5) * scale
@@ -1847,8 +1916,7 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if rad < 3 {
 		rad = 3
 	}
-	rl.DrawCircleLines(c.int(cx), c.int(cy), rad, col_accent_hover)
-	rl.DrawCircle(c.int(cx), c.int(cy), 2, col_accent_hover)
+	canvas_brush_ring(cx, cy, rad, col_accent_hover)
 }
 
 // biome_grid draws a 2-column button grid for biomes [lo, hi). Returns the
@@ -1987,15 +2055,13 @@ sel_float_at :: proc(s: ^Selection, x, y: int) -> bool {
 // sel_track_cursor records the last on-canvas pixel per target so Paste
 // can drop the float at the cursor even from brush mode (armed handlers
 // may never run). Clamped on use; per-target so Height/Colour never mix.
-sel_track_cursor :: proc(ui: ^UI, r: Rect, g: ^hm.ImageRGBA, t: Sel_Target) {
+sel_track_cursor :: proc(ui: ^UI, r: Rect, g: ^hm.ImageRGBA, t: Sel_Target, v: hm.Canvas_View) {
 	if g.rgba == nil {
 		return
 	}
 	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(g, inner)
-	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
-	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
-	if px < 0 || py < 0 || px >= g.width || py >= g.height {
+	px, py, ok := canvas_px_at(g, r, v, ui.mouse_pos.x, ui.mouse_pos.y)
+	if !ok || !point_in(ui.mouse_pos, inner) {
 		return
 	}
 	if t == .Height {
@@ -2307,17 +2373,15 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 // from biome_handle / the Biome view). Press-inside-float moves it (fx/fy
 // live, no grid writes); press outside discards the float with a status
 // note and starts a new selection drag; release closes the drag.
-sel_canvas_handle :: proc(ui: ^UI, app: ^App, r: Rect, t: Sel_Target) {
+sel_canvas_handle :: proc(ui: ^UI, app: ^App, r: Rect, t: Sel_Target, v: hm.Canvas_View) {
 	g := sel_grid_ptr(app, t)
 	if g.rgba == nil {
 		return
 	}
 	s := sel_target_sel(app, t)
 	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(g, inner)
-	px := int(math.floor((ui.mouse_pos.x - ox) / scale))
-	py := int(math.floor((ui.mouse_pos.y - oy) / scale))
-	valid := px >= 0 && py >= 0 && px < g.width && py < g.height
+	px, py, on_img := canvas_px_at(g, r, v, ui.mouse_pos.x, ui.mouse_pos.y)
+	valid := on_img && point_in(ui.mouse_pos, inner)
 	dragging := &sel_h_drag if t == .Height else &sel_c_drag
 	moving := &sel_h_move if t == .Height else &sel_c_move
 	if valid {
@@ -2463,7 +2527,7 @@ sel_dash_v :: proc(x0, y0, y1, phase: int, color: rl.Color) {
 // bbox-limited for perf. Callers gate on the visible source grid.
 // (No dimmed exterior: dimming the unselected area read as the preview
 // shrinking — user verdict.)
-sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live: bool) {
+sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live: bool, v: hm.Canvas_View) {
 	if img.rgba == nil {
 		return
 	}
@@ -2472,8 +2536,7 @@ sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live:
 	}
 	sel_frame += 1
 	phase := sel_frame / 4 % 12
-	inner := paint_canvas_inner(r)
-	scale, ox, oy := preview_fit(img, inner)
+	scale, ox, oy := canvas_fit(img, r, v)
 	found, x0, y0, x1, y1 := sel_mask_bbox(s)
 	if found {
 		bx0 := int(ox + f32(x0) * scale)
@@ -2546,7 +2609,8 @@ sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live:
 // never while a text box is focused (typing wins). Make tab has no
 // selection: ignored there.
 sel_shortcuts :: proc(ui: ^UI, app: ^App) {
-	if ui.focus != 0 {
+	// A focused box or the Help modal owns the keyboard.
+	if ui.focus != 0 || ui.modal {
 		return
 	}
 	if app.paint_target == .Make {
@@ -2804,11 +2868,13 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_h.armed else "", r.x + 8, y, col_text_dim)
 		y += 20
 		y = sel_tool_block(ui, app, r, y, .Height)
+		y = canvas_zoom_row(ui, app, r, y, .Height)
 
 		canvas := Rect{x = r.x + 8, y = y, w = r.w - 16, h = r.y + r.h - 8 - y}
 		if canvas.h < 100 {
 			return
 		}
+		canvas_nav_handle(ui, app, .Height, canvas)
 		paint_canvas(app, canvas)
 		paint_handle(ui, app, canvas)
 		paint_cursor_overlay(ui, app, canvas)
@@ -2839,6 +2905,17 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
+	// Colorset generation (spec heightmap2bls/COLORSET_GEN.md): 55 curated
+	// base colours + 9 sampled from the active colour grid, saved via the
+	// native Save-As dialog (or the typed path when no picker exists).
+	// Button-only: generating never swaps the loaded colourset.
+	y = colorset_gen_row(ui, app, r, y)
+	// Canvas view controls shared by both Colour canvases: zoom (- / + /
+	// Fit, shift+wheel at the cursor, mmb drag pans) and the heightmap
+	// overlay opacity. View state only — neither grid is touched.
+	y = canvas_zoom_row(ui, app, r, y, canvas_slot_active(app))
+	y = canvas_overlay_row(ui, app, r, y)
+
 	if app.colour_source == .Biome {
 		// --- Biome view: theme, Auto-biome, single undo, Clear, export
 		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_danger if app.bm_busy else col_field_bg, col_white if app.bm_busy else col_text) {
@@ -2857,7 +2934,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				app.status_ok = false
 			}
 		}
-		if button(ui, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", col_field_bg, col_text) {
+		if arm_button(ui, &app.arm, ID_ARM_BIOME_CLEAR, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", "Clear?") {
 			if app.bm_busy {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
@@ -2898,10 +2975,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		if canvas.h < 60 {
 			return
 		}
+		canvas_nav_handle(ui, app, .Colour_Biome, canvas)
 		bm_canvas(app, canvas)
 		// Armed: drags on the Biome layer select/move instead of painting.
 		if app.sel_c.armed {
-			sel_canvas_handle(ui, app, canvas, .Colour)
+			sel_canvas_handle(ui, app, canvas, .Colour, app.cv_bm)
 		}
 		return
 	}
@@ -2959,6 +3037,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if canvas.h < 60 {
 		return
 	}
+	canvas_nav_handle(ui, app, .Colour_File, canvas)
 	biome_canvas(app, canvas)
 	biome_handle(ui, app, canvas)
 	biome_cursor_overlay(ui, app, canvas)

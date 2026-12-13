@@ -98,20 +98,36 @@ stepped look.
 
 The **Editor** button docks the paint column with four tabs:
 
-- **Height** — sculpt with Raise, Lower, Smudge and Noise brushes, adjustable
-  size, strength and edge softness, with stroke undo and PNG export.
+- **Height** — sculpt with Raise, Lower, Smudge, Noise and Flat brushes,
+  adjustable size, strength and edge softness, with stroke undo and PNG export.
 - **Colour** — paint terrain colours from 28 biome palettes, Scatter or Solid,
-  or let auto-biome assign a whole palette.
-- **Selection** — Rect, Ellipse or Lasso select with copy/cut/paste, floating
-  move and feather; Replace/Add/Sub/Intersect modes on both the height and
-  colour layers.
+  or let auto-biome assign a whole palette. The same tab can generate a fresh
+  64-colour colourset (55 curated base colours + 9 sampled from the current
+  map) and save it for use in game.
 - **Make** — generate a complete map procedurally: theme, seed, scale,
   roughness, erosion and sea level, then tweak it by hand.
 - **Flora** — scatter trees and rocks on the finished terrain, with a density
   slider.
 
+On the Height and Colour tabs, the selection tools (Rect, Ellipse, Lasso)
+select regions with copy/cut/paste, floating move and feather, plus
+Replace/Add/Sub/Intersect modes.
+
+Both canvases zoom (shift+wheel at the cursor, or the `-` / `+` / Fit row)
+and pan with the middle mouse button. The Colour canvases also have a Hmap
+slider that overlays the heightmap as a translucent guide (0% pure colours,
+100% the heightmap); it is view only and never changes either grid.
+
 Shortcuts: `Ctrl+G` generate, `Ctrl+O` heightmap picker, `Ctrl+Z` / `Ctrl+Y`
-paint undo/redo, `Esc` closes a dropdown (otherwise undocks the editor).
+paint undo/redo, `F1` opens Help, `Esc` closes the topmost thing (Help,
+focused box, dropdown, else the editor). `Tab` / `Shift+Tab` walk the numeric
+fields and typing goes straight in; inside a number box use arrows, Home/End,
+Delete and Enter/Esc. Selection keys: `Ctrl+X/C/V/D/A`, `Enter` stamps.
+
+Generate runs in the background with a live timer and a **Cancel** button; it
+writes nothing if cancelled. A two-press arm protects Clear/Reset/Delete and a
+save that is newer than your inputs asks for a second Generate press before it
+is overwritten.
 
 The 3D pane below the previews orbits with drag, zooms with the wheel, and has
 **Shade / Raw / Pal** toggles. It is a composition preview on a capped
@@ -133,7 +149,11 @@ images. The last session is restored on next launch.
 - Five brick presets, including ModTer with wedge/ramp autotiling
 - Nearest-colour mapping against your Blockland colourset (with cache)
 - Height brushes, biome painting, procedural maps, flora
+- Caret-editing number boxes, Tab navigation and a full keyboard workflow
 - Rect/Ellipse/Lasso selections with lossless float move and cut/copy/paste
+- Canvas zoom/pan and a heightmap overlay for painting against landforms
+- Colorset generation (55 curated + 9 sampled colours) from the current map
+- In-app Help, status history, overwrite guard and cancellable generation
 - Live voxel preview with brick-count / file-size estimate and palette overlay
 - Named presets, last-session restore
 - Headless CLI (`hm2bls-cli`) with the same pipeline, byte-identical output

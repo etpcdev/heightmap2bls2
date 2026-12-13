@@ -5,6 +5,7 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns
@@ -60,10 +61,23 @@ Generate_Params :: struct {
 	flora_density:   f32, // 0..1 thinning multiplier (callers pass [0.01, 1])
 	// Stage timing sink for the panel breakdown (nil = skip timing).
 	times:           ^Gen_Times,
+	// Cooperative cancel for GUI runs (nil = run to completion). The GUI
+	// thread sets it; the pipeline polls it at phase boundaries and inside
+	// the emit loop and then returns "cancelled" with ok = false, writing
+	// nothing. Appended last on purpose: earlier fields keep their order so
+	// parallel edits to this struct stay merge-clean.
+	cancel:          ^bool,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
 	return width * height
+}
+
+// gen_cancelled polls the optional cancel flag (atomic load: the GUI thread
+// stores it while this worker reads). nil means "never cancel", so CLI runs
+// and tests are unaffected.
+gen_cancelled :: proc(p: Generate_Params) -> bool {
+	return p.cancel != nil && sync.atomic_load(p.cancel)
 }
 
 // mirror_columns reverses every row of a flat w*h grid in place.
@@ -148,12 +162,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if p.times != nil {
 		p.times.load = time.duration_seconds(time.since(t0))
 	}
+	if gen_cancelled(p) {
+		return "cancelled", false
+	}
 	t1 := time.now()
 
 	// --- map colours (per pixel; modTer samples the cell centre later) ---
 	indices_px, map_ok := map_colors(cm_img, cs)
 	if !map_ok {
 		return "colour mapping failed", false
+	}
+	if gen_cancelled(p) {
+		delete(indices_px)
+		return "cancelled", false
 	}
 	// NOTE: no defer here; ownership transfers to `indices` below, and the
 	// modTer branch frees the pixel arrays explicitly after resampling.
@@ -266,6 +287,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	t2 := time.now()
 
+	if gen_cancelled(p) {
+		return "cancelled", false
+	}
+
 	// --- per-column work data ---
 	stacks := make([]int, w * h)
 	defer delete(stacks)
@@ -353,6 +378,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	if gen_cancelled(p) {
+		return "cancelled", false
+	}
+
 	// --- optimize: merge uniform kx x ky cell blocks into the large brick ---
 	// (ModTer has no large brick: merge_ratio is 1x1, so this is skipped.)
 	if p.do_optimize && !is_modter {
@@ -437,6 +466,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		), false
 	}
 
+	if gen_cancelled(p) {
+		return "cancelled", false
+	}
+
 	// --- emit bricks ---
 	bb := strings.builder_make(context.temp_allocator)
 	brick_count := 0
@@ -481,6 +514,11 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	} else {
 	for row in 0 ..< h {
+		// Cancel poll inside the dominant loop: every 16 rows keeps the
+		// abort responsive without a branch per brick.
+		if row % 16 == 0 && gen_cancelled(p) {
+			return "cancelled", false
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			if skip[idx] {
@@ -584,6 +622,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			)
 		}
 		delete(sloped)
+	}
+
+	if gen_cancelled(p) {
+		return "cancelled", false
 	}
 
 	// --- write file (create parent dir if needed) ---
