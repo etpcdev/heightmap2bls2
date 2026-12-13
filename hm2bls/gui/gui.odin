@@ -35,6 +35,7 @@ ID_STEP     :: 13
 ID_BLID     :: 14
 ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
+ID_CS_GEN_PATH :: 17
 ID_PRESET   :: 22
 
 // Layout rhythm: labels occupy 18px above their box.
@@ -81,6 +82,9 @@ App :: struct {
 	cm_cursor:  int,
 	cs_cursor:  int,
 	out_cursor: int,
+	// colorset generation target (session state, see gui/colorset_gen.odin)
+	cs_gen_path:   string,
+	cs_gen_cursor: int,
 
 	// parameters
 	target_w:    int, // 0 = keep native size

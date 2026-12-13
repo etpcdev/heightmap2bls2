@@ -2839,6 +2839,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 
+	// Colorset generation (spec heightmap2bls/COLORSET_GEN.md): 55 curated
+	// base colours + 9 sampled from the active colour grid, saved via the
+	// native Save-As dialog (or the typed path when no picker exists).
+	// Button-only: generating never swaps the loaded colourset.
+	y = colorset_gen_row(ui, app, r, y)
+
 	if app.colour_source == .Biome {
 		// --- Biome view: theme, Auto-biome, single undo, Clear, export
 		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_danger if app.bm_busy else col_field_bg, col_white if app.bm_busy else col_text) {
