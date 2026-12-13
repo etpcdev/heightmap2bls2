@@ -30,8 +30,13 @@ voxel_y :: proc(plates, step: int, is_modter: bool) -> f32 {
 }
 
 // voxel_pitch mirrors the pipeline: one cell = one small brick, world pitch
-// = half the small brick's stud footprint.
-voxel_pitch :: proc(preset: hm.Brick_Preset, modter_size: int) -> f32 {
+// = half the small brick's stud footprint. Full's cell is the granularity cell,
+// and its preview grid is the reduced cell grid, so the map keeps the same
+// world size at every granularity.
+voxel_pitch :: proc(preset: hm.Brick_Preset, modter_size, modter_gran: int) -> f32 {
+	if preset == .ModTerFull {
+		return hm.modter_step_px(modter_gran)
+	}
 	if hm.preset_is_modter(preset) {
 		cube, _ := hm.modter_set(hm.modter_valid_size(modter_size))
 		return f32(cube.shape_x) * 0.5
@@ -87,6 +92,7 @@ Voxel_Job :: struct {
 	bl_id:       int,
 	preset:      hm.Brick_Preset,
 	modter_size: int,
+	modter_gran: int, // ModTer Full granularity (base cell studs)
 	ground:      bool,
 	gapfill:     bool,
 	optimize:    bool,
@@ -137,7 +143,7 @@ voxel_build_buffers :: proc(
 	pv: ^hm.Preview,
 	preset: hm.Brick_Preset,
 	step: int,
-	modter_size: int,
+	modter_size, modter_gran: int,
 	shade: bool,
 	col_src: []hm.ColorF,
 ) -> (
@@ -151,7 +157,7 @@ voxel_build_buffers :: proc(
 	if pv.heights == nil || pv.w <= 0 || pv.h <= 0 {
 		return nil, nil, nil, nil, 0, 0
 	}
-	pitch = voxel_pitch(preset, modter_size)
+	pitch = voxel_pitch(preset, modter_size, modter_gran)
 	w, h := pv.w, pv.h
 	at := proc(hs: []int, w, h, col, row: int) -> int {
 		if col < 0 || col >= w || row < 0 || row >= h {
@@ -339,7 +345,7 @@ voxel_worker :: proc(data: rawptr) {
 	pv, ok := hm.preview_compute(
 		job.hm_path, job.cm_path, job.cs_path,
 		job.target_w, job.target_l, job.max_z, job.step,
-		job.preset, job.modter_size, job.bl_id,
+		job.preset, job.modter_size, job.modter_gran, job.bl_id,
 		job.ground, job.gapfill, job.optimize, job.write_owner,
 		job.modter_wedges,
 		job.print_name,
@@ -376,7 +382,7 @@ voxel_worker :: proc(data: rawptr) {
 		return
 	}
 	if ok {
-		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade, job.pv.colors)
+		verts, norms, tex, cols, nverts, pitch := voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.modter_gran, job.shade, job.pv.colors)
 		// Same check before the raw twin: dropping a superseded twin
 		// build still needs the mapped buffers freed (they never reach
 		// UploadMesh/UnloadModel on the abort path).
@@ -402,7 +408,7 @@ voxel_worker :: proc(data: rawptr) {
 		// Raw toggle.
 		if job.pv.raw != nil {
 			job.verts_raw, job.norms_raw, job.tex_raw, job.cols_raw, _, _ =
-				voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.shade, job.pv.raw)
+				voxel_build_buffers(&job.pv, job.preset, job.step, job.modter_size, job.modter_gran, job.shade, job.pv.raw)
 		}
 	}
 }
@@ -423,6 +429,7 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.bl_id = app.bl_id
 	job.preset = app.preset
 	job.modter_size = app.modter_size
+	job.modter_gran = app.modter_gran
 	job.ground = app.ground
 	job.gapfill = app.gapfill
 	job.optimize = app.optimize

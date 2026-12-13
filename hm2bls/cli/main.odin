@@ -42,6 +42,7 @@ Gen_Opts :: struct {
 	preset:        hm.Brick_Preset,
 	modter_wedges: bool,
 	modter_size:   int,
+	modter_gran:   int, // ModTer Full granularity (base cell studs)
 	print_name:    string,
 	times:         bool,
 	// make-mode knobs (gui.odin new_app defaults)
@@ -77,6 +78,7 @@ default_opts :: proc() -> Gen_Opts {
 		preset = .Default,
 		modter_wedges = true,
 		modter_size = 8,
+		modter_gran = 4,
 		print_name = "Letters/-space",
 		times = false,
 		theme = 0,
@@ -173,6 +175,7 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	}
 	o.modter_wedges = s.modter_wedges
 	o.modter_size = hm.modter_valid_size(s.modter_size)
+	o.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	o.print_name = s.print_name
 }
 
@@ -197,6 +200,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		preset = int(o.preset),
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
+		modter_gran = o.modter_gran,
 		print_name = o.print_name,
 		pv_shade = true,
 	}
@@ -251,7 +255,8 @@ usage :: proc() {
 	fmt.println("  --step N (1)  --blid N (999999)  --print NAME (Letters/-space)")
 	fmt.println("  --preset default|mini|minitall|layered|full (default)")
 	fmt.println("  --ground/--no-ground  --gapfill/--no-gapfill (on)  --optimize/--no-optimize")
-	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8)")
+	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8; Layered cell)")
+	fmt.println("  --gran 4|8|16|32|64 (4; Full base cell + min brick footprint, --cell is an alias)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --times (stage breakdown)")
@@ -314,7 +319,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 		a := args[i]
 		need_val := a == "--hm" || a == "--cm" || a == "--cs" || a == "--out" ||
 			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
-			a == "--blid" || a == "--preset" || a == "--cell" || a == "--print" ||
+			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
+			a == "--print" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
@@ -363,13 +369,16 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.preset = p
-		case "--cell":
+		case "--cell", "--gran":
+			// --cell is the pre-granularity name: for Full it now means the
+			// base cell (= granularity), for Layered the cube size.
 			n, ok := strconv.parse_int(val)
 			if !ok {
-				fmt.printf("error: --cell needs an integer (got '%s')\n", val)
+				fmt.printf("error: %s needs an integer (got '%s')\n", a, val)
 				return false
 			}
 			o.modter_size = n
+			o.modter_gran = n
 		case "--print":
 			o.print_name = val
 		case "--theme":
@@ -495,6 +504,7 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		write_owner = o.write_owner,
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
+		modter_gran = o.modter_gran,
 		print_name = o.print_name,
 		flora = o.flora,
 		flora_biome = o.theme,
@@ -610,6 +620,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		write_owner = o.write_owner,
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
+		modter_gran = o.modter_gran,
 		print_name = o.print_name,
 		hm_override = hm_img,
 		use_hm_override = true,

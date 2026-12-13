@@ -36,10 +36,17 @@ heights_f32_from_image :: proc(img: ImageRGBA, allocator := context.allocator) -
 }
 
 // finalize_heights_f32: float twin of finalize_heights (see contract
-// above). Same order: resize, clamp/step, ground, Full lift. Resize
-// rounds exactly like resize_z (see its note); only the clamp snaps
-// otherwise, and ground/lift keep full precision. Caller rounds the
-// result to int plates once, at point of use.
+// above). Same order: resize, clamp/step, ground. Resize rounds exactly like
+// resize_z (see its note); only the clamp snaps otherwise, and ground keeps
+// full precision. Caller rounds the result to int plates once, at point of
+// use.
+//
+// ModTer FULL does NOT come through here any more: its surface model lives in
+// modter_prepare_heights (utils/modter_tile.odin), which applies the fixed
+// 10-plate quantum and the granularity-sized lift on the reduced cell grid.
+// The `.ModTerFull` branches below are kept only for the historical contract
+// and are unreachable from the app (pipeline and preview both branch to Full
+// before calling this).
 finalize_heights_f32 :: proc(
 	h: []f32,
 	max_z: int,

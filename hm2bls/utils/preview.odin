@@ -104,6 +104,7 @@ preview_compute :: proc(
 	target_w, target_l, max_z, step: int,
 	preset: Brick_Preset,
 	modter_size: int,
+	modter_gran: int,
 	bl_id: int,
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
 	modter_wedges: bool,
@@ -125,6 +126,8 @@ preview_compute :: proc(
 ) {
 	is_modter := preset_is_modter(preset)
 	is_full := preset == .ModTerFull
+	full_gran := modter_gran_valid(modter_gran)
+	scale := 1 // pixels per cell per axis
 	small, _ := preset_bricks(preset)
 	brick_h := small.shape_z
 	full_size := 0
@@ -137,7 +140,11 @@ preview_compute :: proc(
 		unit = modter_unit(full_size)
 	}
 	if is_full {
-		pieces := modter_pieces(full_size)
+		// Full: the generation grid is the base-cell grid (gran/4 px per
+		// axis) with the fixed 10-plate quantum, so the preview samples and
+		// tiles exactly like generate.
+		scale = modter_gran_scale(full_gran)
+		pieces := modter_pieces(full_gran)
 		small = pieces.cube[MT_HFULL]
 		brick_h = small.shape_z
 	}
@@ -154,8 +161,13 @@ preview_compute :: proc(
 		fw, fh = 128, 128
 	}
 	pw, ph := fw, fh
-	if pw * ph > PREVIEW_MAX_CELLS {
-		s := math.sqrt(f64(PREVIEW_MAX_CELLS) / f64(pw * ph))
+	// Pixel budget: the cell grid is capped at PREVIEW_MAX_CELLS, and a cell
+	// covers `scale` pixels per axis, so the load budget grows with
+	// scale^2 — still bounded so a coarse granularity never loads a huge
+	// image just to average it.
+	budget := min(PREVIEW_MAX_CELLS * scale * scale, 1024 * 1024)
+	if pw * ph > budget {
+		s := math.sqrt(f64(budget) / f64(pw * ph))
 		pw = max(1, int(f64(pw) * s))
 		ph = max(1, int(f64(ph) * s))
 	}
@@ -182,6 +194,7 @@ preview_compute :: proc(
 	if !hf_ok || len(hf) != pw * ph {
 		return {}, false
 	}
+	heights: []int
 	// Plate units (bytes are plates here): the float twin of the legacy
 	// resize_z / clamp_step / ground_heights sequence in the same order,
 	// computed in f64 exactly like the int formulas. 8-bit inputs round
@@ -190,50 +203,49 @@ preview_compute :: proc(
 	for v, i in hf {
 		hf[i] = v * 255.0
 	}
-	if max_z > 0 {
-		mn, mx := hf[0], hf[0]
-		for v in hf {
-			mn = min(mn, v)
-			mx = max(mx, v)
-		}
-		if mx > mn {
-			span := f64(mx - mn)
-			base := f64(mn)
-			for v, i in hf {
-				hf[i] = f32(base + (f64(v) - base) / span * f64(max_z))
-			}
-		}
-	}
 	if is_full {
-		if unit > 1 {
-			for v, i in hf {
-				hf[i] = f32(math.round(f64(v) / f64(unit)) * f64(unit))
+		// Full: reduce the pixel heights to the base-cell grid (exact box
+		// mean), then the shared surface model (quantize 10, ground, lift).
+		cw := (pw + scale - 1) / scale
+		ch := (ph + scale - 1) / scale
+		hf_cell := modter_reduce_heights(hf, pw, ph, cw, ch, scale, context.temp_allocator)
+		heights = modter_prepare_heights(hf_cell, max_z, full_gran, context.temp_allocator)
+		pw, ph = cw, ch
+	} else {
+		if max_z > 0 {
+			mn, mx := hf[0], hf[0]
+			for v in hf {
+				mn = min(mn, v)
+				mx = max(mx, v)
+			}
+			if mx > mn {
+				span := f64(mx - mn)
+				base := f64(mn)
+				for v, i in hf {
+					hf[i] = f32(base + (f64(v) - base) / span * f64(max_z))
+				}
 			}
 		}
-	} else if step > 1 {
-		for v, i in hf {
-			hf[i] = f32(math.round(f64(v) / f64(step)) * f64(step))
-		}
-	}
-	if do_ground || is_modter {
-		mn := hf[0]
-		for v in hf {
-			mn = min(mn, v)
-		}
-		if mn != 0 {
+		if step > 1 {
 			for v, i in hf {
-				hf[i] = v - mn
+				hf[i] = f32(math.round(f64(v) / f64(step)) * f64(step))
 			}
 		}
-	}
-	if is_full {
-		for v, i in hf {
-			hf[i] = v + f32(brick_h)
+		if do_ground || is_modter {
+			mn := hf[0]
+			for v in hf {
+				mn = min(mn, v)
+			}
+			if mn != 0 {
+				for v, i in hf {
+					hf[i] = v - mn
+				}
+			}
 		}
-	}
-	heights := make([]int, pw*ph, context.temp_allocator)
-	for v, i in hf {
-		heights[i] = int(math.round(f64(v)))
+		heights = make([]int, pw*ph, context.temp_allocator)
+		for v, i in hf {
+			heights[i] = int(math.round(f64(v)))
+		}
 	}
 	if preview_cancelled(cancel) {
 		return {}, false
@@ -318,6 +330,15 @@ preview_compute :: proc(
 	indices, map_ok := map_colors(cm_img, cs, context.temp_allocator)
 	if !map_ok || len(indices) != pw * ph {
 		return {}, false
+	}
+	// Full runs the REAL tiler on the preview cell grid (the same procedure
+	// generate calls), so the brick estimate and the parts breakdown are the
+	// tiler's own counts scaled by area. The destroy must stay at function
+	// scope: a defer inside a block runs at the end of that block in Odin.
+	plan: Modter_Plan
+	defer modter_plan_destroy(&plan)
+	if is_full {
+		plan = modter_tile(heights, indices, pw, ph, full_gran, do_gapfill)
 	}
 	if preview_cancelled(cancel) {
 		return {}, false
@@ -442,73 +463,62 @@ preview_compute :: proc(
 		}
 	}
 
-	// Scale the preview-grid stacks to full resolution. (Optimize merging
-	// and Full open-piece backing are not modelled: approximate by design.)
-	// Breakdown: one surface brick per cell (top), gapfill extras above it
-	// (fill), Layered wedge backing on unstacked wedge columns (back, via
-	// the shared census — exact for classic presets at 0, since plain
-	// towers have no open pieces). Parts sum to the total by construction.
-	full_cells := fw * fh
-	est_classic := total
-	if pw * ph > 0 && full_cells > 0 {
-		est_classic = total * full_cells / (pw * ph)
-	}
-	back_p := 0
-	if is_modter && !is_full && modter_wedges {
-		wa := modter_layered_wedges(heights, pw, ph, context.temp_allocator)
-		for a, i in wa {
-			if a >= 0 && stacks[i] < 2 {
-				back_p += 1
-			}
-		}
-	}
-	back := 0
-	if pw * ph > 0 && full_cells > 0 {
-		back = back_p * full_cells / (pw * ph)
-	}
-	top := full_cells
-	fill := max(0, est_classic - top)
-	est := top + fill + back
-	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
-	hb := header_bytes_for(est)
-	// Flora estimate (live preview): real biome_scatter over exact
-	// full-res heights, whole map when small else sampled windows
-	// extrapolated by area. Skipped entirely when flora is off (est_flora
-	// stays 0, so the terrain estimate reads exactly as before), and when
-	// the map exceeds the generation pixel guard (generate refuses those;
-	// nothing to predict, and the full-res rebuild would be huge).
-	est_flora, flora_lb := 0, 0
-	if flora && fw * fh <= MAX_PIXELS {
-		if preview_cancelled(cancel) {
-			return {}, false
-		}
-		// Exact full-res heights for the estimate: same source, dims and
-		// math as generate (shared finalize_heights), so the scatter sees
-		// the terrain it predicts. Load failures skip the flora part only.
+	// --- Full: exact full-resolution rebuild -------------------------------
+	// Merging is not scale-invariant (a capped preview grid has fewer aligned
+	// flat/slope blocks than the real grid), so area-scaling the capped plan
+	// over-estimates badly. For Full we therefore rebuild the FULL-RES cell
+	// grid (same reduction + surface model + tiler as generate, X flip
+	// included) and take the tiler's own counts. The same grid feeds the flora
+	// scatter below, so nothing is loaded twice. Bounded by the generation
+	// guard: maps generate would refuse get the area-scaled approximation.
+	full_heights: []int
+	full_w, full_h := 0, 0
+	full_plan: Modter_Plan
+	if is_full && fw * fh <= MAX_PIXELS {
 		fw_img: ImageRGBA
 		fw_ok := false
-		if (use_hm_override && hm_override.rgba != nil) {
-			// resize carries h16 (owned, full-res dims) — no aliasing.
+		if use_hm_override && hm_override.rgba != nil {
 			fw_img = resize_image_rgba(hm_override, fw, fh)
 			fw_ok = fw_img.rgba != nil
 		} else {
 			fw_img, fw_ok = load_image_rgba(hm_path, i32(fw), i32(fh))
 		}
 		if fw_ok && fw_img.width == fw && fw_img.height == fh {
-			fh_f32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
-			finalize_heights_f32(fh_f32, max_z, f32(step), do_ground, preset, modter_size)
-			fh_heights := make([]int, len(fh_f32), context.temp_allocator)
-			for v, i in fh_f32 {
-				fh_heights[i] = int(math.round(f64(v)))
+			cwf := (fw + scale - 1) / scale
+			chf := (fh + scale - 1) / scale
+			hf32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
+			for v, i in hf32 {
+				hf32[i] = v * 255.0
 			}
-			fe := flora_estimate(
-				fh_heights, fw, fh,
-				preset, modter_size,
-				&cs, bl_id, write_owner,
-				flora_biome, flora_seed, flora_density,
-				cancel,
-			)
-			est_flora, flora_lb = fe.bricks, fe.line_bytes
+			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
+			full_heights = modter_prepare_heights(hf_cell, max_z, full_gran, context.temp_allocator)
+			mirror_columns(full_heights, cwf, chf)
+			// Colours exactly like generate: map the FULL-RES pixels, then
+			// take each cell's mode (a colour difference changes which blocks
+			// merge, so this has to match or the estimate drifts).
+			cmf: ImageRGBA
+			cmf_ok := false
+			if use_cm_override && cm_override.rgba != nil {
+				cmf = resize_image_rgba(cm_override, fw, fh)
+				cmf_ok = cmf.rgba != nil
+			} else {
+				cmf, cmf_ok = load_image_rgba(cm_path, i32(fw), i32(fh))
+			}
+			if cmf_ok && cmf.width == fw && cmf.height == fh {
+				px_cols, cok := map_colors(cmf, cs, context.temp_allocator)
+				if cok && len(px_cols) == fw * fh {
+					cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
+					mirror_columns(cols, cwf, chf)
+					full_plan = modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill)
+					full_w, full_h = cwf, chf
+				}
+			}
+			if cmf.rgba != nil {
+				delete(cmf.rgba)
+			}
+			if cmf.h16 != nil {
+				delete(cmf.h16)
+			}
 		}
 		if fw_img.rgba != nil {
 			delete(fw_img.rgba)
@@ -517,6 +527,145 @@ preview_compute :: proc(
 			delete(fw_img.h16)
 		}
 	}
+	defer modter_plan_destroy(&full_plan)
+
+	// Brick estimate. Breakdown: one brick per top piece (top), one per
+	// filler (fill), one per open-piece backing cube (back). Parts sum to the
+	// total by construction. Full uses the exact full-res plan when it was
+	// built, else the area-scaled capped plan; classic/Layered scale the
+	// per-column stacks by area (optimize merging is not modelled there, so
+	// that estimate reads slightly high by design).
+	full_cells := fw * fh
+	if is_full {
+		// Full's generation grid is the cell grid: scale by CELL area.
+		full_cells = ((fw + scale - 1) / scale) * ((fh + scale - 1) / scale)
+	}
+	cells := pw * ph
+	area :: proc(n, cells, full_cells: int) -> int {
+		if cells <= 0 || full_cells <= 0 {
+			return 0
+		}
+		return n * full_cells / cells
+	}
+	top, fill, back, est: int
+	if is_full {
+		src := len(full_plan.pieces) > 0 ? &full_plan : &plan
+		exact := len(full_plan.pieces) > 0
+		pieces_n, fillers_n, backing_n := 0, 0, 0
+		for pc in src.pieces {
+			pieces_n += 1
+			fillers_n += pc.fillers
+			if pc.backing {
+				backing_n += 1
+			}
+		}
+		if exact {
+			top = pieces_n
+			fill = fillers_n
+			back = backing_n
+			est = src.bricks
+		} else {
+			top = area(pieces_n, cells, full_cells)
+			fill = area(fillers_n, cells, full_cells)
+			back = area(backing_n, cells, full_cells)
+			est = area(src.bricks, cells, full_cells)
+		}
+	} else {
+		est_classic := total
+		if cells > 0 && full_cells > 0 {
+			est_classic = total * full_cells / cells
+		}
+		back_p := 0
+		if is_modter && modter_wedges {
+			wa := modter_layered_wedges(heights, pw, ph, context.temp_allocator)
+			for a, i in wa {
+				if a >= 0 && stacks[i] < 2 {
+					back_p += 1
+				}
+			}
+		}
+		back = area(back_p, cells, full_cells)
+		top = full_cells
+		fill = max(0, est_classic - top)
+		est = top + fill + back
+	}
+	// Flora estimate (live preview): real biome_scatter over exact
+	// full-res heights, whole map when small else sampled windows
+	// extrapolated by area. Skipped entirely when flora is off (est_flora
+	// stays 0, so the terrain estimate reads exactly as before), and when
+	// the map exceeds the generation pixel guard (generate refuses those;
+	// nothing to predict, and the full-res rebuild would be huge).
+	// Full reuses the cell grid rebuilt above; other presets rebuild the
+	// pixel grid with the shared height math, exactly as before.
+	est_flora, flora_lb := 0, 0
+	if flora && fw * fh <= MAX_PIXELS {
+		if preview_cancelled(cancel) {
+			return {}, false
+		}
+		if is_full {
+			if full_heights != nil && full_w > 0 {
+				fe := flora_estimate(
+					full_heights,
+					full_w,
+					full_h,
+					preset,
+					full_gran,
+					&cs,
+					bl_id,
+					write_owner,
+					flora_biome,
+					flora_seed,
+					flora_density,
+					cancel,
+				)
+				est_flora, flora_lb = fe.bricks, fe.line_bytes
+			}
+		} else {
+			// Exact full-res heights for the estimate: same source, dims and
+			// math as generate (shared finalize_heights), so the scatter sees
+			// the terrain it predicts. Load failures skip the flora part only.
+			fw_img: ImageRGBA
+			fw_ok := false
+			if (use_hm_override && hm_override.rgba != nil) {
+				// resize carries h16 (owned, full-res dims) — no aliasing.
+				fw_img = resize_image_rgba(hm_override, fw, fh)
+				fw_ok = fw_img.rgba != nil
+			} else {
+				fw_img, fw_ok = load_image_rgba(hm_path, i32(fw), i32(fh))
+			}
+			if fw_ok && fw_img.width == fw && fw_img.height == fh {
+				fh_f32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
+				finalize_heights_f32(fh_f32, max_z, f32(step), do_ground, preset, modter_size)
+				fh_heights := make([]int, len(fh_f32), context.temp_allocator)
+				for v, i in fh_f32 {
+					fh_heights[i] = int(math.round(f64(v)))
+				}
+				fe := flora_estimate(
+					fh_heights,
+					fw,
+					fh,
+					preset,
+					modter_size,
+					&cs,
+					bl_id,
+					write_owner,
+					flora_biome,
+					flora_seed,
+					flora_density,
+					cancel,
+				)
+				est_flora, flora_lb = fe.bricks, fe.line_bytes
+			}
+			if fw_img.rgba != nil {
+				delete(fw_img.rgba)
+			}
+			if fw_img.h16 != nil {
+				delete(fw_img.h16)
+			}
+		}
+	}
+	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
+	hb := header_bytes_for(est)
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c, raw = out_raw,

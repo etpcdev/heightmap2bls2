@@ -70,6 +70,14 @@ Put the add-on zips from the `addons/` folder into
 `Blockland/Add-Ons/` and enable them in game **before** loading a save that
 uses them, or the bricks will be missing.
 
+**ModTer Full** uses the whole ModTer family at once: the step is fixed at 10
+plates, the base cell is 4 studs, and larger bricks (up to 64x) are picked
+automatically wherever the terrain is uniform. The **Granularity** buttons
+(4/8/16/32/64) raise the base cell size, trading detail for a much lower brick
+count (16 or 32 is the usual sweet spot on big maps). The map's world size
+stays the same at every granularity. **ModTer Layered** keeps its per-cell
+stepped look.
+
 ---
 
 ## First steps / basic operation
