@@ -86,6 +86,11 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── gui.odin              ← App state, panel/header layout, presets UI, Generate
 │   │   ├── widgets.odin          ← immediate-mode widgets + theme + font helpers
 │   │   ├── paint.odin            ← height/biome brush engine, editor pane, undo
+│   │   ├── canvas.odin           ← canvas zoom/pan glue + heightmap overlay
+│   │   ├── numbox.odin           ← caret-editing numeric state (pure)
+│   │   ├── generate.odin         ← async Generate worker, overwrite guard, hints
+│   │   ├── help.odin             ← Help modal + status history
+│   │   ├── colorset_gen.odin     ← Colour-tab Gen colorset row
 │   │   ├── select.odin           ← selection + float engine (Rect/Ellipse/Lasso)
 │   │   ├── sel_height.odin       ← selection ops on the height grid
 │   │   ├── sel_colour.odin       ← selection ops on the colour grids
@@ -98,7 +103,10 @@ slopdev/heightmap2bls/            ← project root
 │   ├── utils/
 │   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
 │   │   ├── preview.odin          ← capped grid, estimates, stats, coverage, raw
+│   │   ├── canvas_view.odin      ← pure canvas screen<->image mapping
 │   │   ├── colorset.odin         ← flat + grouped (DIV columns) parsing
+│   │   ├── colorset_gen.odin     ← generate 55 curated + 9 sampled colours
+│   │   ├── modter_tile.odin      ← ModTer Full multi-size tiler
 │   │   ├── colormap.odin         ← cached nearest-RGBA mapping
 │   │   ├── heights.odin          ← resize_z / clamp_step / ground
 │   │   ├── heightmap.odin        ← heightmap_from_image_rgba (R/255)
@@ -114,7 +122,8 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── version.odin          ← VERSION file -> app_version()
 │   │   └── presets.odin          ← JSON Settings save/load/list/delete
 │   └── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
-├── heightmap2bls/                ← design notes (BIOME_LOGIC, COLORSET_GEN, DECISIONS)
+├── heightmap2bls/                ← design notes (BIOME_LOGIC, COLORSET_GEN,
+│                                    MODTER_TILING, CANVAS_VIEW, DECISIONS)
 ├── brickpacks/                   ← Blockland add-ons the non-default presets need
 │   ├── Brick_4n8brickH.zip       ← Mini preset (4x4/8x8 5brick)
 │   ├── Brick_4n8brickT.zip       ← MiniTall preset (4x4/8x8 30brick)
@@ -310,12 +319,19 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
   (`Brick_4n8brickH.zip` in `brickpacks/`); **miniterrain tall** `4x4 30brick`/
   `8x8 30brick` (`Brick_4n8brickT.zip`). ModTer presets need `Brick_ModTer_*.zip`.
   `shape` = [studsX, studsY, platesZ]; studs = pixel footprint.
+- **ModTer Full is a tiler, not a per-size cube preset** (`utils/modter_tile.odin`):
+  1 px = 4 studs at every granularity, the vertical quantum is fixed at 10 plates,
+  and Granularity 4..64 is the base cell / minimum footprint; larger bricks are
+  auto-merged wherever the surface is uniform. `--cell` is the Layered cell size
+  and the Full granularity alias. Layered keeps its per-cell step. The coverage
+  invariants and piece decode live in `heightmap2bls/MODTER_TILING.md`.
 
 ## 9. Code map (current state — the §3 tree is authoritative)
 
 - Conversion logic is GUI-independent pure `utils` procs (pipeline,
-  preview, colorset, colormap, heights, heightmap, bricks, bls_writer,
-  biome, procgen, flora, paths, png16, presets), so it is smoke-tested
+  preview, colorset, colorset_gen, colormap, canvas_view, heights,
+  heightmap, bricks, bls_writer, modter_tile, biome, procgen, flora, paths,
+  png16, presets), so it is smoke-tested
   headlessly through the CLI. `asset2bls/` is the brick-built prop/flora
   library used by the Flora post-process; it has no GUI or pipeline deps.
 - GUI state lives in `gui.App`; settings round-trip through

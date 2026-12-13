@@ -50,17 +50,19 @@ history and PR bodies.
 - [x] **Image editing tools** — shipped 2026-12-08 (`select.odin` +
   `sel_height`/`sel_colour`: Rect/Ellipse/Lasso, float move, cut/copy/paste,
   feather, Replace/Add/Sub/Inter, h16 preserved).
-- [ ] **Biome canvas helpers** (M, low priority): translucent heightmap
-  overlay on the Biome-layer canvas with a transparency slider (view-only,
-  never touches either grid; 0% = pure biome colours, 100% = heightmap),
-  plus canvas zoom for detail painting on large layers (strokes land on
-  the right pixels, overlay + brush ring track the zoom). Acceptance:
-  hand-painting biomes against landforms by eye is practical at 4033px.
+- [x] **Biome canvas helpers** — shipped 2026-12-13 (`utils/canvas_view.odin`,
+  `gui/canvas.odin`): heightmap overlay slider on both Colour canvases and
+  zoom/pan on the Height + Colour canvases, one mapping for painter,
+  strokes, brush ring and selection.
 - [x] **Biome terrain logic** (L) — shipped 2026-10-13 (feat/biome-logic)
 - [x] **Async biome painting** (M) — shipped 2026-10-13 (feat/async-biome)
 - [x] **Biome paint performance** (M) — shipped 2026-10-14 (feat/biome-perf, feat/png-fast)
 - [x] **Biome quality parity** (M) — shipped 2026-10-14 (feat/biome-parity)
 - [x] **Exotic world-gen environments** (L) — shipped 2026-10-14 (feat/exotic-worlds)
+- [x] **ModTer Full multi-size tiler** — shipped 2026-12-13
+  (`utils/modter_tile.odin`): whole ModTer family, fixed 10-plate step,
+  4-stud base cell, larger bricks auto-merged, granularity 4..64; coverage
+  proof + non-Full byte parity.
 - [x] **Flora & rocks generator** — shipped 2026-12-08 (`asset2bls/`, Flora
   tab, density + preview estimate; per-biome tuning tracked below).
 - [x] **Cross-platform Linux/Windows builds** — shipped 2026-12-08: native
@@ -68,18 +70,15 @@ history and PR bodies.
   static single exe), byte-identical parity under wine, Windows smoke and
   in-game load verified.
 - [x] **Headless CLI API coverage** (M) — shipped 2026-10-13 (feat/cli)
-- [ ] **Colorset generation** (M, spec: `heightmap2bls/COLORSET_GEN.md`):
-  derive a Blockland-compatible colorset with 55 fixed optimal colours
-  (nature + general builds) plus 9 free slots filled by sampling the
-  biome for its 9 most useful colours, behind a button in the editor.
-  Acceptance: 64-entry file loads in-game and the save maps cleanly
-  against it.
+- [x] **Colorset generation** — shipped 2026-12-13: 55 curated + 9 sampled
+  colours (`utils/colorset_gen.odin`), Colour-tab Gen row with Save-As,
+  `hm2bls-cli colorset`. In-game load still to be confirmed by the user.
 
 ### Hotfixes (regressions — fix before polish)
 - [x] **Step-variable regression from flora merge** — closed 2026-12-13:
   user confirmed resolved. It was never reproducible headlessly (48-cell
   sweep byte-identical to the pre-flora commit, preview honoured Step).
-- [ ] **Per-biome flora placement tuning** (M): flora rules are global
+- [ ] **Per-biome flora placement tuning** (M, in progress 2026-12-13): flora rules are global
   today, so nonsense placements slip through (e.g. trees on waterbed
   sand) — gate each asset class per biome by habitat (no trees on
   submerged/shore sand, no cacti in snow, etc.). Acceptance: a sweep
@@ -95,36 +94,19 @@ history and PR bodies.
   `scripts/release.sh` (RC/final, add-ons in artifacts and as standalone assets).
 - [x] **CLI reference** — shipped 2026-12-08 (`docs/cli.md` covers every
   subcommand/flag incl. `--times`, `--settings`, flora; matches `--help`).
-- [ ] **In-app help panel** (S): own Help button opening a modal
-  panel/tab (Quick start, Tabs, Shortcuts, Selection-float workflow,
-  Troubleshooting), no extra floating labels. Acceptance: all
-  shortcuts + workflows discoverable without reading source.
-- [ ] **Tab through map-settings numerics** (S): `Tab`/`Shift+Tab`
-  cycles Width→Length→MaxH→Step→BL_ID with type-immediately focus.
-  Acceptance: type width, hit Tab, type length, no mouse.
-- [ ] **Focus ring for Tab nav** (S): visible outline on the focused
-  numeric box. Acceptance: keyboard position always obvious in-app.
-- [ ] **Dropdown keyboard nav** (S): arrows + Enter/Esc drive Theme /
-  preset / biome pickers. Acceptance: full selection without a mouse.
+- [x] **In-app help panel** — shipped 2026-12-13 (`gui/help.odin`, F1/Help).
+- [x] **Tab through map-settings numerics** — shipped 2026-12-13.
+- [x] **Focus ring for Tab nav** — shipped 2026-12-13.
+- [x] **Dropdown keyboard nav** — shipped 2026-12-13 (preset + theme grid).
 - [x] **File-dialog auto-detect** — shipped 2026-12-08 (#18): zenity/qarma/
   kdialog per `XDG_CURRENT_DESKTOP`, Win32 dialogs, typed-path fallback.
-- [ ] **Contextual button colours** (S): buttons change colour where it
-  matters — Generate green when ready / grey when preflight fails,
-  Cancel + destructive actions red while armed, active tool
-  highlighted. Acceptance: state readable by colour alone in-app.
-- [ ] **Destructive-action confirms** (S): Clear/Reset/Delete preset
-  need a two-press arm. Acceptance: no one-press data loss in-app.
-- [ ] **Output-overwrite guard** (S): Generate warns when `map.bls`
-  exists and is newer than inputs. Acceptance: clobbering needs a
-  second press.
-- [ ] **Generate progress + cancel** (S): Generate gains the same
-  Cancel + busy status treatment biome/voxel jobs have. Acceptance:
-  long gens abort cleanly mid-run.
-- [ ] **Status history** (S): last ~5 status lines kept in the Help
-  panel. Acceptance: an error survives the next action.
-- [ ] **First-run defaults check** (S): missing Blockland roots explain
-  where to point, not just red text. Acceptance: fresh install
-  recovers without source knowledge.
+- [x] **Contextual button colours** — shipped 2026-12-13.
+- [x] **Destructive-action confirms** — shipped 2026-12-13 (5 s two-press arms).
+- [x] **Output-overwrite guard** — shipped 2026-12-13 (second press, own writes exempt).
+- [x] **Generate progress + cancel** — shipped 2026-12-13 (worker thread,
+  cooperative cancel, nothing written on abort).
+- [x] **Status history** — shipped 2026-12-13 (last 5 lines in Help).
+- [x] **First-run defaults check** — shipped 2026-12-13 (named missing file/root + where to point).
 
 ## Explicitly dropped (do not re-propose)
 
