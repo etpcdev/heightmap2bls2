@@ -117,8 +117,11 @@ colorset_gen_save :: proc(app: ^App) {
 	wrote := hm.colorset_write(target, colours[:])
 
 	if wrote {
+		// Clone before freeing: when the box path was used as-is, `target`
+		// aliases app.cs_gen_path and deleting first would clone freed memory.
+		fresh := strings.clone(target)
 		delete(app.cs_gen_path)
-		app.cs_gen_path = strings.clone(target)
+		app.cs_gen_path = fresh
 		app.cs_gen_cursor = len(app.cs_gen_path)
 		// Loaded colourset row untouched on purpose (see header note); the
 		// status names the file so the user can point the row at it.
