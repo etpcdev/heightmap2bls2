@@ -485,7 +485,6 @@ modter_tile :: proc(
 	// amount so a 1M-cell map does not allocate a 70 MB scratch buffer.
 	pieces := make([dynamic]Modter_Piece, 0, min(w*h, 4096))
 
-
 	base_flat_class :: proc(size, hv: int) -> (cls: int, rise: int) {
 		c := modter_flat_class_of(size, modter_step(size), modter_unit(size), hv)
 		return c, modter_corner_rise(size, c)
@@ -514,9 +513,6 @@ modter_tile :: proc(
 	for k := 16; k >= 2; k >>= 1 {
 		size := k * g
 		if size > MODTER_MAX_SIZE {
-			continue
-		}
-		if size % g != 0 {
 			continue
 		}
 		for row := 0; row + k <= h; row += k {
