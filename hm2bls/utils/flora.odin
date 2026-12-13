@@ -7,6 +7,12 @@ import a2b "../asset2bls"
 // finished terrain right after the emit loop. Assets are fitted to the
 // height grid (rest exactly on the surface, never overlapping the terrain),
 // snapped to the host colorset and written as regular brick lines.
+//
+// Placement goes through the habitat rules in habitat.odin: a biome's layer
+// lists say WHAT grows there, the habitat table says WHERE (waterbed / shore
+// / land, plus per-biome refusals), so e.g. no tree anchors in a lake.
+// flora_scatter below is the vendored scatter plus that gate; everything else
+// here (fit, surface proof, estimate) is unchanged by it.
 
 // Out-of-map studs report this surface height so any asset overhanging the
 // map edge fails its fit (relief / clearance) and is skipped.
@@ -30,6 +36,19 @@ Flora_Ctx :: struct {
 	// Optional out: placed bricks dipping below the terrain surface
 	// (should always stay 0; see the check at the end of flora_emit).
 	surface_violations: ^int,
+	// Optional out: one record per placed asset (kind, anchor, habitat
+	// context), collected only when non-nil. The CLI's floracheck sweep reads
+	// it to prove the habitat gates; Generate leaves it nil (no cost).
+	placements: ^[dynamic]Flora_Placement,
+}
+
+// Flora_Placement is one placed asset as the habitat gate saw it.
+Flora_Placement :: struct {
+	kind:    a2b.Asset_Kind,
+	class:   Flora_Class,
+	at:      [2]i32, // anchor stud column
+	terrain: Flora_Terrain, // local context under the anchor
+	bricks:  int, // brick lines the asset contributed
 }
 
 // flora_seed derives the scatter seed from a host seed (paint-seed pattern).
@@ -98,22 +117,23 @@ flora_colorset :: proc(cs: ^Colorset) -> a2b.Colorset {
 }
 
 // flora_scatter_begin builds the shared scatter context (colorset table,
-// options, terrain procs, seeded asset cache) from a Flora_Ctx. Both
-// flora_emit (whole map) and flora_estimate (sample windows) go through
-// here so the estimate runs the REAL biome_scatter path, not a model of
-// it. The returned struct borrows ctx memory (heights/sloped/cs); the
-// caller must keep those alive until flora_scatter_end.
+// options, terrain procs, seeded asset cache, habitat water table) from a
+// Flora_Ctx. Both flora_emit (whole map) and flora_estimate (sample windows)
+// go through here so the estimate runs the REAL scatter path, not a model of
+// it. The returned struct borrows ctx memory (heights/sloped/cs); the caller
+// must keep those alive until flora_scatter_end.
 Flora_Scatter :: struct {
 	c:       Flora_Ctx,
 	acs:     a2b.Colorset,
 	opts:    a2b.Generate_Options,
 	terrain: a2b.Terrain,
 	cache:   a2b.Asset_Cache,
+	habitat: Flora_Habitat,
 }
 
 // flora_scatter_begin fills a caller-owned Flora_Scatter in place (NOT
-// returned by value: opts/terrain hold pointers into the struct itself,
-// so a by-value copy would leave them dangling at the old frame).
+// returned by value: opts/terrain/habitat hold pointers into the struct
+// itself, so a by-value copy would leave them dangling at the old frame).
 flora_scatter_begin :: proc(fs: ^Flora_Scatter, ctx: Flora_Ctx) {
 	fs.c = ctx
 	fs.acs = flora_colorset(ctx.cs)
@@ -124,6 +144,7 @@ flora_scatter_begin :: proc(fs: ^Flora_Scatter, ctx: Flora_Ctx) {
 		allow = flora_allow,
 		user = &fs.c,
 	}
+	fs.habitat = flora_habitat_init(&fs.c)
 	a2b.cache_init(&fs.cache, ctx.seed)
 }
 
@@ -184,6 +205,101 @@ flora_shapes :: proc(preset: Brick_Preset, modter_size: int) -> (shape_x, shape_
 	return shape_x, shape_z, preset == .ModTerFull
 }
 
+// flora_scatter mirrors a2b.spec_scatter (vendored asset2bls) step for step,
+// with the habitat gate inserted at the one point where it cannot shift the
+// scatter stream: after every draw of a sample. With all-allow rules the
+// output is byte-identical to the vendored scatter (proven by floracheck),
+// so habitat gating only ever removes placements — the per-seed subset of
+// kept placements is unchanged.
+//
+// Why a copy at all: asset2bls is vendored (VENDORED.md, no host edits) and
+// its scatter takes no per-asset hook — the terrain callbacks it offers see a
+// cell, never the asset kind chosen for it. The habitat rules are the host's
+// terrain knowledge, so they live here, next to the scatter they gate.
+flora_scatter :: proc(
+	fs: ^Flora_Scatter,
+	save: ^a2b.Save,
+	occ: ^a2b.Occupancy,
+	biome: a2b.Biome,
+	lo, hi: [2]i32,
+	seed: u64,
+	density: f32,
+) -> (placed: int) {
+	spec := &a2b.BIOMES[biome]
+	r := a2b.rng_make(seed, 99)
+	thin := a2b.rng_make(seed, 100) // global density stream: never shifts r
+	keep := a2b.rng_make(seed, 101) // habitat density scale stream
+	size := [2]f32{f32(hi.x - lo.x), f32(hi.y - lo.y)}
+	for layer in a2b.Biome_Layer {
+		spacing := layer == .Large ? spec.large_spacing : spec.small_spacing
+		chance := layer == .Large ? spec.large_density : spec.small_density
+		entries := layer == .Large ? spec.large : spec.small
+		pts := a2b.poisson_disk(&r, size.x, size.y, spacing, 30, context.temp_allocator)
+		for pt in pts {
+			if !a2b.rng_chance(&r, chance) {
+				continue
+			}
+			at := [2]i32{lo.x + i32(pt.x), lo.y + i32(pt.y)}
+			asset_seed := a2b.rng_u64(&r)
+			idx, o, ok := a2b.spec_roll(spec, layer, asset_seed, fs.opts, a2b.NEUTRAL_ENVIRONMENT)
+			if !ok {
+				continue
+			}
+			variant := a2b.rng_int(&r, 0, fs.cache.variants)
+			turns := a2b.rng_int(&r, 0, 4)
+			// every RNG draw of the sample happens before the masks, so
+			// masking never shifts the stream
+			if density < 1 && !a2b.rng_chance(&thin, density) {
+				continue
+			}
+			if fs.terrain.allow != nil && !fs.terrain.allow(at.x, at.y, fs.terrain.user) {
+				continue
+			}
+			entry := entries[idx]
+			attrs := a2b.DEFAULT_ATTRIBUTES
+			if rolled, has := o.attrs.?; has {
+				attrs = rolled
+			}
+			allowed, scale := flora_habitat_verdict(&fs.habitat, biome, entry.kind, attrs, at)
+			if !allowed {
+				continue
+			}
+			if scale < 1 && !a2b.rng_chance(&keep, scale) {
+				continue
+			}
+			a := a2b.asset_clone(
+				a2b.cache_get(&fs.cache, spec, layer, idx, a2b.quantize_attributes(attrs, fs.cache.levels), variant, fs.opts),
+			)
+			a2b.asset_rotate(&a, turns)
+			f := a2b.fit_asset(&a, entry.kind, at, fs.terrain)
+			fitted := a2b.fit_ok(f)
+			a2b.conform_asset(&a, at, f, fs.terrain) // no-op unless Adapted
+			origin := a2b.Cell{at.x, at.y, f.z}
+			// keep every brick inside the rectangle
+			inside := at.x + a.bounds_min.x >= lo.x && at.y + a.bounds_min.y >= lo.y && at.x + a.bounds_max.x <= hi.x && at.y + a.bounds_max.y <= hi.y
+			if fitted && inside && a2b.occupancy_fits_asset(occ, &a, origin) {
+				a2b.occupancy_add_asset(occ, &a, origin)
+				a2b.save_add_asset(save, &a, origin)
+				placed += 1
+				if fs.c.placements != nil {
+					append(
+						fs.c.placements,
+						Flora_Placement {
+							kind = entry.kind,
+							class = FLORA_CLASS[entry.kind],
+							at = at,
+							terrain = flora_terrain_at(&fs.habitat, at.x, at.y),
+							bricks = len(a.bricks),
+						},
+					)
+				}
+			}
+			a2b.asset_destroy(&a)
+		}
+	}
+	return placed
+}
+
 // flora_emit scatters one biome over the whole map rectangle and appends the
 // resulting bricks to `bb` as host brick lines (own colorFx/shapeFx and
 // raycast/collision/render flags; small plants are no-collide). Returns the
@@ -207,7 +323,7 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	defer a2b.save_destroy(&s)
 
 	hi := [2]i32{i32(fs.c.w * fs.c.shape_x), i32(fs.c.h * fs.c.shape_x)}
-	a2b.biome_scatter(&s, &occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.opts, 0, nil, nil, nil, &fs.terrain, &fs.cache, fs.c.density)
+	flora_scatter(&fs, &s, &occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.c.density)
 
 	// Surface check: every flora brick must rest at or above the terrain
 	// surface of every cell it covers (modTer slope add-ons are invisible
@@ -254,11 +370,11 @@ Flora_Estimate :: struct {
 }
 
 // flora_estimate predicts the full-map flora brick count by running the
-// REAL biome_scatter (same biome, seed, density, Asset_Cache behaviour
-// and terrain fit as flora_emit) over full-resolution FINAL heights
-// (finalize_heights applied, identical to what generate scatters on):
-// whole map when small, else deterministic sample windows extrapolated
-// by area.
+// REAL flora_scatter (same biome, seed, density, Asset_Cache behaviour,
+// terrain fit and habitat rules as flora_emit) over full-resolution FINAL
+// heights (finalize_heights applied, identical to what generate scatters
+// on): whole map when small, else deterministic sample windows
+// extrapolated by area.
 //
 // Why exact heights instead of upsampling the preview grid: the preview
 // grid is a 2x-downsampled smoothing, and small flora fits on 0-1 plate
@@ -350,7 +466,7 @@ flora_estimate :: proc(
 		s: a2b.Save
 		a2b.save_init(&s, fs.acs)
 		defer a2b.save_destroy(&s)
-		a2b.biome_scatter(&s, &occ, a2b.Biome(biome), [2]i32{0, 0}, [2]i32{map_w, map_h}, seed, fs.opts, 0, nil, nil, nil, &fs.terrain, &fs.cache, ctx.density)
+		flora_scatter(&fs, &s, &occ, a2b.Biome(biome), [2]i32{0, 0}, [2]i32{map_w, map_h}, seed, ctx.density)
 		byte_sum := 0
 		for b in s.bricks {
 			byte_sum += flora_brick_line_len(b, bl_id, write_owner)
@@ -390,7 +506,7 @@ flora_estimate :: proc(
 			a2b.occupancy_init(&occ)
 			s: a2b.Save
 			a2b.save_init(&s, fs.acs)
-			a2b.biome_scatter(&s, &occ, a2b.Biome(biome), lo, hi, seed_w, fs.opts, 0, nil, nil, nil, &fs.terrain, &fs.cache, ctx.density)
+			flora_scatter(&fs, &s, &occ, a2b.Biome(biome), lo, hi, seed_w, ctx.density)
 			for b in s.bricks {
 				sz := a2b.brick_size(b)
 				if b.pos.x >= core[0] && b.pos.y >= core[1] &&

@@ -471,7 +471,7 @@ preview_compute :: proc(
 	est := top + fill + back
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
-	// Flora estimate (live preview): real biome_scatter over exact
+	// Flora estimate (live preview): the real flora scatter over exact
 	// full-res heights, whole map when small else sampled windows
 	// extrapolated by area. Skipped entirely when flora is off (est_flora
 	// stays 0, so the terrain estimate reads exactly as before), and when
