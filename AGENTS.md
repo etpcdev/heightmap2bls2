@@ -98,7 +98,8 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── dialog.odin           ← native file/folder dialogs (auto-detected: zenity/qarma/kdialog on Linux, Win32 on Windows)
 │   │   ├── dialog_windows.odin   ← Win32 GetOpenFileName/GetSaveFileName/SHBrowseForFolder
 │   │   └── font.odin             ← system monospace lookup + load
-│   ├── cli/main.odin             ← headless driver: gen / make / paint / biomes
+│   ├── cli/main.odin             ← headless driver: gen / make / paint / biomes / colorset
+│   ├── cli/floracheck.odin       ← flora habitat acceptance sweep
 │   ├── asset2bls/                ← procedural props & flora built from bricks
 │   ├── utils/
 │   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
@@ -118,12 +119,14 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── biome.odin            ← 28 palettes + companions + classify + RNG
 │   │   ├── procgen.odin          ← procedural height/biome generation (Make tab)
 │   │   ├── flora.odin            ← flora scatter params/placement
+│   │   ├── habitat.odin          ← per-biome/asset habitat rules
 │   │   ├── paths.odin            ← per-user presets/output paths + env override
 │   │   ├── version.odin          ← VERSION file -> app_version()
 │   │   └── presets.odin          ← JSON Settings save/load/list/delete
 │   └── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
 ├── heightmap2bls/                ← design notes (BIOME_LOGIC, COLORSET_GEN,
-│                                    MODTER_TILING, CANVAS_VIEW, DECISIONS)
+│                                    MODTER_TILING, CANVAS_VIEW, FLORA_HABITAT,
+│                                    DECISIONS)
 ├── brickpacks/                   ← Blockland add-ons the non-default presets need
 │   ├── Brick_4n8brickH.zip       ← Mini preset (4x4/8x8 5brick)
 │   ├── Brick_4n8brickT.zip       ← MiniTall preset (4x4/8x8 30brick)
@@ -330,8 +333,8 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
 
 - Conversion logic is GUI-independent pure `utils` procs (pipeline,
   preview, colorset, colorset_gen, colormap, canvas_view, heights,
-  heightmap, bricks, bls_writer, modter_tile, biome, procgen, flora, paths,
-  png16, presets), so it is smoke-tested
+  heightmap, bricks, bls_writer, modter_tile, biome, procgen, flora,
+  habitat, paths, png16, presets), so it is smoke-tested
   headlessly through the CLI. `asset2bls/` is the brick-built prop/flora
   library used by the Flora post-process; it has no GUI or pipeline deps.
 - GUI state lives in `gui.App`; settings round-trip through

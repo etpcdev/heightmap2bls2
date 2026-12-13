@@ -251,6 +251,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
+	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
@@ -264,6 +265,7 @@ usage :: proc() {
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
+	fmt.println("floracheck options: --size N (160)  --seed N (1234)  --z N (300)  --cs S (shipped default)")
 	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (3)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
@@ -876,6 +878,17 @@ main :: proc() {
 		os.exit(0)
 	case "biomes":
 		os.exit(run_biomes())
+	case "floracheck":
+		// Own defaults (small sweep map); the shared flag parser covers
+		// --size/--seed/--z/--cs and rejects typos like everywhere else.
+		o := default_opts()
+		o.proc_size = FLORA_SWEEP_SIZE
+		o.proc_seed = FLORA_SWEEP_SEED
+		o.max_z = 300
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_floracheck(o))
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {
