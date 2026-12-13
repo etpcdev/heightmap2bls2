@@ -481,7 +481,9 @@ modter_tile :: proc(
 	for i in 0 ..< len(owner) {
 		owner[i] = 0
 	}
-	pieces := make([dynamic]Modter_Piece, 0, max(16, w*h))
+	// Growable: one piece per cell at worst, but reserve only a modest
+	// amount so a 1M-cell map does not allocate a 70 MB scratch buffer.
+	pieces := make([dynamic]Modter_Piece, 0, min(w*h, 4096))
 
 
 	base_flat_class :: proc(size, hv: int) -> (cls: int, rise: int) {

@@ -947,7 +947,7 @@ frame :: proc(app: ^App) {
 			g := hm.modter_gran_valid(app.modter_gran)
 			draw_label(
 				fmt.tprintf(
-					"Step fixed: %d plates (4x cube) | gran %dx = %d px/cell",
+					"Step %d plates | gran %dx = %d px/cell",
 					hm.MODTER_QUANTUM,
 					g,
 					hm.modter_gran_scale(g),

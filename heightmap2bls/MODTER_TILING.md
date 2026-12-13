@@ -162,6 +162,18 @@ a quantized height always has *some* class whose rise is ≤ `h`, and fillers st
 cubes fall back to `Full` (the remainder class does not exist) — that only makes the
 piece's bottom deeper, never higher, so it cannot open a hole.
 
+**The 5-plate ("1/2h at 4x", "1/4h at 8x") rule.** The quantum is 10 plates, so every
+surface sits on a 10-plate grid and a *5-plate step between two surfaces cannot occur*.
+The half-height and quarter-height classes are therefore used as **piece heights** (a
+class whose rise matches the drop/remainder the 10-plate grid produces), never as a
+sub-quantum surface offset: at 4x the only classes are 5 and 10, and the tiler only ever
+asks for the class that equals `h mod 10` (= 0 → `Full`) or a ramp rise that equals a
+multiple of 10 — so a 4x half-piece appears only where a 5-plate *rise* is asked for,
+which the 10-plate grid never does. In practice: 4x emits full cubes and full ramps;
+8x emits full + 1/2h; 16x emits all four classes; 32x/64x emit the classes whose rise is
+a multiple of 10. Nothing is emitted that would need a 5-plate surface offset, so no
+hole can appear from the coarser quantum.
+
 Surface model (unchanged from the current Full build, and it is what makes "never below
 plate 0" provable): `heights[]` holds *surface* levels; every piece hangs *below* its
 surface; the field is grounded and then lifted by `H(G)`, so the lowest surface sits
@@ -241,17 +253,85 @@ the risk is bookkeeping, not new geometry.
 
 ---
 
-## 7. Verification plan
+## 7. What landed, and how it was proved
 
-* Coverage harness (`/tmp` `.tmp_*` program, deleted before the final commit): for flat,
-  single-step, ramp, convex, concave, steep-cliff, noise and map-edge heightfields at
-  every `G`, assert (a) every cell is covered by exactly one top piece footprint,
-  (b) no two top pieces overlap, (c) no piece bottom < 0, (d) every emitted filler top
-  meets the piece above it, (e) determinism (two runs, byte-identical save).
-* CLI on a real map at every `G`: brick counts must fall monotonically, and
-  `scripts/savecheck.sh` must pass on each output.
-* Preview estimate must track the emitted count (§ pipeline/preview share
-  `modter_tile`).
+Implemented in `hm2bls/utils/modter_tile.odin` (this note's §3–§6 are the spec it
+follows). Wiring: `pipeline.odin` (emit + guard), `preview.odin` (mesh grid, exact
+estimate, flora), `flora.odin` (slope mask + cell footprint), `gui/gui.odin`
+(Granularity row), `gui/preview3d.odin` (mesh pitch), `cli/main.odin` (`--gran`,
+`--cell` kept as an alias), `utils/presets.odin` (`modter_gran`, load-compatible).
+
+### 7.1 Coverage proof (temporary harness, deleted before hand-off)
+
+Ten synthetic heightfields — flat, single step, axis slope, diagonal slope, convex
+plateau, concave pit, hard cliff, two-octave noise, border steps, lone column — at
+33×27 cells (odd, so the last row/column is partial), for every granularity 4/8/16/32/64,
+with gapfill on and off. Asserted per piece: footprint in bounds and aligned, size =
+span·gran, the brick ships (`uiName` non-empty, `shape_z == rise`), `pbot ≥ 0`, every
+filler rung `≥ 0`, the piece top equals the highest surface it covers, cube blocks are
+single-level, ramp toes land on a neighbour surface at exactly the toe plane; per grid:
+every cell owned by exactly one piece, `plan.bricks` equals the emitted line count, the
+filler ladder reaches the footprint ring, and two runs produce identical plans. Result:
+
+```
+$ odin run hm2bls/tmp_cover      (harness removed afterwards)
+merged cubes    508  merged ramps     57  base pieces  11576   (gran 4)
+merged cubes    154  merged ramps     20  base pieces   3380   (gran 8)
+merged cubes     30  merged ramps      6  base pieces   1044   (gran 16)
+merged cubes     16  merged ramps      0  base pieces    336   (gran 32)
+merged cubes      0  merged ramps      0  base pieces    120   (gran 64)
+COVERAGE PROOF PASSED
+```
+
+(The merge counters exist so the proof cannot pass vacuously: both merge paths are
+exercised.)
+
+### 7.2 Real maps: brick counts by granularity
+
+`hm2bls-cli make --w 256 --l 256 --z 300 --preset full --gran N --size 256 --seed 7`
+(procedural Grasslands, same terrain at every granularity):
+
+| gran | bricks | cells | notes |
+|---|---|---|---|
+| 4 | 86 698 | 65 536 | 1 px/cell, every drop is a full 4x ramp |
+| 8 | 22 819 | 16 384 | |
+| 16 | 5 855 | 4 096 | |
+| 32 | 1 369 | 1 024 | |
+| 64 | 320 | 256 | 5.6 bricks per 1000 |
+
+`scripts/savecheck.sh` passes 7/7 on all five (`Linecount` == counted lines, CRLF, 64
+palette lines, 12 fields per brick). Same inputs → byte-identical saves at every
+granularity (`cmp` on two runs: identical, sha256 prefix 738a55e8…, 7b1677db…,
+e4674799…, 01e103bc…, 77c2b341…).
+
+512×512 at gran 4 (249 359 bricks, 15 MB): emit 1.6 s, savecheck clean.
+
+### 7.3 Preview / flora parity
+
+The preview's estimate is not an approximation for Full any more: it rebuilds the
+full-res cell grid (same reduction, same tiler, same colour mode) and reports the
+tiler's own counts. Measured against the emitted save on a 256² procedural map:
+
+```
+  gran 4   actual   88200  estimate   88200  (+0.0%)  pieces 60802 fill 27311 back 87
+  gran 8   actual   23288  estimate   23288  (+0.0%)  pieces 15802 fill  7422 back 64
+  gran 16  actual    5920  estimate    5920  (+0.0%)  pieces  4033 fill  1869 back 18
+  gran 32  actual    1389  estimate    1389  (+0.0%)  pieces  1021 fill   365 back  3
+  gran 64  actual     317  estimate     317  (+0.0%)  pieces   256 fill    60 back  1
+```
+
+### 7.4 No regression on the other presets
+
+`default`, `mini`, `minitall` and `layered` (cells 4/8/16, with and without flora) are
+**byte-identical** to the pre-change build: `cmp` against a CLI built from the commit
+before this work, 12/12 identical, plus `layered+flora` identical.
+
+### 7.5 GUI
+
+Xvfb smoke run: the Full preset shows "Step 10 plates | gran 16x = 4 px/cell", the
+Granularity row (4x…64x) with the selected cell, and a terrain mesh; Ctrl+G wrote a
+save whose brick count matched the on-screen estimate exactly (64 bricks, 6.5 KiB,
+`savecheck` clean). Layered keeps its "Cell size" row and the wedge toggle.
 
 ---
 
@@ -259,11 +339,20 @@ the risk is bookkeeping, not new geometry.
 
 1. **Diagonal slopes stay cubes.** A cell with one lower *diagonal* neighbour keeps a
    cube; `CA` (diagonal chamfer) is the right piece but its flank/landing conditions
-   need an in-game test before it can be trusted. This is the single biggest remaining
-   source of "jagged" looks on diagonal hillsides.
-2. **Unrampable drops.** A drop that is not a class (30 plates at 8x with the 10-plate
-   quantum, anything > 2H) is a vertical face. Coarser granularity makes these rarer
-   (4x: every drop is a full ramp; 8x: 10/20/40 of 10/20/30/40).
+   need an in-game test before it can be trusted: its surface meets the shared edge at a
+   point height, so "flank at or above the toe" is not provably sealing the way a ramp's
+   flat flank face is. This is the single biggest remaining source of "jagged" looks on
+   diagonal hillsides, and the top candidate for a follow-up branch (with an in-game
+   load test, not just the structural proof).
+2. **Unrampable drops.** A drop that is not a class is a vertical face: at 8x with the
+   fixed 10-plate quantum, 10/20/40-plate drops ramp but 30 does not (the pack has no
+   30-plate class). 4x is the smoothest because every drop there is exactly one class.
 3. **`CD` and the inverse family** stay unused (§2), documented rather than wired.
-4. Flora scales with the base cell (`shape_x = G`), so a coarse build scatters fewer,
-   larger footprints over the same world rectangle — counts change with `G` by design.
+4. **Flora scale.** Flora scatters on the cell grid (`shape_x = G`), so a coarse build
+   has fewer, larger footprints over the same world rectangle — counts change with `G`
+   by design.
+5. **Bookkeeping for the main agent** (not done here, out of this branch's scope):
+   `docs/cli.md` needs `--gran` (+ the `--cell` alias note), `README.md`'s preset
+   section needs "Full = granularity, smooth", `ROADMAP.md` needs the done line, and
+   `AGENTS.md` §3/§8 should list `utils/modter_tile.odin` and the new Full semantics
+   (no per-size step, 1 px = 4 studs, granularity = base cell).
