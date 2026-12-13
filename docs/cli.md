@@ -28,6 +28,13 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   same `--theme/--size/--seed/--scale/--octaves/--erosion/--sea` knobs as
   `make`). Deterministic; prints fixed/sampled/theme-fill counts. Exit 0 ok,
   1 write/load failure, 2 usage (missing `--out`, unknown theme).
+- `floracheck [--size N] [--seed N] [--cs S] [--z N]` — flora habitat
+  acceptance sweep over all 38 biome ids on generated Make-tab terrain:
+  no tree-class asset on waterbed/shore sand, gated land counts equal the
+  ungated same-seed run, biome denies hold (no cactus in frost, no living
+  conifer in dry), reruns identical, preview estimate == save on the
+  whole-map path, zero surface violations. Default 160x160, seed 1234;
+  exits 1 if any biome fails.
 - `paint --hm H --out PNG [--theme NAME] [--seed N] [--times]` — heightmap
   straight to colormap PNG (biome-paint benchmark/inspection; default seed
   = fixed Auto-biome seed). `biomes` lists the 28 theme names + indices.

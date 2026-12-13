@@ -107,7 +107,7 @@ The **Editor** button docks the paint column with four tabs:
 - **Make** — generate a complete map procedurally: theme, seed, scale,
   roughness, erosion and sea level, then tweak it by hand.
 - **Flora** — scatter trees and rocks on the finished terrain, with a density
-  slider.
+  slider; per-biome habitat rules keep trees off the waterbed and shore sand.
 
 On the Height and Colour tabs, the selection tools (Rect, Ellipse, Lasso)
 select regions with copy/cut/paste, floating move and feather, plus

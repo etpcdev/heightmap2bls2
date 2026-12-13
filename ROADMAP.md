@@ -78,12 +78,14 @@ history and PR bodies.
 - [x] **Step-variable regression from flora merge** — closed 2026-12-13:
   user confirmed resolved. It was never reproducible headlessly (48-cell
   sweep byte-identical to the pre-flora commit, preview honoured Step).
-- [ ] **Per-biome flora placement tuning** (M, in progress 2026-12-13): flora rules are global
-  today, so nonsense placements slip through (e.g. trees on waterbed
-  sand) — gate each asset class per biome by habitat (no trees on
-  submerged/shore sand, no cacti in snow, etc.). Acceptance: a sweep
-  over all biomes shows zero trees on waterbed sand with land forests
-  intact.
+- [x] **Per-biome flora habitat** — shipped 2026-12-13 (`utils/habitat.odin`,
+  `floracheck`): asset classes gated per waterbed/shore/land + biome denies
+  (no trees on submerged/shore sand, no cactus in frost, no living conifer
+  in dry); sweep proves zero waterbed/shore trees with land counts unchanged.
+- [ ] **Sampled flora estimate overlap** (S, pre-existing): for maps under
+  384 studs the 3x3 estimate windows overlap, so the predicted flora count
+  can be ~44% low (257x257 measured 869 vs 1550). Whole-map path is exact.
+  Fix the window stride/whole-map switch in `utils/flora.odin`.
 
 ### Product polish — end-user release (agreed 2026-10-14; docs first, then input QOL, then safety/feedback)
 - [x] **End-user usage guide** — shipped 2026-12-08: `README.md` (download,
