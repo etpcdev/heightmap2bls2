@@ -10,6 +10,7 @@ hm2bls/presets/
 # AGENTS.md or in hm2bls/ and are never committed)
 hm2bls/hm2bls
 hm2bls/hm2bls-cli
+hm2bls/hm2bls-gui
 hm2bls_test
 smoke_bin
 hmtest_bin
