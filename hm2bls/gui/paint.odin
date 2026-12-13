@@ -519,6 +519,11 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	valid := px >= 0 && py >= 0 && px < app.cm_img.width && py < app.cm_img.height
 
 	if ui.mouse_clicked && valid {
+		if app.gen_busy {
+			app.status = "generation running (Cancel first)"
+			app.status_ok = false
+			return
+		}
 		biome_begin_stroke(app)
 		app.cm_painting = true
 		app.cm_last_x = px
@@ -599,6 +604,11 @@ Biome_Job :: struct {
 // The sync prelude (validation, undo snapshot) matches the old
 // synchronous apply exactly; only the paint itself went async.
 biome_launch :: proc(app: ^App, kind: Biome_Kind) {
+	if app.gen_busy {
+		app.status = "generation running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	w, h := app.hm_img.width, app.hm_img.height
 	if w <= 0 || h <= 0 {
 		return
@@ -743,6 +753,11 @@ biome_finish :: proc(app: ^App) {
 // via the single backup. Deterministic: fixed seed, same heights in.
 // Async: returns immediately; the worker commits on completion.
 autobiome_apply :: proc(app: ^App) {
+	if app.gen_busy {
+		app.status = "generation running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	if app.hm_img.rgba == nil {
 		app.status = "auto-biome needs a heightmap"
 		app.status_ok = false
@@ -789,6 +804,11 @@ paint_reload_texture :: proc(app: ^App) {
 // are undoable (one snapshot per layer). Deterministic: the same
 // settings always yield the same grids (byte-identical saves).
 procgen_apply :: proc(app: ^App) {
+	if app.gen_busy {
+		app.status = "generation running (Cancel first)"
+		app.status_ok = false
+		return
+	}
 	if app.bm_busy {
 		app.status = "biome paint already running (Cancel first)"
 		app.status_ok = false
@@ -856,15 +876,41 @@ biome_menu_rect :: proc(app: ^App) -> Rect {
 }
 
 // biome_menu_draw renders the theme list last (on top).
-// Selecting sets the shared theme (Colour tab grid mirrors it).
+// Selecting sets the shared theme (Colour tab grid mirrors it). Keyboard:
+// arrows move the highlight (2-column grid: Up/Down step a row, Left/Right a
+// column), Enter picks, Esc closes (frame handles Esc).
 biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 	r := biome_menu_rect(app)
 	draw_rect(r, col_panel)
 	draw_rect_outline(r, col_border)
+	sel := clamp(app.biome_sel, 0, hm.BIOME_COUNT - 1)
+	// 2-column grid: Up/Down move a row (±2), Left/Right a column (±1).
+	// Clamped, not wrapped: a wrap would jump half the list in one key.
+	if rl.IsKeyPressed(rl.KeyboardKey.DOWN) && sel + 2 < hm.BIOME_COUNT {
+		sel = menu_step(sel, 2, hm.BIOME_COUNT)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.UP) && sel - 2 >= 0 {
+		sel = menu_step(sel, -2, hm.BIOME_COUNT)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.RIGHT) && sel + 1 < hm.BIOME_COUNT {
+		sel = menu_step(sel, 1, hm.BIOME_COUNT)
+	}
+	if rl.IsKeyPressed(rl.KeyboardKey.LEFT) && sel - 1 >= 0 {
+		sel = menu_step(sel, -1, hm.BIOME_COUNT)
+	}
+	app.biome_sel = sel
+	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) || rl.IsKeyPressed(rl.KeyboardKey.KP_ENTER) {
+		app.biome_idx = sel
+		app.biome_menu_open = false
+		return
+	}
 	for i in 0 ..< hm.BIOME_COUNT {
 		row := i / 2
 		col := i % 2
 		b := Rect{x = r.x + col * 160, y = r.y + row * 26, w = 160, h = 26}
+		if point_in(ui.mouse_pos, b) {
+			app.biome_sel = i
+		}
 		bg := col_field_bg
 		fg := col_text_dim
 		if app.biome_idx == i {
@@ -874,6 +920,9 @@ biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 		if button(ui, b, hm.BIOME_TABLE[i].name, bg, fg) {
 			app.biome_idx = i
 			app.biome_menu_open = false
+		}
+		if i == app.biome_sel {
+			draw_focus_ring(b) // keyboard highlight, same amber as the fields
 		}
 		rl.DrawRectangle(c.int(b.x + 5), c.int(b.y + 7), 12, 12,
 			rl.Color{hm.BIOME_TABLE[i].sr, hm.BIOME_TABLE[i].sg, hm.BIOME_TABLE[i].sb, 255})
@@ -892,12 +941,15 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 		col_accent if app.biome_menu_open else col_field_bg,
 		col_white if app.biome_menu_open else col_text) {
 		app.biome_menu_open = !app.biome_menu_open
+		if app.biome_menu_open {
+			app.biome_sel = clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+		}
 	}
 	y += 30
 
 	// Seed row: int_box + Dice (sliders are useless across 1e9 values).
 	draw_label("Seed", r.x + 8, y + 4, col_text_dim)
-	int_box(ui, ID_PROC_SEED, Rect{x = r.x + 72, y = y, w = 130, h = 24}, &app.proc_seed)
+	int_box(ui, ID_PROC_SEED, Rect{x = r.x + 72, y = y, w = 130, h = 24}, &app.proc_seed, 0, PROC_SEED_MAX, true)
 	if button(ui, Rect{x = r.x + 210, y = y, w = 80, h = 24}, "Dice", col_field_bg, col_text) {
 		app.proc_seed = rand.int_range(0, PROC_SEED_MAX + 1)
 	}
@@ -1661,6 +1713,11 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	valid := px >= 0 && py >= 0 && px < app.hm_img.width && py < app.hm_img.height
 
 	if ui.mouse_clicked && valid {
+		if app.gen_busy {
+			app.status = "generation running (Cancel first)"
+			app.status_ok = false
+			return
+		}
 		paint_begin_stroke(app)
 		app.painting = true
 		app.paint_last_x = px
@@ -1742,7 +1799,7 @@ paint_slider_row :: proc(ui: ^UI, label: string, value: ^int, id: int, r: Rect, 
 	slider := Rect{x = r.x + label_w, y = r.y, w = r.w - label_w - 4 - box_w, h = r.h}
 	box := Rect{x = slider.x + slider.w + 4, y = r.y, w = box_w, h = r.h}
 	slider_int(ui, id, slider, value, lo, hi, false)
-	int_box(ui, id, box, value)
+	int_box(ui, id, box, value, lo, hi, true)
 }
 
 // paint_canvas draws the editable heightmap fitted into the canvas rect.
@@ -2546,7 +2603,8 @@ sel_overlay :: proc(app: ^App, img: ^hm.ImageRGBA, r: Rect, s: ^Selection, live:
 // never while a text box is focused (typing wins). Make tab has no
 // selection: ignored there.
 sel_shortcuts :: proc(ui: ^UI, app: ^App) {
-	if ui.focus != 0 {
+	// A focused box or the Help modal owns the keyboard.
+	if ui.focus != 0 || ui.modal {
 		return
 	}
 	if app.paint_target == .Make {
@@ -2857,7 +2915,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				app.status_ok = false
 			}
 		}
-		if button(ui, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", col_field_bg, col_text) {
+		if arm_button(ui, &app.arm, ID_ARM_BIOME_CLEAR, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", "Clear?") {
 			if app.bm_busy {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
