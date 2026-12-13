@@ -93,7 +93,9 @@ The **Editor** button docks the paint column with four tabs:
 - **Height** — sculpt with Raise, Lower, Smudge and Noise brushes, adjustable
   size, strength and edge softness, with stroke undo and PNG export.
 - **Colour** — paint terrain colours from 28 biome palettes, Scatter or Solid,
-  or let auto-biome assign a whole palette.
+  or let auto-biome assign a whole palette. The same tab can generate a fresh
+  64-colour colourset (55 curated base colours + 9 sampled from the current
+  map) and save it for use in game.
 - **Selection** — Rect, Ellipse or Lasso select with copy/cut/paste, floating
   move and feather; Replace/Add/Sub/Intersect modes on both the height and
   colour layers.

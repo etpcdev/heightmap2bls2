@@ -20,6 +20,12 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
   `--size` (512), `--seed` (1234), `--scale` (3), `--octaves` (4),
   `--erosion` (12), `--sea` (50), `--hm-out/--cm-out PNG` grid exports.
+- `colorset --out TXT [--cm C] [--theme NAME] [make opts]` — write a
+  64-colour Blockland colourset: 55 curated base colours + 9 slots sampled
+  from `--cm` (or a synthesised biome-painted grid when `--cm` is omitted;
+  same `--theme/--size/--seed/--scale/--octaves/--erosion/--sea` knobs as
+  `make`). Deterministic; prints fixed/sampled/theme-fill counts. Exit 0 ok,
+  1 write/load failure, 2 usage (missing `--out`, unknown theme).
 - `paint --hm H --out PNG [--theme NAME] [--seed N] [--times]` — heightmap
   straight to colormap PNG (biome-paint benchmark/inspection; default seed
   = fixed Auto-biome seed). `biomes` lists the 28 theme names + indices.
