@@ -26,15 +26,17 @@ Help_Section :: enum {
 	Shortcuts,
 	Selection,
 	Troubleshooting,
+	Update,
 	Status_Log,
 }
 
-HELP_SECTIONS := [6]string{
+HELP_SECTIONS := [7]string{
 	"Quick start",
 	"Tabs",
 	"Shortcuts",
 	"Selection",
 	"Troubleshooting",
+	"Update",
 	"Status log",
 }
 
@@ -49,7 +51,14 @@ HELP_QUICK := [?]Help_Line{
 	{"1. Load the three inputs", true},
 	{"Heightmap - greyscale, R channel = height. Click the box", false},
 	{"to type a path, ... to browse, or press Ctrl+O.", false},
-	{"Colormap - the terrain colours (RGB image).", false},
+	{"Colormap - the terrain colours (RGB image). Optional", false},
+	{"when Colour source is Auto-biome or Auto-material.", false},
+	{"Colour source - File uses the colormap (or the editor's", false},
+	{"Biome layer); Auto-biome paints the selected theme", false},
+	{"palette from the heightmap; Auto-material derives rock,", false},
+	{"scree, sand, snow and grass/soil from the heights with", false},
+	{"no theme palette. Generate + preview use the same", false},
+	{"colour path, so neither needs a colormap file.", false},
 	{"Colorset - Blockland's palette. BL Root picks it from a", false},
 	{"game install (config/server/colorSet.txt).", false},
 	{"2. Map settings", true},
@@ -80,14 +89,23 @@ HELP_TABS := [?]Help_Line{
 	{"Size = radius in px, Str = plates per dab. Shapes: Disc,", false},
 	{"Square, Height (cluster of lobes). Flat paints toward a", false},
 	{"target brightness (Z field).", false},
+	{"Curve... opens the monotone height remap (drag points,", false},
+	{"double-click adds; Apply = one undo step, Esc cancels).", false},
+	{"Stamps: Off/Crater/Ridge/Cliff/Plateau/Arch (Size=radius,", false},
+	{"Str=height). Mirror: Vertical/Horizontal/Both symmetry.", false},
+	{"Image: load a PNG path or browse; Size = footprint, ring", false},
+	{"and rectangle show the landing area (grey height / RGB).", false},
 	{"Colour", true},
 	{"Paint the colormap. Source File = the loaded image,", false},
 	{"Biome = the generated layer. Scatter = patchy strokes,", false},
 	{"Solid = flat base coat. Theme list picks the biome.", false},
+	{"File grid also supports Mirror + image RGB stamps.", false},
 	{"Make", true},
 	{"Procedural map: theme, seed (Dice), size, scale,", false},
-	{"octaves, erosion, sea. Replaces the height and colour", false},
-	{"grids (single-level undo). Same seed + sliders = same map.", false},
+	{"octaves, erosion, age, sea, mask. Age 0 = classic", false},
+	{"droplets; Age >0 = flow/river erosion. Replaces the", false},
+	{"height and colour grids (single-level undo). Same", false},
+	{"seed + sliders + mask = same map.", false},
 	{"Flora", true},
 	{"Scatters brick-built trees and rocks on the terrain;", false},
 	{"Density thins them. Flora rides the generate pipeline.", false},
@@ -171,6 +189,18 @@ HELP_TROUBLE := [?]Help_Line{
 	{"again within a few seconds to confirm the overwrite.", false},
 }
 
+HELP_UPDATE := [?]Help_Line{
+	{"Automatic update check", true},
+	{"When enabled, the app asks GitHub once per launch whether a", false},
+	{"newer release exists. Off by default; the choice is remembered.", false},
+	{"Privacy", true},
+	{"The request carries only the User-Agent hm2bls2/<version> and", false},
+	{"an Accept header. GitHub necessarily sees your IP address.", false},
+	{"No account, token, usage data, or file contents are sent.", false},
+	{"Failures are silent: offline, DNS and server errors change", false},
+	{"nothing and are never retried in the same launch.", false},
+}
+
 // help_rect centres the modal, clamped to the window.
 help_rect :: proc() -> Rect {
 	sw := int(rl.GetScreenWidth())
@@ -224,6 +254,9 @@ help_click :: proc(app: ^App) {
 			app.help_scroll = 0
 			return
 		}
+	}
+	if help_update_click(app, r) {
+		return
 	}
 	if !point_in(mouse_pos_help(), r) {
 		app.help_open = false
@@ -290,6 +323,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 	sec := clamp(app.help_sel, 0, len(HELP_SECTIONS) - 1)
 	if sec == int(Help_Section.Status_Log) {
 		y = help_draw_status(app, br, y)
+	} else if sec == int(Help_Section.Update) {
+		y = help_draw_update(app, br, y)
 	} else {
 		lines := HELP_QUICK[:]
 		switch Help_Section(sec) {
@@ -303,6 +338,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 			lines = HELP_SELECTION[:]
 		case .Troubleshooting:
 			lines = HELP_TROUBLE[:]
+		case .Update:
+			lines = HELP_QUICK[:]
 		case .Status_Log:
 			lines = HELP_QUICK[:]
 		}

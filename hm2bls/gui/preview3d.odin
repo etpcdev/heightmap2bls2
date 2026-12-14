@@ -97,12 +97,18 @@ Voxel_Job :: struct {
 	ground:      bool,
 	gapfill:     bool,
 	optimize:    bool,
+	lod:         bool, // adaptive multi-size LOD (classic presets)
+	budget:      int, // brick-budget autopilot target (0 = off)
 	write_owner: bool,
 	modter_wedges: bool, // Layered wedge census for the backing estimate
 	flora:         bool, // flora post-process estimate (trees & rocks)
 	flora_density: int, // flora thinning percent 1..100
 	flora_biome:   int, // theme index, same IDs as the scatter biomes
 	flora_seed:    u64, // scatter seed derived from the proc seed
+	perceptual_colour: bool, // colour feature toggles (mirror App)
+	colour_dither:     bool,
+	hillshade:         bool,
+	slope_tint:        bool,
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -118,6 +124,11 @@ Voxel_Job :: struct {
 	cm_rgba:         []u8,
 	cm_w:            int,
 	cm_h:            int,
+	// Generate colour source: File uses the cm snapshot above; the auto
+	// modes synthesise colours from the preview heights (same path as
+	// generate, no colormap input needed).
+	colour_source:   hm.Colour_Source,
+	colour_theme:    int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	cancel:      bool, // GUI thread sets (atomically) when a newer key supersedes this job
@@ -355,6 +366,10 @@ voxel_worker :: proc(data: rawptr) {
 		ov, job.use_hm_override,
 		cmov, job.use_cm_override,
 		&job.cancel,
+		job.perceptual_colour, job.colour_dither, job.hillshade, job.slope_tint,
+		job.colour_source, job.colour_theme,
+		context.allocator,
+		job.lod, job.budget,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -435,15 +450,23 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.ground = app.ground
 	job.gapfill = app.gapfill
 	job.optimize = app.optimize
+	job.lod = app.lod
+	job.budget = app.budget
 	job.write_owner = app.write_owner
 	job.modter_wedges = app.modter_wedges
 	job.flora = app.flora
 	job.flora_density = app.flora_density
 	job.flora_biome = app.biome_idx
 	job.flora_seed = hm.flora_seed(app.proc_seed)
+	job.perceptual_colour = app.perceptual_colour
+	job.colour_dither = app.colour_dither
+	job.hillshade = app.hillshade
+	job.slope_tint = app.slope_tint
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade
+	job.colour_source = app.gen_colour
+	job.colour_theme = app.biome_idx
 	// Paint-editor snapshot: clone the live-edited pixels so the worker
 	// never touches App memory. Freed by the worker after compute (with a
 	// nil-guarded delete here in case it never ran).
@@ -461,20 +484,23 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 		}
 	}
 	// Colour snapshot: the Biome layer when selected, else live-edited
-	// file colours — mirrors the Generate precedence exactly.
-	if app.colour_source == .Biome && app.bm_img.rgba != nil {
-		job.use_cm_override = true
-		job.cm_w = app.bm_img.width
-		job.cm_h = app.bm_img.height
-		job.cm_rgba = make([]u8, len(app.bm_img.rgba))
-		copy(job.cm_rgba, app.bm_img.rgba)
-	} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
-		// Biome-brush snapshot: clone the live-edited colours the same way.
-		job.use_cm_override = true
-		job.cm_w = app.cm_img.width
-		job.cm_h = app.cm_img.height
-		job.cm_rgba = make([]u8, len(app.cm_img.rgba))
-		copy(job.cm_rgba, app.cm_img.rgba)
+	// file colours — mirrors the Generate precedence exactly. The auto
+	// colour sources synthesise their grid in preview_compute instead.
+	if app.gen_colour == .File {
+		if app.colour_source == .Biome && app.bm_img.rgba != nil {
+			job.use_cm_override = true
+			job.cm_w = app.bm_img.width
+			job.cm_h = app.bm_img.height
+			job.cm_rgba = make([]u8, len(app.bm_img.rgba))
+			copy(job.cm_rgba, app.bm_img.rgba)
+		} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
+			// Biome-brush snapshot: clone the live-edited colours the same way.
+			job.use_cm_override = true
+			job.cm_w = app.cm_img.width
+			job.cm_h = app.cm_img.height
+			job.cm_rgba = make([]u8, len(app.cm_img.rgba))
+			copy(job.cm_rgba, app.cm_img.rgba)
+		}
 	}
 	app.pv_job = job
 	app.pv_thread = thread.create_and_start_with_data(job, voxel_worker)
@@ -524,13 +550,23 @@ voxel_finish :: proc(app: ^App) {
 			delete(app.est_text)
 			app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
 				total, hm.format_bytes(est_bytes, context.temp_allocator)))
+			// LOD / budget extras: appended only when active, so the line
+			// reads exactly as before for default settings.
+			lod_extra := ""
+			if app.pv.lod_pct > 0 {
+				lod_extra = fmt.tprintf(" · LOD %.0f%% cells", app.pv.lod_pct)
+			}
+			res_extra := ""
+			if app.pv.eff_w > 0 && (app.pv.eff_w != app.pv.full_w || app.pv.eff_h != app.pv.full_h) {
+				res_extra = fmt.tprintf(" · eff %dx%d", app.pv.eff_w, app.pv.eff_h)
+			}
 			delete(app.est_break)
 			if job.flora {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d · flora %d",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back, app.pv.est_flora))
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d · flora %d%s%s",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, app.pv.est_flora, res_extra, lod_extra))
 			} else {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back))
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s%s",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, res_extra, lod_extra))
 			}
 			delete(app.stat_text)
 			app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",

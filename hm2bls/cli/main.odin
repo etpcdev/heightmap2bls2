@@ -10,6 +10,7 @@
 //   hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]
 //   hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]
 //   hm2bls-cli biomes
+//   hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]
 //   hm2bls-cli --version
 package main
 
@@ -40,6 +41,10 @@ Gen_Opts :: struct {
 	write_owner:   bool,
 	flora:         bool, // flora post-process (trees & rocks)
 	flora_density: int, // flora density percent 1..100
+	perceptual_colour: bool, // nearest colour in CIELAB
+	colour_dither:     bool, // ordered Bayer dither
+	hillshade:         bool, // baked hillshade
+	slope_tint:        bool, // altitude/slope tint
 	preset:        hm.Brick_Preset,
 	modter_wedges: bool,
 	modter_size:   int,
@@ -47,6 +52,8 @@ Gen_Opts :: struct {
 	modter_smooth: int, // ModTer Full smoothing passes (0..20)
 	print_name:    string,
 	times:         bool,
+	lod:           bool, // adaptive multi-size LOD (classic presets)
+	budget:        int, // brick-budget autopilot target (0 = off)
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	proc_size:     int,
@@ -54,14 +61,24 @@ Gen_Opts :: struct {
 	proc_scale:    int,
 	proc_octaves:  int,
 	proc_erosion:  int,
+	proc_age:      int, // flow erosion age 0..60 (0 = legacy droplet engine)
 	proc_sea:      int,
+	proc_mask:     hm.Proc_Mask, // continental mask (default none/off)
 	hm_out:        string,
 	cm_out:        string,
+	from_save:     string, // colorset subcommand: extract palette from a .bls
+	solve:         bool, // colorset subcommand: 64-colour per-map solver
 	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
+	// Generate colour source: File (default; --cm or default colourmap) or
+	// the two height-driven auto modes (no --cm needed). Appended last.
+	colour_source: hm.Colour_Source,
 	// named-preset plumbing: --settings loads a GUI Settings JSON as the
 	// base (explicit flags win); --save-settings writes the final opts.
 	load_settings: string,
 	save_settings: string,
+	// GUI Settings round-trip (the curve is an editor setting here, not a
+	// pipeline step: gen never applies it automatically).
+	height_curve:  hm.Height_Curve,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -77,6 +94,10 @@ default_opts :: proc() -> Gen_Opts {
 		write_owner = false,
 		flora = false,
 		flora_density = 100,
+		perceptual_colour = false,
+		colour_dither = false,
+		hillshade = false,
+		slope_tint = false,
 		preset = .Default,
 		modter_wedges = true,
 		modter_size = 8,
@@ -84,18 +105,26 @@ default_opts :: proc() -> Gen_Opts {
 		modter_smooth = 0,
 		print_name = "Letters/-space",
 		times = false,
+		lod = false,
+		budget = 0,
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
 		proc_scale = 1,
 		proc_octaves = 4,
 		proc_erosion = 12,
+		proc_age = 0,
 		proc_sea = 50,
+		proc_mask = .None,
 		hm_out = "",
 		cm_out = "",
+		from_save = "",
+		solve = false,
 		paint_seed = hm.BIOME_PAINT_SEED,
+		colour_source = .File,
 		load_settings = "",
 		save_settings = "",
+		height_curve = hm.height_curve_default(),
 	}
 }
 
@@ -168,6 +197,10 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.optimize = s.optimize
 	o.write_owner = s.write_owner
 	o.flora = s.flora
+	o.perceptual_colour = s.perceptual_colour
+	o.colour_dither = s.colour_dither
+	o.hillshade = s.hillshade
+	o.slope_tint = s.slope_tint
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		o.flora_density = s.flora_density
 	} else {
@@ -181,6 +214,12 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	o.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	o.print_name = s.print_name
+	o.proc_mask = hm.Proc_Mask(clamp(s.proc_mask, 0, hm.PROC_MASK_COUNT - 1))
+	o.proc_age = clamp(s.proc_age, 0, hm.PROC_FLOW_AGE_MAX)
+	o.height_curve = hm.height_curve_normalized(s.height_curve)
+	o.colour_source = hm.colour_source_from_int(s.colour_source)
+	o.lod = s.lod
+	o.budget = s.budget
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -201,13 +240,23 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		write_owner = o.write_owner,
 		flora = o.flora,
 		flora_density = o.flora_density,
+		perceptual_colour = o.perceptual_colour,
+		colour_dither = o.colour_dither,
+		hillshade = o.hillshade,
+		slope_tint = o.slope_tint,
 		preset = int(o.preset),
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
 		modter_gran = o.modter_gran,
 		modter_smooth = o.modter_smooth,
 		print_name = o.print_name,
+		proc_mask = int(o.proc_mask),
+		proc_age = clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		pv_shade = true,
+		height_curve = o.height_curve,
+		colour_source = int(o.colour_source),
+		lod = o.lod,
+		budget = o.budget,
 	}
 }
 
@@ -250,15 +299,23 @@ strip_settings_args :: proc(
 usage :: proc() {
 	fmt.println("hm2bls-cli: headless heightmap2bls driver (byte-identical to GUI Generate)")
 	fmt.println("Usage:")
-	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
+	fmt.println("  hm2bls-cli gen --hm H [--cm C | --colour-source biome|material] --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
-	fmt.println("  hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]")
+	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
+	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
+	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
+	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
+	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
+	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
+	fmt.println("  --colour-source file|biome|material (file; biome = themed zoned painter over")
+	fmt.println("    the heights using --theme; material = theme-free physical rules; neither")
+	fmt.println("    needs --cm)")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
 	fmt.println("  --step N (1)  --blid N (999999)  --print NAME (Letters/-space)")
 	fmt.println("  --preset default|mini|minitall|layered|full (default)")
@@ -266,18 +323,29 @@ usage :: proc() {
 	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8; Layered cell)")
 	fmt.println("  --gran 4|8|16|32|64 (4; Full base cell + min brick footprint, --cell is an alias)")
 	fmt.println("  --smooth N (0; Full smoothing passes 0..20 over the cell surface)")
+	fmt.println("  --lod/--no-lod (off; adaptive multi-size LOD for classic presets)")
+	fmt.println("  --budget N (0 = off; brick-budget autopilot: lowers effective resolution to fit N)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
+	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
+	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
+	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
+	fmt.println("  --slope-tint/--no-slope-tint (off; altitude/slope tint: green low/rock/snow)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
 	fmt.println("floracheck options: --size N (160)  --seed N (1234)  --z N (300)  --cs S (shipped default)")
 	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
+	fmt.println("  --age 0..60 (0; flow/river hydraulic erosion age; 0 = classic droplets)")
+	fmt.println("  --mask none|island|archipelago|peninsula|continent (none)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
+	fmt.println("  --from-save FILE.BLS (extract the save's embedded 64-colour palette)")
+	fmt.println("  --solve (k-means 64-colour palette minimising mapping error on the grid)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
 	fmt.println("  make opts above synthesise a colour map when --cm is omitted")
+	fuzz_usage()
 }
 
 parse_preset :: proc(s: string) -> (hm.Brick_Preset, bool) {
@@ -314,6 +382,38 @@ parse_theme :: proc(s: string) -> (int, bool) {
 	return 0, false
 }
 
+parse_mask :: proc(s: string) -> (hm.Proc_Mask, bool) {
+	low := strings.to_lower(s, context.temp_allocator)
+	switch low {
+	case "none", "off", "0":
+		return .None, true
+	case "island", "1":
+		return .Island, true
+	case "archipelago", "arch", "2":
+		return .Archipelago, true
+	case "peninsula", "penin", "3":
+		return .Peninsula, true
+	case "continent", "cont", "4":
+		return .Continent, true
+	}
+	return .None, false
+}
+
+// parse_colour_source accepts the three Generate colour sources plus their
+// hyphen/underscore "auto-" spellings.
+parse_colour_source :: proc(s: string) -> (hm.Colour_Source, bool) {
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	switch low {
+	case "file", "cm", "colormap":
+		return .File, true
+	case "biome", "auto-biome", "auto_biome", "autobiome":
+		return .Auto_Biome, true
+	case "material", "auto-material", "auto_material", "automaterial", "mat":
+		return .Auto_Material, true
+	}
+	return .File, false
+}
+
 parse_int_flag :: proc(dst: ^int, name, val: string) -> bool {
 	n, ok := strconv.parse_int(val)
 	if !ok {
@@ -335,8 +435,12 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
-			a == "--octaves" || a == "--erosion" || a == "--sea" ||
+			a == "--octaves" || a == "--erosion" || a == "--age" ||
+			a == "--mask" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
+			a == "--from-save" ||
+			a == "--colour-source" ||
+			a == "--budget" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -355,6 +459,10 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.cs_path = val
 		case "--out":
 			o.out_path = val
+		case "--from-save":
+			o.from_save = val
+		case "--solve":
+			o.solve = true
 		case "--w":
 			if !parse_int_flag(&o.target_w, a, val) {
 				return false
@@ -432,6 +540,17 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			if !parse_int_flag(&o.proc_erosion, a, val) {
 				return false
 			}
+		case "--age":
+			if !parse_int_flag(&o.proc_age, a, val) {
+				return false
+			}
+		case "--mask":
+			m, ok := parse_mask(val)
+			if !ok {
+				fmt.printf("error: unknown mask '%s' (try: none, island, archipelago, peninsula, continent)\n", val)
+				return false
+			}
+			o.proc_mask = m
 		case "--sea":
 			if !parse_int_flag(&o.proc_sea, a, val) {
 				return false
@@ -440,6 +559,13 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.hm_out = val
 		case "--cm-out":
 			o.cm_out = val
+		case "--colour-source":
+			cs, ok := parse_colour_source(val)
+			if !ok {
+				fmt.printf("error: unknown --colour-source '%s' (try: file, biome, material)\n", val)
+				return false
+			}
+			o.colour_source = cs
 		case "--settings":
 			o.load_settings = val
 		case "--save-settings":
@@ -464,6 +590,22 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.flora = true
 		case "--no-flora":
 			o.flora = false
+		case "--perceptual":
+			o.perceptual_colour = true
+		case "--no-perceptual":
+			o.perceptual_colour = false
+		case "--dither":
+			o.colour_dither = true
+		case "--no-dither":
+			o.colour_dither = false
+		case "--hillshade":
+			o.hillshade = true
+		case "--no-hillshade":
+			o.hillshade = false
+		case "--slope-tint":
+			o.slope_tint = true
+		case "--no-slope-tint":
+			o.slope_tint = false
 		case "--flora-density":
 			n, ok := strconv.parse_int(val)
 			if !ok {
@@ -475,6 +617,21 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.flora_density = n
+		case "--lod":
+			o.lod = true
+		case "--no-lod":
+			o.lod = false
+		case "--budget":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --budget needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 0 {
+				fmt.printf("error: --budget needs >= 0 (got '%s')\n", val)
+				return false
+			}
+			o.budget = n
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
@@ -505,13 +662,10 @@ report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
 	)
 }
 
-run_gen :: proc(o: Gen_Opts) -> int {
-	if o.hm_path == "" || o.cm_path == "" || o.cs_path == "" || o.out_path == "" {
-		fmt.println("error: gen needs --hm, --cm, --cs and --out")
-		return 2
-	}
-	t: hm.Gen_Times
-	p := hm.Generate_Params{
+// gen_params_from_opts maps CLI opts onto the pipeline params (shared by
+// run_gen and the fuzz harness so both drive the exact same path).
+gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
+	return hm.Generate_Params{
 		hm_path = o.hm_path,
 		cm_path = o.cm_path,
 		cs_path = o.cs_path,
@@ -535,7 +689,32 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.FLORA_SEED_GEN,
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		perceptual_colour = o.perceptual_colour,
+		colour_dither = o.colour_dither,
+		hillshade = o.hillshade,
+		slope_tint = o.slope_tint,
+		colour_source = o.colour_source,
+		colour_theme = o.theme,
+		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
+		lod = o.lod,
+		budget = o.budget,
 	}
+}
+
+run_gen :: proc(o: Gen_Opts) -> int {
+	// A colormap input is only needed for the File colour source; --colour-source
+	// biome|material paints the colours from the height grid instead.
+	if o.hm_path == "" || o.cs_path == "" || o.out_path == "" ||
+		(o.colour_source == .File && o.cm_path == "") {
+		if o.colour_source == .File {
+			fmt.println("error: gen needs --hm, --cm, --cs and --out (or --colour-source biome|material to skip --cm)")
+		} else {
+			fmt.println("error: gen needs --hm, --cs and --out")
+		}
+		return 2
+	}
+	t: hm.Gen_Times
+	p := gen_params_from_opts(o)
 	if o.times {
 		p.times = &t
 	}
@@ -550,7 +729,7 @@ run_gen :: proc(o: Gen_Opts) -> int {
 }
 
 // run_make mirrors gui procgen_apply + Generate with the override seam:
-// recipe heights -> droplet erosion + talus -> normalize-on-clip ->
+// recipe heights -> continental mask -> hydraulic erosion + talus -> normalize-on-clip ->
 // greyscale grid -> synchronous biome paint -> generate. Same inputs give
 // byte-identical grids and saves (no worker, fixed seeds).
 run_make :: proc(o: Gen_Opts) -> int {
@@ -571,11 +750,13 @@ run_make :: proc(o: Gen_Opts) -> int {
 		sea_user,
 	)
 	defer delete(hs)
-	hm.proc_erode_droplets(
+	hm.proc_apply_continental_mask(hs, size, size, o.proc_mask, o.proc_seed, recipe.amp)
+	hm.proc_erode_hydraulic(
 		hs,
 		size,
 		size,
-		clamp(o.proc_erosion, 0, 60) * 2000,
+		clamp(o.proc_erosion, 0, 60),
+		clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
 	)
 	hm.proc_erode(hs, size, size, 5)
@@ -656,6 +837,12 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.flora_seed(o.proc_seed),
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		perceptual_colour = o.perceptual_colour,
+		colour_dither = o.colour_dither,
+		hillshade = o.hillshade,
+		slope_tint = o.slope_tint,
+		lod = o.lod,
+		budget = o.budget,
 	}
 	if o.times {
 		p.times = &t
@@ -740,7 +927,7 @@ run_paint :: proc(o: Gen_Opts) -> int {
 }
 
 // synth_colour_grid builds a colour grid without any input image: the same
-// recipe path the Make tab / `make` uses (recipe fBm -> droplet erosion ->
+// recipe path the Make tab / `make` uses (recipe fBm -> mask -> hydraulic erosion ->
 // talus -> peak stretch -> biome paint), returning only what a colourset
 // needs. Deterministic for the same opts.
 synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
@@ -756,11 +943,13 @@ synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
 		sea_user,
 	)
 	defer delete(hs)
-	hm.proc_erode_droplets(
+	hm.proc_apply_continental_mask(hs, size, size, o.proc_mask, o.proc_seed, recipe.amp)
+	hm.proc_erode_hydraulic(
 		hs,
 		size,
 		size,
-		clamp(o.proc_erosion, 0, 60) * 2000,
+		clamp(o.proc_erosion, 0, 60),
+		clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
 	)
 	hm.proc_erode(hs, size, size, 5)
@@ -786,6 +975,20 @@ run_colorset :: proc(o: Gen_Opts) -> int {
 		fmt.println("error: colorset needs --out")
 		return 2
 	}
+	if o.from_save != "" {
+		cs, err := hm.bls_extract_palette(o.from_save)
+		if len(err) > 0 {
+			fmt.printf("error: %s: %s\n", o.from_save, err)
+			return 1
+		}
+		defer hm.colorset_destroy(&cs)
+		if !hm.colorset_write(o.out_path, cs.colors[:]) {
+			fmt.printf("error: cannot write %s\n", o.out_path)
+			return 1
+		}
+		fmt.printf("wrote %d colours -> %s (from save %s)\n", cs.count, o.out_path, o.from_save)
+		return 0
+	}
 	grid: hm.ImageRGBA
 	defer {
 		if grid.rgba != nil {
@@ -809,6 +1012,34 @@ run_colorset :: proc(o: Gen_Opts) -> int {
 			return 1
 		}
 		grid = img
+	}
+	if o.solve {
+		colours, solved_ok := hm.colorset_solve(grid)
+		if !solved_ok {
+			fmt.println("error: colourset solve needs a grid with opaque pixels")
+			return 1
+		}
+		if !hm.colorset_write(o.out_path, colours[:]) {
+			fmt.printf("error: cannot write %s\n", o.out_path)
+			return 1
+		}
+		fmt.printf("solved %d colours -> %s\n", hm.COLORSET_SLOTS, o.out_path)
+		serr, spx := hm.colorset_total_error(grid, colours[:])
+		fmt.printf("  mapping error: %.0f over %d px (squared RGB(A) 0..255 units)\n", serr, spx)
+		gen_colours, _ := hm.colorset_generate(grid, o.theme)
+		gerr, _ := hm.colorset_total_error(grid, gen_colours[:])
+		fmt.printf("  generated 55+9 palette error: %.0f (%.1f%% of solved)\n", gerr, gerr * 100 / serr if serr > 0 else 0)
+		base := cli_base_dir(context.temp_allocator)
+		jp, _ := filepath.join({base, "hm2bls", "resources", "colorset_default.txt"}, context.temp_allocator)
+		dp := jp
+		if !os.exists(dp) {
+			dp = "hm2bls/resources/colorset_default.txt"
+		}
+		if dcs, dok := hm.load_colorset(dp, context.temp_allocator); dok {
+			derr, _ := hm.colorset_total_error(grid, dcs.colors)
+			fmt.printf("  shipped default colourset error: %.0f (%.1f%% of solved)\n", derr, derr * 100 / serr if serr > 0 else 0)
+		}
+		return 0
 	}
 	colours, info := hm.colorset_generate(grid, o.theme)
 	if !hm.colorset_write(o.out_path, colours[:]) {
@@ -912,6 +1143,60 @@ main :: proc() {
 		// Piece census + coverage proof for ModTer Full (see
 		// modtercheck.odin). No options: synthetic fields only.
 		os.exit(run_modtercheck())
+	case "makecheck":
+		o := default_opts()
+		o.proc_size = MAKECHECK_SIZE
+		o.proc_seed = MAKECHECK_SEED
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_makecheck(o))
+	case "curvecheck":
+		// Height curve proofs (see curvecheck.odin). No options.
+		os.exit(run_curvecheck())
+	case "editorcheck":
+		// P3 editor tool proofs: mirror math, image stamp, terrain stamps.
+		os.exit(run_editorcheck())
+	case "materialcheck":
+		// Auto-material rule table + synthetic-field proofs (see
+		// materialcheck.odin). Optional --cs colorset, --out showcase PNG.
+		o := default_opts()
+		out_png := ""
+		i := 0
+		for i < len(rest) {
+			a := rest[i]
+			switch a {
+			case "--cs":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --cs needs a value")
+					os.exit(2)
+				}
+				o.cs_path = rest[i+1]
+				i += 2
+			case "--out":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --out needs a value")
+					os.exit(2)
+				}
+				out_png = rest[i+1]
+				i += 2
+			case:
+				fmt.printf("error: unknown flag '%s'\n", a)
+				os.exit(2)
+			}
+		}
+		cs_path := o.cs_path
+		if cs_path == "" {
+			base := cli_base_dir(context.temp_allocator)
+			cs_path, _ = filepath.join({base, "hm2bls", "resources", "colorset_default.txt"}, context.temp_allocator)
+		}
+		os.exit(run_materialcheck(cs_path, out_png))
+	case "fuzz":
+		cfg, fok := parse_fuzz_flags(rest)
+		if !fok {
+			os.exit(2)
+		}
+		os.exit(run_fuzz(cfg))
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {

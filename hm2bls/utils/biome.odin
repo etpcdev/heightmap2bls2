@@ -125,8 +125,7 @@ BIOME_TABLE := [BIOME_COUNT]Biome_Entry{
 // biome_pick resolves a weighted palette entry. roll should be uniform in
 // [0, 100); out-of-range biome indices fall back to entry 0.
 biome_pick :: proc(biome_idx: int, roll: int) -> (r, g, b: u8) {
-	bi := clamp(biome_idx, 0, BIOME_COUNT - 1)
-	e := BIOME_TABLE[bi]
+	e := biome_entry_ptr(biome_idx)
 	acc := 0
 	for i in 0 ..< e.n {
 		acc += e.w[i]
@@ -137,12 +136,17 @@ biome_pick :: proc(biome_idx: int, roll: int) -> (r, g, b: u8) {
 	return e.r[0], e.g[0], e.b[0]
 }
 
+// (biome_pick reads the effective entry via biome_entry_ptr so the session
+// ramp override in utils/biome_ramp.odin changes painted colours; with no
+// override active it is the compiled BIOME_TABLE entry and output is
+// byte-identical.)
+
 // biome_pick_cum is biome_pick over a precomputed cumulative-weight
 // table (built once per paint; see biome_paint). Same mapping,
 // byte-identical output: the accumulation just moves out of the loop.
 biome_pick_cum :: proc(biome_idx: int, roll: int, cum: ^[BIOME_COUNT][6]int) -> (r, g, b: u8) {
 	bi := clamp(biome_idx, 0, BIOME_COUNT - 1)
-	e := BIOME_TABLE[bi]
+	e := biome_entry_ptr(bi)
 	n := e.n
 	if roll < cum[bi][0] {
 		return e.r[0], e.g[0], e.b[0]
@@ -848,8 +852,9 @@ biome_paint :: proc(heights_in: []f32, w, h: int, base, seed: int, out: []u8, ca
 	cum: [BIOME_COUNT][6]int
 	for bi in 0 ..< BIOME_COUNT {
 		acc := 0
-		for i in 0 ..< BIOME_TABLE[bi].n {
-			acc += BIOME_TABLE[bi].w[i]
+		e := biome_entry_ptr(bi)
+		for i in 0 ..< e.n {
+			acc += e.w[i]
 			cum[bi][i] = acc
 		}
 	}

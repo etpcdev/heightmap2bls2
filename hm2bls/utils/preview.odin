@@ -37,6 +37,12 @@ Preview :: struct {
 	header_bytes: int,
 	full_w:       int,
 	full_h:       int,
+	// Effective generation dims (budget may downscale the requested grid;
+	// equal to full_w/full_h when no budget is set) and the share of cells
+	// the LOD planner merged into multi-cell bricks (0 when LOD is off).
+	eff_w:        int,
+	eff_h:        int,
+	lod_pct:      f32,
 }
 
 preview_free :: proc(p: ^Preview) {
@@ -120,11 +126,28 @@ preview_compute :: proc(
 	cm_override := ImageRGBA{},
 	use_cm_override := false,
 	cancel: ^bool = nil,
+	perceptual_colour := false,
+	colour_dither := false,
+	hillshade := false,
+	slope_tint := false,
+	// Auto colour sources (see Generate_Params.colour_source): the preview
+	// synthesises its colour grid through the same synth_colours path as
+	// generate, so the estimate never needs a colormap file when an auto mode
+	// is armed. File keeps the loaded/override colour grid.
+	colour_source: Colour_Source = .File,
+	colour_theme: int = 0,
 	allocator := context.allocator,
+	// Adaptive multi-size LOD + brick-budget autopilot (both off by default:
+	// the estimate math below is then untouched). When either is on, the
+	// classic/Layered path gets an exact rebuild like ModTer Full: same
+	// budget search, same prepare, same merge count as generate.
+	lod := false,
+	budget := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
 ) {
+	cm_opts := Color_Map_Opts{perceptual = perceptual_colour, dither = colour_dither}
 	is_modter := preset_is_modter(preset)
 	is_full := preset == .ModTerFull
 	full_gran := modter_gran_valid(modter_gran)
@@ -149,6 +172,11 @@ preview_compute :: proc(
 		small = pieces.cube[MT_HFULL]
 		brick_h = small.shape_z
 	}
+	// World pitch of one preview cell, matching the pipeline.
+	pitch_world := f32(small.shape_x) * 0.5
+	if is_full {
+		pitch_world = modter_step_px(full_gran)
+	}
 
 	// Preview dims: follow the generation aspect, capped by cell budget.
 	fw, fh := full_w, full_h
@@ -166,9 +194,9 @@ preview_compute :: proc(
 	// covers `scale` pixels per axis, so the load budget grows with
 	// scale^2 — still bounded so a coarse granularity never loads a huge
 	// image just to average it.
-	budget := min(PREVIEW_MAX_CELLS * scale * scale, 1024 * 1024)
-	if pw * ph > budget {
-		s := math.sqrt(f64(budget) / f64(pw * ph))
+	cell_budget := min(PREVIEW_MAX_CELLS * scale * scale, 1024 * 1024)
+	if pw * ph > cell_budget {
+		s := math.sqrt(f64(cell_budget) / f64(pw * ph))
 		pw = max(1, int(f64(pw) * s))
 		ph = max(1, int(f64(ph) * s))
 	}
@@ -196,11 +224,30 @@ preview_compute :: proc(
 		return {}, false
 	}
 	heights: []int
+	// Auto colour grid painted from the SOURCE heights (see below); nil for
+	// the File source, which keeps using the loaded/override colour grid.
+	auto_rgba: []u8
+	defer {
+		if auto_rgba != nil {
+			delete(auto_rgba)
+		}
+	}
 	// Plate units (bytes are plates here): the float twin of the legacy
 	// resize_z / clamp_step / ground_heights sequence in the same order,
 	// computed in f64 exactly like the int formulas. 8-bit inputs round
 	// back to the legacy plates at the store below; h16 inputs keep
 	// sub-plate precision until that same rounding point.
+	//
+	// Auto colour modes paint BESIDE the finalize step (generate does the
+	// same: it paints the image heights, then finalizes for bricks), so the
+	// preview's colour rules match the save's. Full paints its reduced cell
+	// grid further down instead (its colours live on cells, not pixels).
+	if colour_source != .File && !is_full {
+		auto_rgba = synth_colours(hf, pw, ph, colour_source, colour_theme, 0, cancel)
+		if auto_rgba == nil {
+			return {}, false
+		}
+	}
 	for v, i in hf {
 		hf[i] = v * 255.0
 	}
@@ -212,6 +259,20 @@ preview_compute :: proc(
 		hf_cell := modter_reduce_heights(hf, pw, ph, cw, ch, scale, context.temp_allocator)
 		heights = modter_prepare_heights(hf_cell, cw, ch, max_z, full_gran, modter_smooth, context.temp_allocator)
 		pw, ph = cw, ch
+		if colour_source != .File {
+			// Full's colour grid lives on the base-cell grid: paint the cell
+			// plates as 0..1 relative heights (the material rules normalise
+			// relief anyway; the biome painter reads image units, so this is
+			// the documented estimate approximation for that preset).
+			cellf := make([]f32, pw * ph, context.temp_allocator)
+			for v, i in heights {
+				cellf[i] = clamp(f32(v) / 255.0, 0, 1)
+			}
+			auto_rgba = synth_colours(cellf, pw, ph, colour_source, colour_theme, 0, cancel)
+			if auto_rgba == nil {
+				return {}, false
+			}
+		}
 	} else {
 		if max_z > 0 {
 			mn, mx := hf[0], hf[0]
@@ -318,19 +379,51 @@ preview_compute :: proc(
 		return {}, false
 	}
 	cm_img: ImageRGBA
-	if use_cm_override && cm_override.rgba != nil {
-		cm_img = resize_image_rgba(cm_override, pw, ph)
-	} else {
-		loaded, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
-		if !cm_ok {
-			return {}, false
+	// Function-scope cleanup (out_raw reads the grid later, so a defer inside
+	// the branch below would free it too early).
+	defer {
+		if cm_img.rgba != nil {
+			delete(cm_img.rgba)
 		}
-		cm_img = loaded
 	}
-	defer delete(cm_img.rgba)
-	indices, map_ok := map_colors(cm_img, cs, context.temp_allocator)
+	indices: []u8
+	map_ok := false
+	if colour_source != .File {
+		img := ImageRGBA {
+			width       = pw,
+			height      = ph,
+			pixel_bytes = 4,
+			rgba        = auto_rgba,
+		}
+		indices, map_ok = map_colors_opts(img, cs, cm_opts, context.temp_allocator)
+	} else {
+		if use_cm_override && cm_override.rgba != nil {
+			cm_img = resize_image_rgba(cm_override, pw, ph)
+		} else {
+			loaded, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
+			if !cm_ok {
+				return {}, false
+			}
+			cm_img = loaded
+		}
+		indices, map_ok = map_colors_opts(cm_img, cs, cm_opts, context.temp_allocator)
+	}
 	if !map_ok || len(indices) != pw * ph {
 		return {}, false
+	}
+	if hillshade || slope_tint {
+		postprocess_colours(
+			indices,
+			heights,
+			pw,
+			ph,
+			pitch_world,
+			cs,
+			cm_opts,
+			hillshade,
+			slope_tint,
+			context.temp_allocator,
+		)
 	}
 	// Full runs the REAL tiler on the preview cell grid (the same procedure
 	// generate calls), so the brick estimate and the parts breakdown are the
@@ -419,6 +512,12 @@ preview_compute :: proc(
 	copy(out_h, heights)
 	out_c := make([]ColorF, pw*ph, allocator)
 	out_raw := make([]ColorF, pw*ph, allocator)
+	// Raw = pre-mapping colours: the loaded colour grid for File, the
+	// synthesised grid for the auto sources (same grid the save is built from).
+	raw_src := cm_img.rgba
+	if colour_source != .File {
+		raw_src = auto_rgba
+	}
 	for i in 0 ..< pw*ph {
 		ci := int(indices[i])
 		if ci < cs.count {
@@ -427,11 +526,13 @@ preview_compute :: proc(
 			out_c[i] = ColorF{r = 1, g = 0, b = 1, a = 0}
 		}
 		o := i * 4
-		out_raw[i] = ColorF{
-			r = f32(cm_img.rgba[o]) / 255,
-			g = f32(cm_img.rgba[o+1]) / 255,
-			b = f32(cm_img.rgba[o+2]) / 255,
-			a = f32(cm_img.rgba[o+3]) / 255,
+		if raw_src != nil && o + 3 < len(raw_src) {
+			out_raw[i] = ColorF{
+				r = f32(raw_src[o]) / 255,
+				g = f32(raw_src[o+1]) / 255,
+				b = f32(raw_src[o+2]) / 255,
+				a = f32(raw_src[o+3]) / 255,
+			}
 		}
 	}
 	// Slot coverage: distinct mapped indices + top-3 by cell count.
@@ -493,39 +594,87 @@ preview_compute :: proc(
 			cwf := (fw + scale - 1) / scale
 			chf := (fh + scale - 1) / scale
 			hf32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
+			// Auto sources paint the FULL-RES source heights before the
+			// pipeline's in-place finalize, exactly like generate.
+			full_auto: []u8
+			if colour_source != .File {
+				full_auto = synth_colours(hf32, fw, fh, colour_source, colour_theme, 0, cancel)
+			}
 			for v, i in hf32 {
 				hf32[i] = v * 255.0
 			}
 			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
 			full_heights = modter_prepare_heights(hf_cell, cwf, chf, max_z, full_gran, modter_smooth, context.temp_allocator)
-			mirror_columns(full_heights, cwf, chf)
-			// Colours exactly like generate: map the FULL-RES pixels, then
-			// take each cell's mode (a colour difference changes which blocks
-			// merge, so this has to match or the estimate drifts).
-			cmf: ImageRGBA
-			cmf_ok := false
-			if use_cm_override && cm_override.rgba != nil {
-				cmf = resize_image_rgba(cm_override, fw, fh)
-				cmf_ok = cmf.rgba != nil
+			// NOTE: no X mirror yet — generate post-processes colours on the
+			// unmirrored grid and mirrors once just before the tiler; the one
+			// mirror below (with cols) matches it. Mirroring here as well
+			// cancelled the later flip out and made the exact Full estimate
+			// disagree with the save.
+			// Colours exactly like generate: map the FULL-RES pixels (File
+			// loads the colour grid; auto sources map their painted grid),
+			// then take each cell's mode (a colour difference changes which
+			// blocks merge, so this has to match or the estimate drifts).
+			px_cols: []u8
+			if colour_source != .File {
+				if full_auto != nil {
+					fimg := ImageRGBA {
+						width       = fw,
+						height      = fh,
+						pixel_bytes = 4,
+						rgba        = full_auto,
+					}
+					pc, cok := map_colors_opts(fimg, cs, cm_opts, context.temp_allocator)
+					if cok && len(pc) == fw * fh {
+						px_cols = pc
+					}
+				}
 			} else {
-				cmf, cmf_ok = load_image_rgba(cm_path, i32(fw), i32(fh))
-			}
-			if cmf_ok && cmf.width == fw && cmf.height == fh {
-				px_cols, cok := map_colors(cmf, cs, context.temp_allocator)
-				if cok && len(px_cols) == fw * fh {
-					cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
-					mirror_columns(cols, cwf, chf)
-					fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel)
-					full_plan = fp
-					full_w, full_h = cwf, chf
-					full_cancelled = fp_cancelled
+				cmf: ImageRGBA
+				cmf_ok := false
+				if use_cm_override && cm_override.rgba != nil {
+					cmf = resize_image_rgba(cm_override, fw, fh)
+					cmf_ok = cmf.rgba != nil
+				} else {
+					cmf, cmf_ok = load_image_rgba(cm_path, i32(fw), i32(fh))
+				}
+				if cmf_ok && cmf.width == fw && cmf.height == fh {
+					pc, cok := map_colors_opts(cmf, cs, cm_opts, context.temp_allocator)
+					if cok && len(pc) == fw * fh {
+						px_cols = pc
+					}
+				}
+				if cmf.rgba != nil {
+					delete(cmf.rgba)
+				}
+				if cmf.h16 != nil {
+					delete(cmf.h16)
 				}
 			}
-			if cmf.rgba != nil {
-				delete(cmf.rgba)
+			if px_cols != nil {
+				cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
+				if hillshade || slope_tint {
+					postprocess_colours(
+						cols,
+						full_heights,
+						cwf,
+						chf,
+						modter_step_px(full_gran),
+						cs,
+						cm_opts,
+						hillshade,
+						slope_tint,
+						context.temp_allocator,
+					)
+				}
+				mirror_columns(full_heights, cwf, chf)
+				mirror_columns(cols, cwf, chf)
+				fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel)
+				full_plan = fp
+				full_w, full_h = cwf, chf
+				full_cancelled = fp_cancelled
 			}
-			if cmf.h16 != nil {
-				delete(cmf.h16)
+			if full_auto != nil {
+				delete(full_auto)
 			}
 		}
 		if fw_img.rgba != nil {
@@ -603,6 +752,68 @@ preview_compute :: proc(
 		fill = max(0, est_classic - top)
 		est = top + fill + back
 	}
+	// --- classic LOD / brick-budget: exact mirror of generate --------------
+	// Same idea as Full's exact rebuild above: run the real prepare + merge
+	// count at the effective grid so the estimate equals the save exactly.
+	// Budget picks the effective dims with the same search generate uses;
+	// LOD then counts with the real planner. Off = nothing below changes.
+	eff_w, eff_h := fw, fh
+	lod_pct := f32(0)
+	if !is_full && (lod || budget > 0) && (fw * fh <= MAX_PIXELS || budget > 0) {
+		bp := Generate_Params{
+			hm_path       = hm_path,
+			cm_path       = cm_path,
+			cs_path       = cs_path,
+			target_w      = target_w,
+			target_l      = target_l,
+			max_z         = max_z,
+			step          = step,
+			bl_id         = bl_id,
+			do_ground     = do_ground,
+			do_gapfill    = do_gapfill,
+			do_optimize   = do_optimize,
+			preset        = preset,
+			write_owner   = write_owner,
+			modter_wedges = modter_wedges,
+			modter_size   = modter_size,
+			modter_gran   = modter_gran,
+			modter_smooth = modter_smooth,
+			print_name    = print_name,
+			hm_override   = hm_override,
+			use_hm_override = use_hm_override,
+			cm_override   = cm_override,
+			use_cm_override = use_cm_override,
+			perceptual_colour = perceptual_colour,
+			colour_dither = colour_dither,
+			hillshade     = hillshade,
+			slope_tint    = slope_tint,
+			colour_source = colour_source,
+			colour_theme  = colour_theme,
+			lod           = lod,
+			budget        = budget,
+			cancel        = cancel,
+		}
+		if budget > 0 {
+			if choice, berr := budget_choose(bp, &cs, fw, fh); berr == "" {
+				eff_w, eff_h = choice.w, choice.h
+			}
+		}
+		if preview_cancelled(cancel) {
+			return {}, false
+		}
+		ec, ep, cerr, eok := classic_exact_count(bp, &cs, eff_w, eff_h, cancel)
+		if !eok && cerr == "cancelled" {
+			return {}, false
+		}
+		if eok {
+			est = ec.total
+			top = ec.columns
+			back = ec.back
+			fill = max(0, est - top - back)
+			lod_pct = ep
+		}
+	}
+
 	// Flora estimate (live preview): real biome_scatter over exact
 	// full-res heights, whole map when small else sampled windows
 	// extrapolated by area. Skipped entirely when flora is off (est_flora
@@ -692,5 +903,6 @@ preview_compute :: proc(
 		steep_drop = brick_h,
 		line_bytes = lb, header_bytes = hb,
 		full_w = fw, full_h = fh,
+		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
 	}, true
 }

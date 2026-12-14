@@ -1,6 +1,7 @@
 package utils
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -25,10 +26,30 @@ colorset_destroy :: proc(cs: ^Colorset) {
 	cs.count = 0
 }
 
-// load_colorset parses a Blockland colourset file (§6).
-// Skips blank lines and any line whose first token starts with "DIV".
-// Per-line: if any component > 1, all four are divided by 255.
+// path_is_bls reports whether path has a .bls extension (case-insensitive).
+// Used to route a save file's embedded palette through the bounded header
+// reader instead of parsing the whole (up to ~10 MB) save as a colourset.
+path_is_bls :: proc(path: string) -> bool {
+	if len(path) < 4 {
+		return false
+	}
+	ext := strings.to_lower(path[len(path) - 4:], context.temp_allocator)
+	return ext == ".bls"
+}
+
+// load_colorset parses a Blockland colourset file (§6), or extracts the
+// 64-colour palette embedded in a .bls save header (bounded read, see
+// bls_palette.odin). Skips blank lines and any line whose first token starts
+// with "DIV". Per-line: if any component > 1, all four are divided by 255.
 load_colorset :: proc(path: string, allocator := context.allocator) -> (cs: Colorset, ok: bool) {
+	if path_is_bls(path) {
+		scs, err := bls_extract_palette(path, allocator)
+		if len(err) > 0 {
+			fmt.println("cannot load save palette:", path, "-", err)
+			return {}, false
+		}
+		return scs, true
+	}
 	data, read_err := os.read_entire_file(path, allocator)
 	if read_err != nil {
 		fmt.println("cannot read colorset:", path)
@@ -61,12 +82,24 @@ load_colorset :: proc(path: string, allocator := context.allocator) -> (cs: Colo
 		if !r_ok || !g_ok || !b_ok || !a_ok {
 			continue
 		}
+		// A non-finite component cannot be written as a valid palette value
+		// (it printed as NaN/Inf): skip the line like any other bad entry.
+		if math.is_nan(r) || math.is_nan(g) || math.is_nan(b) || math.is_nan(a) ||
+			math.is_inf(r) || math.is_inf(g) || math.is_inf(b) || math.is_inf(a) {
+			continue
+		}
 		if r > 1 || g > 1 || b > 1 || a > 1 {
 			r /= 255
 			g /= 255
 			b /= 255
 			a /= 255
 		}
+		// The save palette is 0..1 per channel: clamp negatives and residual
+		// out-of-range values instead of emitting them verbatim.
+		r = clamp(r, 0, 1)
+		g = clamp(g, 0, 1)
+		b = clamp(b, 0, 1)
+		a = clamp(a, 0, 1)
 		append(&colors, ColorF{r = r, g = g, b = b, a = a})
 		if len(colors) > 64 {
 			fmt.println("colorset has more than 64 colours:", path)
@@ -110,6 +143,18 @@ colorset_grouped_destroy :: proc(g: ^Colorset_Grouped, allocator := context.allo
 // the DIV grouping. Same acceptance rules (per-line /255, <= 64 total,
 // non-empty) or it fails the same way.
 load_colorset_groups :: proc(path: string, allocator := context.allocator) -> (g: Colorset_Grouped, ok: bool) {
+	if path_is_bls(path) {
+		cs, err := bls_extract_palette(path, allocator)
+		if len(err) > 0 {
+			return {}, false
+		}
+		names := make([]string, 1, allocator)
+		names[0] = strings.clone("Save", allocator)
+		starts := make([]int, 1, allocator)
+		counts := make([]int, 1, allocator)
+		counts[0] = BLS_PALETTE_SLOTS
+		return Colorset_Grouped{names = names, starts = starts, counts = counts, colors = cs.colors}, true
+	}
 	data, read_err := os.read_entire_file(path, allocator)
 	if read_err != nil {
 		return {}, false
@@ -169,12 +214,20 @@ load_colorset_groups :: proc(path: string, allocator := context.allocator) -> (g
 		if !r_ok || !g_ok || !b_ok || !a_ok {
 			continue
 		}
+		if math.is_nan(r) || math.is_nan(g) || math.is_nan(b) || math.is_nan(a) ||
+			math.is_inf(r) || math.is_inf(g) || math.is_inf(b) || math.is_inf(a) {
+			continue
+		}
 		if r > 1 || g > 1 || b > 1 || a > 1 {
 			r /= 255
 			g /= 255
 			b /= 255
 			a /= 255
 		}
+		r = clamp(r, 0, 1)
+		g = clamp(g, 0, 1)
+		b = clamp(b, 0, 1)
+		a = clamp(a, 0, 1)
 		append(&colors, ColorF{r = r, g = g, b = b, a = a})
 		counts[len(counts)-1] += 1
 		if len(colors) > 64 {

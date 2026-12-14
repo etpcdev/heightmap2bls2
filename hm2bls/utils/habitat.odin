@@ -1,5 +1,6 @@
 package utils
 
+import "core:slice"
 import a2b "../asset2bls"
 
 // Habitat rules for the flora post-process.
@@ -87,19 +88,15 @@ flora_water :: proc(heights: []int, w, h: int) -> Flora_Water {
 	if span <= 0 {
 		return {}
 	}
-	counts := make([]int, span + 1, context.temp_allocator)
-	for v in heights {
-		counts[v-mn] += 1
-	}
+	// Percentile via a sorted copy: an O(span) histogram over the raw height
+	// span blew up (and panicked on allocation failure) when Max height was
+	// set absurdly high with flora enabled (fuzz harness, 2026-12-14).
+	// sorted[want-1] is exactly the value the ascending histogram picked.
+	sorted := make([]int, len(heights), context.temp_allocator)
+	copy(sorted, heights)
+	slice.sort(sorted)
 	want := max(1, int(f32(len(heights)) * FLORA_SEA_PCTL))
-	pctl, acc := mn, 0
-	for c, i in counts {
-		acc += c
-		if acc >= want {
-			pctl = mn + i
-			break
-		}
-	}
+	pctl := sorted[clamp(want, 1, len(sorted)) - 1]
 	// Flat floor at the map minimum: table on it. Plateau above it: table
 	// just under the plateau (strictly-below cells only).
 	sea := pctl == mn ? pctl : pctl - 1

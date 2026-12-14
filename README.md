@@ -93,6 +93,21 @@ look.
   towers under cliffs so they aren't hollow. **Optimise** merges flat areas
   into the larger preset brick in blocks. **Ownership** writes an `+-OWNER`
   line per brick with your BL_ID (off = public bricks, like real saves).
+- **Update check** (Help → Update): opt-in on first boot; when enabled it
+  asks GitHub once per launch whether a newer release exists, silently doing
+  nothing when offline. Off makes no request.
+- **Colour source** (left panel): `File` uses your colourmap or painted
+  colours; `Auto-biome` paints colours from the heightmap with the active
+  theme; `Auto-material` paints theme-free rock/scree/sand/snow/grass rules.
+  Neither auto mode needs a colourmap file.
+- **LOD** merges the larger preset brick wherever the surface fits within
+  Step tolerance; **Budget** picks the resolution that lands at or under a
+  target brick count.
+- **Colour FX** (all off by default): perceptual CIELAB matching, ordered
+  dither, baked hillshade, and an altitude/slope tint. Off keeps the exact
+  old output.
+- **Make** also has continental masks (island, archipelago, peninsula,
+  continent) and a flow/river erosion Age slider beside the classic Erosion.
 - The status line and the **~** estimate update live; the numbers after
   generating are exact.
 
@@ -101,13 +116,19 @@ look.
 The **Editor** button docks the paint column with four tabs:
 
 - **Height** — sculpt with Raise, Lower, Smudge, Noise and Flat brushes,
-  adjustable size, strength and edge softness, with stroke undo and PNG export.
+  adjustable size, strength and edge softness, plus Mirror symmetry,
+  image brushes, crater/ridge/cliff/plateau/archipelago stamps and a
+  monotone **Curve...** height remap (one undo step), with stroke undo and PNG
+  export.
 - **Colour** — paint terrain colours from 28 biome palettes, Scatter or Solid,
   or let auto-biome assign a whole palette. The same tab can generate a fresh
   64-colour colourset (55 curated base colours + 9 sampled from the current
-  map), preview all 64 slots, edit any slot's RGB, and save it for use in game.
+  map), **Solve from map** for a minimised-error palette, edit any slot's
+  RGB, and edit a theme's colour ramp with live preview, then save for use in
+  game. A `.bls` save can be loaded directly as a colourset.
 - **Make** — generate a complete map procedurally: theme, seed, scale,
-  roughness, erosion and sea level, then tweak it by hand.
+  roughness, erosion age and sea level, plus continental masks, then tweak it
+  by hand.
 - **Flora** — scatter trees and rocks on the finished terrain, with a density
   slider; per-biome habitat rules keep trees off the waterbed and shore sand.
 
@@ -147,14 +168,20 @@ images. The last session is restored on next launch.
 
 ## Features
 
-- Heightmap + colourmap + colourset → valid `.bls` of real bricks
+- Heightmap + colourmap + colourset → valid `.bls` of real bricks, or a
+  heightmap alone with Auto-biome / Auto-material colours
 - Five brick presets, including ModTer with wedge/ramp autotiling
 - Nearest-colour mapping against your Blockland colourset (with cache)
 - Height brushes, biome painting, procedural maps, flora
 - Caret-editing number boxes, Tab navigation and a full keyboard workflow
 - Rect/Ellipse/Lasso selections with lossless float move and cut/copy/paste
 - Canvas zoom/pan and a heightmap overlay for painting against landforms
-- Colorset generation (55 curated + 9 sampled colours) from the current map
+- Colorset generation, per-map 64-colour solver, palette-from-save and ramp editor
+- Adaptive multi-size LOD, brick-budget autopilot, dither/perceptual colour,
+  baked hillshade and slope tint
+- Continental masks and flow/river hydraulic erosion in Make
+- Mirror painting, image brush, terrain stamps and height curve editor
+- Opt-in once-per-launch update check; CLI fuzz/property harness
 - In-app Help, status history, overwrite guard and cancellable generation
 - Live voxel preview with brick-count / file-size estimate and palette overlay
 - Named presets, last-session restore

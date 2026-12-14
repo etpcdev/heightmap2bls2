@@ -10,10 +10,12 @@ current width by the editor column instead of resetting it):
 - **Left panel — inputs:** file rows for [heightmap, colourmap, colours, output] each =
   text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
   Missing files/roots get a named first-run hint under the rows.
-  Brick preset radios (Default / Mini / MiniTall / ModTer Layered / ModTer Full),
-  ModTer cell/wedge/print controls (Full shows Granularity + Smooth rows), BL_ID,
-  Width/Length/Max-height sliders with Auto + int-box override, Step,
-  checkboxes: ground / gapfill / optimize / owner.
+  Colour source File / Auto-biome / Auto-material (auto modes need no
+  colourmap), colour FX checkboxes (perceptual, dither, hillshade, slope tint),
+  LOD + Budget rows, Brick preset radios (Default / Mini / MiniTall / ModTer
+  Layered / ModTer Full), ModTer cell/wedge/print controls (Full shows
+  Granularity + Smooth rows), BL_ID, Width/Length/Max-height sliders with Auto
+  + int-box override, Step, checkboxes: ground / gapfill / optimize / owner.
   **Generate** is async: green when ready, grey when preflight fails, red
   Cancel while running; the same button re-arms for an overwrite confirmation.
   Brick-count estimate + size, stage timings, status line.
@@ -30,14 +32,18 @@ current width by the editor column instead of resetting it):
   Replace/Add/Sub/Intersect); Height tools are Raise/Lower/Smudge/Noise/Flat
   (brushes to 3000px, wheel sizes, stroke undo, PNG export); Colour has the
   28 biome palettes with Scatter/Solid + auto-biome, the Gen colorset row and
-  its preview/editor modal, the Zoom row and the Hmap overlay slider; Make is
-  the procedural generator;
-  Flora scatters trees and rocks with a density slider.
+  its preview/editor modal, Solve-from-map and the theme Ramp editor, the Zoom
+  row and the Hmap overlay slider; Make is the procedural generator with
+  continental masks and flow-erosion Age; Flora scatters trees and rocks with a
+  density slider. Height also has Mirror, image brush, brush stamps and the
+  Curve editor; a .bls save can be picked as a colourset.
   Both Colour canvases zoom (`-` / `+` / Fit / %), shift+wheel at the cursor
   and middle-drag pan; the Hmap slider is view only.
 - **Numeric fields:** click places a caret at the clicked digit; arrows,
   Home/End, Delete, Enter/Esc and Up/Down (step) edit it. Tab/Shift+Tab walk
   the fields, the focused field has an amber ring.
+- **Update prompt:** first boot asks once whether to check GitHub releases
+  (Help → Update changes the choice; optional notice banner).
 - **Shortcuts:** Ctrl+G generate, Ctrl+O heightmap picker, Ctrl+Z/Y paint
   undo/redo, F1 Help, Ctrl+X/C/V/D/A + Enter selections. Esc closes the
   topmost thing: Help, focused box, dropdown, else the editor (never quits).

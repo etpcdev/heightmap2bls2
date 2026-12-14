@@ -48,10 +48,45 @@ Settings :: struct {
 	// Flora density percent (1..100). Added without bumping
 	// SETTINGS_VERSION: missing field loads as 0, mapped to 100 on apply.
 	flora_density: int,
+	// Make-tab continental mask (Proc_Mask as int: 0 = None/off) and flow
+	// erosion age (0 = classic droplet engine, >0 = flow/river solver).
+	// Added without bumping SETTINGS_VERSION: old files load as 0/0, which
+	// is the documented off/default path (byte-identical old output).
+	proc_mask:     int,
+	proc_age:      int,
 	// mtime of the last successful Generate (ns). Recognises the app's own
 	// output across restarts, so reopening the app and pressing Generate
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
+	// Optional colour features (appended at the end; old presets load as
+	// false = legacy byte-identical output).
+	perceptual_colour: bool,
+	colour_dither:     bool,
+	hillshade:         bool,
+	slope_tint:        bool,
+	// Height curve control points (append-only field; added without bumping
+	// SETTINGS_VERSION). Old files lack it and load as the zero curve, which
+	// height_curve_normalized turns into the identity (off). Applying the
+	// curve is an explicit height edit, never a pipeline step.
+	height_curve: Height_Curve,
+	// Generate colour source (0 File, 1 Auto-biome, 2 Auto-material; see
+	// utils/pipeline.odin Colour_Source). Appended at the very end and added
+	// without bumping SETTINGS_VERSION: old files load as 0 = File, the
+	// classic behaviour. Out-of-range values are clamped to File on apply.
+	colour_source: int,
+	// Opt-in update check: 0 = never asked, 1 = enabled, 2 = disabled.
+	// Appended last without a SETTINGS_VERSION bump: old files load as 0
+	// (unasked) on purpose, so upgrading asks once for consent. The GUI
+	// maps anything else to Unasked (see utils/update.odin).
+	update_check: int,
+	// Adaptive multi-size LOD for classic presets (large bricks on uniform
+	// footprints, small on detail, chosen per region). Appended without a
+	// SETTINGS_VERSION bump: old files load with LOD off (byte-identical
+	// output). See utils/lod.odin.
+	lod:           bool,
+	// Brick-budget autopilot target brick count (0 = off). Appended the same
+	// way: old files load 0 = off. See utils/budget.odin.
+	budget:        int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

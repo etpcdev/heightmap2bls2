@@ -74,7 +74,12 @@ colourset so brick `color_index` values are valid.
 - UI text uses the **system monospace font** (`fc-match monospace` on
   Linux, `%WINDIR%\Fonts` candidates on Windows, hardcoded fallbacks;
   raylib default font as last resort), loaded once at startup.
-- No network access, no non-vendor packages, no Python runtime dependencies.
+- **No network access**, with exactly one opt-in exception: the update check
+  (Help → Update, off unless the user enables it) may GET
+  `https://api.github.com/repos/etpcdev/heightmap2bls2/releases/latest` once
+  per launch with `User-Agent: hm2bls2/<version>`. No telemetry, no token, no
+  request while unasked/disabled, silent on failure. Everything else stays
+  offline. No non-vendor packages, no Python runtime dependencies.
 
 ## 3. Project layout
 
@@ -92,6 +97,11 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── help.odin             ← Help modal + status history
 │   │   ├── colorset_gen.odin     ← Colour-tab Gen colorset row
 │   │   ├── colorset_edit.odin    ← 64-slot colorset preview/editor modal
+│   │   ├── ramp_edit.odin        ← theme colour-ramp editor modal
+│   │   ├── height_curve.odin     ← monotone height curve editor modal
+│   │   ├── paint_mirror.odin     ← mirror/symmetry stroke helpers
+│   │   ├── paint_tools.odin      ← image brush + terrain stamps UI
+│   │   ├── update.odin           ← first-boot consent + release notice UI
 │   │   ├── select.odin           ← selection + float engine (Rect/Ellipse/Lasso)
 │   │   ├── sel_height.odin       ← selection ops on the height grid
 │   │   ├── sel_colour.odin       ← selection ops on the colour grids
@@ -102,6 +112,11 @@ slopdev/heightmap2bls/            ← project root
 │   ├── cli/main.odin             ← headless driver: gen / make / paint / biomes / colorset
 │   ├── cli/floracheck.odin       ← flora habitat acceptance sweep
 │   ├── cli/modtercheck.odin      ← ModTer Full piece census + coverage proof
+│   ├── cli/makecheck.odin        ← masks/erosion determinism + ratios proof
+│   ├── cli/materialcheck.odin    ← Auto-material rule-table proofs
+│   ├── cli/curvecheck.odin       ← height curve proofs
+│   ├── cli/editorcheck.odin      ← mirror/image-brush/stamp proofs
+│   ├── cli/fuzz.odin             ← fuzz/property harness (valid save or clean error)
 │   ├── asset2bls/                ← procedural props & flora built from bricks
 │   ├── utils/
 │   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
@@ -112,6 +127,21 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── colorset_edit.odin    ← colorset slot edit state + 69-line writer
 │   │   ├── modter_tile.odin      ← ModTer Full multi-size tiler
 │   │   ├── modter_geom.odin      ← decoded piece solids, seam/hole + too-steep proof
+│   │   ├── material.odin         ← theme-free Auto-material colour rules
+│   │   ├── color_fx.odin         ← CIELAB mapping, dither, hillshade, slope tint
+│   │   ├── lod.odin              ← adaptive multi-size LOD for classic presets
+│   │   ├── budget.odin           ← brick-budget resolution autopilot
+│   │   ├── height_curve.odin     ← monotone curve remap (h16 LUT)
+│   │   ├── bls_palette.odin      ← bounded palette extraction from a .bls
+│   │   ├── colorset_solve.odin   ← deterministic 64-colour k-means solver
+│   │   ├── biome_ramp.odin       ← session theme ramp overrides
+│   │   ├── image_brush.odin      ← PNG stamp sampling for the editor
+│   │   ├── mirror.odin           ← mirror/symmetry stroke math
+│   │   ├── stamp_shapes.odin     ← crater/ridge/cliff/plateau/arch stamps
+│   │   ├── semver.odin           ← release version comparison
+│   │   ├── http.odin             ← core:net/TLS HTTPS GET (update check only)
+│   │   ├── update.odin           ← update gating, GitHub JSON, outcome
+│   │   ├── update_test.odin      ← update/semver/HTTP unit tests
 │   │   ├── colormap.odin         ← cached nearest-RGBA mapping
 │   │   ├── heights.odin          ← resize_z / clamp_step / ground
 │   │   ├── heightmap.odin        ← heightmap_from_image_rgba (R/255)
@@ -340,8 +370,9 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
 
 - Conversion logic is GUI-independent pure `utils` procs (pipeline,
   preview, colorset, colorset_gen, colormap, canvas_view, heights,
-  heightmap, bricks, bls_writer, modter_tile, modter_geom, biome, procgen,
-  flora, habitat, paths, png16, presets), so it is smoke-tested
+  heightmap, bricks, bls_writer, modter_tile, modter_geom, material,
+  color_fx, lod, budget, height_curve, biome, procgen, flora, habitat,
+  paths, png16, presets), so it is smoke-tested
   headlessly through the CLI. `asset2bls/` is the brick-built prop/flora
   library used by the Flora post-process; it has no GUI or pipeline deps.
 - GUI state lives in `gui.App`; settings round-trip through

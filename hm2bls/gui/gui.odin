@@ -37,10 +37,14 @@ ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
 ID_SMOOTH   :: 18
+ID_BUDGET   :: 20
 ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
 ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
 ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
 ID_CS_EDIT_B :: 42
+ID_RAMP_R   :: 50 // colour-ramp editor channel boxes
+ID_RAMP_G   :: 51
+ID_RAMP_B   :: 52
 ID_PRESET   :: 22
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
@@ -104,6 +108,13 @@ App :: struct {
 	cs_edit_open: bool,
 	cs_edit_sel:  int,
 	cs_edit_rgb:  [3]int,
+	// colour-ramp editor (session override per theme; gui/ramp_edit.odin)
+	ramp_open:  bool,
+	ramp_theme: int,
+	ramp_sel:   int,
+	ramp_n:     int,
+	ramp_buf:   [hm.RAMP_SLOTS][3]u8,
+	ramp_rgb:   [3]int,
 
 	// parameters
 	target_w:    int, // 0 = keep native size
@@ -114,9 +125,15 @@ App :: struct {
 	ground:      bool,
 	gapfill:     bool,
 	optimize:    bool,
+	lod:         bool, // adaptive multi-size LOD (classic presets)
+	budget:      int, // brick-budget autopilot target (0 = off)
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
+	perceptual_colour: bool, // CIELAB nearest colour mapping
+	colour_dither:     bool, // ordered Bayer dither
+	hillshade:         bool, // baked hillshade
+	slope_tint:        bool, // altitude/slope tint
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
@@ -201,10 +218,28 @@ App :: struct {
 	paint_redo:     [dynamic][]u8,
 	paint_undo_h:   [dynamic][]u16, // paired h16 snapshots (nil entry = no h16)
 	paint_redo_h:   [dynamic][]u16,
+	// P3 editor tools (mirror / image brush / terrain stamps; primitives
+	// live in utils/mirror.odin, utils/image_brush.odin,
+	// utils/stamp_shapes.odin; see gui/paint_mirror.odin + paint_tools.odin)
+	mirror_on:        bool, // symmetry painting (default off = old path)
+	mirror_axis:      hm.Mirror_Axis,
+	stamp_on:         bool, // height stamp mode active (Height tab)
+	stamp_shape:      hm.Stamp_Shape,
+	img_brush_path:   string, // typed/browsed image path (heap when edited)
+	img_brush_cursor: int,
+	img_brush_img:    hm.ImageRGBA, // loaded stamp source (h16 kept if present)
+	img_brush_loaded: bool,
+	img_brush_on:     bool, // use image as the active brush/stamp
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
 	paint_target:   Paint_Target, // Height / Colour / Make / Flora tab in the editor
-	colour_source: Colour_Source, // File (loaded+painted grid) vs Biome (generated)
+	colour_source: Colour_Source, // Editor colour tab: File grid vs Biome layer
+	// Generate colour input (main panel "Colour source" control; persisted
+	// as Settings.colour_source): File = the colour grid the editor has
+	// selected (colormap or Biome layer), Auto_Biome / Auto_Material =
+	// synthesised from the loaded heights at Generate time (no colormap
+	// needed). Separate from colour_source, which only picks the editor canvas.
+	gen_colour:     hm.Colour_Source,
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
 	cm_painting:    bool, // colour stroke in progress
@@ -247,8 +282,10 @@ App :: struct {
 	proc_size:    int, // map edge in px (256 / 512 / 1024 buttons)
 	proc_scale:   int, // feature scale 1..8 (3 = recipe neutral; default 1)
 	proc_octaves: int, // fBm octaves 1..8
-	proc_erosion: int, // droplet erosion 0..60 (x2000 droplets) + talus finish
+	proc_erosion: int, // hydraulic erosion strength 0..60 (legacy droplets or flow)
+	proc_age:     int, // flow/river erosion age 0..60 (0 = classic droplets)
 	proc_sea:     int, // water table 0..100 (50 neutral, 100 flooded)
+	proc_mask:    hm.Proc_Mask, // continental mask preset (default None/off)
 	biome_menu_open: bool, // Make-tab theme dropdown expanded (drawn last)
 	biome_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 	folio_open:      [3]bool, // Colour-tab biome folders expanded (Natural/Exotic/Worlds)
@@ -268,6 +305,16 @@ App :: struct {
 	help_open:   bool, // Help panel visible (F1 / footer button)
 	help_sel:    int, // Help panel section
 	help_scroll: f32, // Help body scroll offset (px)
+	// Opt-in update check (gui/update.odin): persisted mode + first-boot
+	// consent modal + at most one background request per launch.
+	update_mode:    hm.Update_Mode, // Unasked / Enabled / Disabled (persisted)
+	update_open:    bool, // first-boot consent modal visible
+	upd_started:    bool, // a check was launched this session (once)
+	upd_busy:       bool, // worker running
+	upd_thread:     ^thread.Thread,
+	upd_job:        ^Update_Job,
+	upd_out:        hm.Update_Outcome, // latest result (owned strings)
+	upd_dismissed:  bool, // banner closed for this session
 	status_hist: [5]string, // newest-first status log for the Help panel
 	status_hist_n: int,
 	arm:         Arm_State, // two-press confirm shared by destructive buttons
@@ -281,6 +328,23 @@ App :: struct {
 	ow_path:     string, // output the arm applies to (heap clone)
 	ow_until:    f64, // rl.GetTime() deadline for the arm
 	biome_sel:   int, // keyboard-highlighted theme menu cell
+
+	// height curve remap (see gui/height_curve.odin + utils/height_curve.odin)
+	height_curve:       hm.Height_Curve, // persisted setting (identity = off)
+	curve_open:         bool, // modal editor visible
+	curve_edit:         hm.Height_Curve, // working copy inside the modal
+	curve_sel:          int, // selected control point index
+	curve_drag:         bool, // dragging a control point
+	curve_drag_idx:     int, // point being dragged
+	curve_last_click_t: f64, // double-click detection on the graph
+	curve_last_click_x: f32,
+	curve_last_click_y: f32,
+	curve_base_rgba:    []u8, // pre-modal grid snapshot for preview/cancel/undo
+	curve_base_h16:     []u16,
+	curve_base_has_h16: bool,
+	curve_base_seq:     int,
+	curve_base_edited:  bool,
+	curve_hist:         [64]f32, // normalized input-height histogram (graph backdrop)
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -335,12 +399,18 @@ new_app :: proc() -> App {
 		paint_strength = 10,
 		paint_flat = 128,
 		brush_shape = .Disc,
+		mirror_on = false,
+		mirror_axis = .Vertical,
+		stamp_on = false,
+		stamp_shape = .Crater,
 		proc_seed = 1234,
 		proc_size = 512,
 		proc_scale = 1,
 		proc_octaves = 4,
 		proc_erosion = 12,
+		proc_age = 0,
 		proc_sea = 50,
+		proc_mask = .None,
 		folio_open = {true, true, true},
 		pv_shade = true,
 		pv_show_pal = true,
@@ -352,6 +422,9 @@ new_app :: proc() -> App {
 		cv_cm = hm.canvas_view_reset(),
 		cv_bm = hm.canvas_view_reset(),
 		hm_overlay = 35,
+		height_curve = hm.height_curve_default(),
+		curve_edit = hm.height_curve_default(),
+		curve_sel = 2,
 	}
 	apply_factory_defaults(&app)
 	// One-time import of presets saved next to the binary by older builds.
@@ -364,6 +437,12 @@ new_app :: proc() -> App {
 		apply_settings(&app, s)
 		app.status = "restored last session"
 		app.status_ok = true
+	}
+	// First boot / upgrade / factory Reset: ask once for update-check
+	// consent. The answer is persisted; this never appears again unless
+	// Reset returns the field to Unasked.
+	if app.update_mode == .Unasked {
+		app.update_open = true
 	}
 	preset_refresh_list(&app)
 	return app
@@ -382,15 +461,26 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.ground = false
 	app.gapfill = true
 	app.optimize = false
+	app.lod = false
+	app.budget = 0
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
+	app.perceptual_colour = false
+	app.colour_dither = false
+	app.hillshade = false
+	app.slope_tint = false
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
 	app.modter_gran = 4
 	app.modter_smooth = 0
+	app.height_curve = hm.height_curve_default()
 	app.pv_shade = true
+	app.proc_mask = .None
+	app.proc_age = 0
+	app.gen_colour = .File
+	app.update_mode = .Unasked // factory Reset returns to the consent prompt
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
@@ -443,6 +533,8 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		ground = app.ground,
 		gapfill = app.gapfill,
 		optimize = app.optimize,
+		lod = app.lod,
+		budget = app.budget,
 		write_owner = app.write_owner,
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
@@ -453,7 +545,16 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		pv_shade = app.pv_shade,
 		flora = app.flora,
 		flora_density = app.flora_density,
+		proc_mask = int(app.proc_mask),
+		proc_age = clamp(app.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
+		perceptual_colour = app.perceptual_colour,
+		colour_dither = app.colour_dither,
+		hillshade = app.hillshade,
+		slope_tint = app.slope_tint,
 		last_out_ns = app.gen_wrote_ns,
+		height_curve = app.height_curve,
+		colour_source = int(app.gen_colour),
+		update_check = int(app.update_mode),
 	}
 }
 
@@ -498,8 +599,14 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.ground = s.ground
 	app.gapfill = s.gapfill
 	app.optimize = s.optimize
+	app.lod = s.lod
+	app.budget = max(s.budget, 0)
 	app.write_owner = s.write_owner
 	app.flora = s.flora
+	app.perceptual_colour = s.perceptual_colour
+	app.colour_dither = s.colour_dither
+	app.hillshade = s.hillshade
+	app.slope_tint = s.slope_tint
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		app.flora_density = s.flora_density
 	} else {
@@ -512,9 +619,24 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.modter_size = hm.modter_valid_size(s.modter_size)
 	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	app.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
+	app.height_curve = hm.height_curve_normalized(s.height_curve)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
+	if s.proc_mask >= 0 && s.proc_mask < hm.PROC_MASK_COUNT {
+		app.proc_mask = hm.Proc_Mask(s.proc_mask)
+	} else {
+		app.proc_mask = .None
+	}
+	if s.proc_age >= 0 && s.proc_age <= hm.PROC_FLOW_AGE_MAX {
+		app.proc_age = s.proc_age
+	} else {
+		app.proc_age = 0
+	}
+	app.gen_colour = hm.colour_source_from_int(s.colour_source)
+	// Missing/unknown values (old files, old presets) become Unasked —
+	// the opt-in prompt is intentionally shown again on upgrade.
+	app.update_mode = hm.update_mode_valid(s.update_check)
 }
 
 // reset_settings_keep_images restores factory defaults for everything
@@ -702,6 +824,11 @@ run :: proc() {
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(640, 480)
 	rl.SetTargetFPS(60)
+	// Opt-in update check: exactly one background request per launch, and
+	// only after a real window exists (a failed headless start sends none).
+	if app.update_mode == .Enabled {
+		update_launch(&app)
+	}
 	// System monospace for all UI text (fc-match / Fonts lookup with
 	// bundled-path fallbacks; helpers degrade to the default font).
 	app.font, app.font_ok = load_mono_font()
@@ -770,6 +897,7 @@ app_free :: proc(app: ^App) {
 		for !thread.is_done(app.bm_thread) {}
 		biome_finish(app)
 	}
+	update_free(app)
 	if app.hm_tex.id != 0 {
 		rl.UnloadTexture(app.hm_tex)
 	}
@@ -787,6 +915,7 @@ app_free :: proc(app: ^App) {
 	hm.colorset_grouped_destroy(&app.cs_pal)
 	delete(app.cs_pal_key)
 	hm.preview_free(&app.pv)
+	curve_modal_abort(app)
 	paint_clear(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
@@ -817,6 +946,18 @@ app_free :: proc(app: ^App) {
 	}
 	delete(app.ow_path)
 	delete(app.gen_wrote_path)
+	// P3 editor tool state: brush image + typed path.
+	if app.img_brush_img.rgba != nil {
+		delete(app.img_brush_img.rgba)
+	}
+	if app.img_brush_img.h16 != nil {
+		delete(app.img_brush_img.h16)
+	}
+	app.img_brush_img = {}
+	if len(app.img_brush_path) > 0 {
+		delete(app.img_brush_path)
+		app.img_brush_path = ""
+	}
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -878,6 +1019,9 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 // changing the path retries naturally via the mismatch above).
 refresh_previews :: proc(app: ^App) {
 	if app.hm_path != app.hm_loaded {
+		if app.curve_open {
+			curve_modal_abort(app)
+		}
 		if app.hm_path == "" {
 			// Image gone: drop edits too (undo of a stale grid must
 			// never resurrect under a future load).
@@ -968,6 +1112,7 @@ frame :: proc(app: ^App) {
 
 	refresh_previews(app)
 	gen_poll(app)
+	update_poll(app)
 	// Destructive buttons: a click anywhere else disarms the pending press.
 	arm_update(&ui, &app.arm)
 
@@ -982,11 +1127,30 @@ frame :: proc(app: ^App) {
 	if cs_edit_pass {
 		colorset_edit_capture(&ui)
 	}
+	ramp_pass := app.ramp_open
+	if ramp_pass {
+		ramp_edit_capture(&ui)
+	}
+	// Height curve editor modal (gui/height_curve.odin): same capture
+	// contract, passed at the end of the frame on top of everything.
+	curve_pass := app.curve_open
+	if curve_pass {
+		curve_modal_capture(&ui)
+	}
+
+	// First-boot update consent modal: same two-pass contract as Help and
+	// the highest priority input owner (it only exists before any answer).
+	if app.update_open {
+		update_prompt_panel(&ui, app, true)
+		ui.mouse_clicked = false
+		ui.mouse_released = false
+		ui.mouse_down = false
+	}
 
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open {
 		app.help_open = !app.help_open
 	}
 	if app.help_open {
@@ -996,19 +1160,33 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open || app.cs_edit_open
+	ui.modal = app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.update_open
 
-	// Esc closes the topmost thing: Help, the colourset editor, a focused
-	// text/number box (the widget itself cancels + defocuses), a dropdown,
-	// else the paint editor.
+	// Esc closes the topmost thing: update consent, Help, the colourset /
+	// ramp / curve editors, a focused text/number box, dropdown, else editor.
+	// defocuses), a dropdown, else the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
-		if app.help_open {
+		if app.update_open {
+			// The modal's input pass already turned this into "No thanks";
+			// never fall through to closing the paint editor as well.
+		} else if app.help_open {
 			app.help_open = false
 		} else if app.cs_edit_open {
 			// A focused box eats the first Esc (restores its value);
 			// with nothing focused the modal closes.
 			if app.ui_focus == 0 {
 				cs_edit_close(app, &ui)
+			}
+		} else if app.ramp_open {
+			if app.ui_focus == 0 {
+				ramp_edit_close(app, &ui)
+			}
+		} else if app.curve_open {
+			if app.ui_focus == 0 {
+				curve_modal_cancel(app)
+				ui.focus = 0
+				app.ui_focus = 0
+				num_cancel_session()
 			}
 		} else if app.ui_focus != 0 {
 			// consumed by the focused box
@@ -1025,7 +1203,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open && !app.cs_edit_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -1039,7 +1217,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && !app.cs_edit_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -1100,7 +1278,42 @@ frame :: proc(app: ^App) {
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset", true, .Colorset)
+	// Generate colour source: File keeps using the colour grid above (or the
+	// editor's Biome layer when that canvas is selected); the two auto modes
+	// paint the colours from the heightmap inside Generate, so no colormap
+	// file is needed. Persisted as Settings.colour_source.
+	draw_label("Colour source (Generate)", row.x, row.y - 18, col_text_dim)
+	cs_names := [3]string{"File", "Auto-biome", "Auto-material"}
+	cs_btn_w := (row.w - 8) / 3
+	for i in 0 ..< 3 {
+		b := Rect{x = row.x + i * (cs_btn_w + 4), y = row.y, w = cs_btn_w, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if int(app.gen_colour) == i {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(&ui, b, cs_names[i], bg, fg) {
+			app.gen_colour = hm.Colour_Source(i)
+		}
+	}
+	if app.gen_colour == .File {
+		row.y += ROW_LABEL_BOX
+	} else {
+		// Caption: which theme the auto-biome painter reads (the editor's
+		// Colour tab selects it), or that material mode is theme-free.
+		row.y += 30
+		caption := "from heights - material rules"
+		if app.gen_colour == .Auto_Biome {
+			caption = fmt.tprintf(
+				"from heights - theme %s",
+				hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name,
+			)
+		}
+		draw_label_fit(caption, row.x, row.y, row.w, col_text_dim)
+		row.y += 16 + 6 + 18
+	}
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset or save (.bls)", true, .Colorset)
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
 	// First-run / recovery hint: a fresh install with a moved binary or a
@@ -1221,13 +1434,33 @@ frame :: proc(app: ^App) {
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 		row.y += ROW_CHECK
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+		row.y += ROW_CHECK
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "LOD (adaptive large bricks)", &app.lod)
 	}
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Perceptual colour (CIELAB nearest)", &app.perceptual_colour)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (ordered Bayer 8x8)", &app.colour_dither)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Baked hillshade (NW light + AO)", &app.hillshade)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slope tint (green/rock/snow)", &app.slope_tint)
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
 	row.y += 24 // clear the owner checkbox above by 4
+	if !is_full {
+		// Brick-budget autopilot target (0 = off): lowers the effective
+		// resolution (and reports it) so the save lands at or under N bricks.
+		row.y += 18
+		num_row(&ui, "Brick budget (0 = off)", &app.budget, ID_BUDGET, row)
+		if app.budget < 0 {
+			app.budget = 0
+		}
+		row.y += ROW_BOX_NEXT
+	}
 	draw_label("Default", row.x, row.y, col_text_dim)
 	preset_btn_w := (row.w - 8) / 3
 	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w - 15, row.y, col_text_dim)
@@ -1502,6 +1735,7 @@ frame :: proc(app: ^App) {
 		refresh_voxel(app)
 		biome_poll(app)
 		voxel_draw(&ui, app, three_d)
+		update_banner(&ui, app, preview)
 	}
 	if app.paint_open {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
@@ -1540,6 +1774,41 @@ frame :: proc(app: ^App) {
 		colorset_edit_panel(&eui, app)
 		ui.focus = eui.focus // the modal's boxes own the focus id
 	}
+	// Colour-ramp editor: same deferred single widget pass as the colourset
+	// modal (mouse edges captured at the top of the frame).
+	if app.ramp_open && ramp_pass {
+		eui := ui
+		eui.mouse_pos = _ramp_edit_mouse
+		eui.mouse_clicked = _ramp_edit_clicked
+		eui.mouse_released = _ramp_edit_released
+		eui.mouse_down = _ramp_edit_down
+		eui.modal = false
+		eui.clip_on = false
+		ramp_edit_panel(&eui, app)
+		ui.focus = eui.focus
+	}
+	// Height curve editor modal: deferred widget/draw pass with the frame's
+	// captured mouse edges restored.
+	if app.curve_open && curve_pass {
+		eui := ui
+		eui.mouse_pos = _curve_mouse
+		eui.mouse_clicked = _curve_clicked
+		eui.mouse_released = _curve_released
+		eui.mouse_down = _curve_down
+		eui.modal = false
+		eui.clip_on = false
+		curve_modal_panel(&eui, app)
+		ui.focus = eui.focus
+	}
+	// Consent modal draws above everything (it only exists until answered).
+	if app.update_open {
+		hui := ui
+		hui.mouse_pos = _update_mouse
+		hui.mouse_clicked = false
+		hui.mouse_released = false
+		hui.mouse_down = false
+		update_prompt_panel(&hui, app, false)
+	}
 	// Tab / Shift+Tab walk the numeric fields in panel order (they register
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
@@ -1557,7 +1826,7 @@ tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.update_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
@@ -1627,13 +1896,15 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
-		app.flora, app.flora_density, app.biome_idx, app.proc_seed)
+		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
+		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint,
+		int(app.gen_colour), app.lod, app.budget)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -1866,7 +2137,7 @@ draw_preview :: proc(
 		if reset_kind == .Biome {
 			bm_clear(app)
 			app.colour_source = .File
-			app.status = "biome layer cleared - File feeds Generate"
+			app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 			app.status_ok = true
 		} else {
 			delete(path^)
@@ -1905,16 +2176,18 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	if !os.exists(app.hm_path) {
 		return "heightmap file missing - pick it again with ... on the Heightmap row", false
 	}
-	if app.colour_source == .Biome {
-		if app.bm_img.rgba == nil {
-			return "biome layer is empty (Auto-biome first, or switch to File)", false
-		}
-	} else {
-		if app.cm_path == "" && app.cm_seq == 0 {
-			return "no colormap selected - pick one with ... on the Colormap row", false
-		}
-		if app.cm_path != "" && !os.exists(app.cm_path) {
-			return "colormap file missing - pick it again with ... on the Colormap row", false
+	if app.gen_colour == .File {
+		if app.colour_source == .Biome {
+			if app.bm_img.rgba == nil {
+				return "biome layer is empty (Auto-biome first, or switch to File)", false
+			}
+		} else {
+			if app.cm_path == "" && app.cm_seq == 0 {
+				return "no colormap selected - pick one with ... on the Colormap row (or pick an Auto colour source)", false
+			}
+			if app.cm_path != "" && !os.exists(app.cm_path) {
+				return "colormap file missing - pick it again with ... on the Colormap row", false
+			}
 		}
 	}
 	if app.cs_path == "" {
@@ -1965,7 +2238,7 @@ generate_bls :: proc(app: ^App) {
 	// ask for a second press before clobbering it.
 	out_exists := os.exists(app.out_path)
 	out_ns := output_mtime_ns(app.out_path)
-	in_ns := newest_input_ns(app, app.colour_source != .Biome)
+	in_ns := newest_input_ns(app, app.colour_source != .Biome && app.gen_colour == .File)
 	own_ns := app.gen_wrote_ns if app.gen_wrote_path == app.out_path else 0
 	if overwrite_needs_confirm(out_exists, out_ns, in_ns, own_ns) && !overwrite_armed(app) {
 		overwrite_arm(app)

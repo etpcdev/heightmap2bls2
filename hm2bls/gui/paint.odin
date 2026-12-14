@@ -41,6 +41,7 @@ ID_PROC_SCALE :: 24
 ID_PROC_OCT   :: 25
 ID_PROC_ER    :: 26
 ID_PROC_SEA   :: 27
+ID_PROC_AGE   :: 46
 
 PROC_SIZE_MIN :: 16
 PROC_SIZE_MAX :: 1024
@@ -52,6 +53,8 @@ PROC_OCT_MAX  :: 8
 PROC_ER_MIN   :: 0
 PROC_ER_MAX   :: 60
 PROC_ER_DROPS :: 2000 // droplets per Erosion slider unit (max 120k)
+PROC_AGE_MIN  :: 0
+PROC_AGE_MAX  :: hm.PROC_FLOW_AGE_MAX
 PROC_SEA_MIN  :: 0
 PROC_SEA_MAX  :: 100
 
@@ -340,6 +343,11 @@ biome_begin_stroke :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.cm_redo)
+	// Mirror colour scatter/noise needs a per-stroke seed; only drawn while
+	// mirroring is on so the mirror-off random stream is untouched.
+	if app.mirror_on {
+		app.paint_stroke_seed = rand.int_range(0, 1 << 30)
+	}
 }
 
 // biome_scatter_dab replaces pixels in the brush disc with weighted biome
@@ -410,6 +418,14 @@ biome_solid_dab :: proc(app: ^App, cx, cy: int) {
 }
 
 biome_stamp :: proc(app: ^App, px, py: int) {
+	if img_brush_active(app) {
+		img_brush_stamp(app, px, py)
+		return
+	}
+	if app.mirror_on {
+		biome_stamp_mirror(app, px, py)
+		return
+	}
 	if app.biome_mode == .Solid {
 		biome_solid_dab(app, px, py)
 	} else {
@@ -422,8 +438,15 @@ biome_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
+	first := 0
+	if img_brush_active(app) {
+		step = max(1, app.paint_size / 2)
+		if dist > 0 {
+			first = 1 // click already stamped the start cell
+		}
+	}
 	n := max(1, int(dist / f64(step)))
-	for i in 0 ..= n {
+	for i in first ..= n {
 		t := f64(i) / f64(n)
 		biome_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
@@ -527,7 +550,8 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.cm_last_ok = true
 		biome_stamp(app, px, py)
 		sp := paint_brush_span(app)
-		biome_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
+		x0, y0, x1, y1 := hm.mirror_expand_bbox(app.cm_img.width, app.cm_img.height, app.mirror_axis, app.mirror_on, px - sp, py - sp, px + sp, py + sp)
+		biome_reupload_rect(app, x0, y0, x1, y1)
 	} else if ui.mouse_down && app.cm_painting && valid {
 		lx, ly := app.cm_last_x, app.cm_last_y
 		if !(app.cm_last_ok && px == lx && py == ly) {
@@ -541,7 +565,8 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			app.cm_last_y = py
 			app.cm_last_ok = true
 			sp := paint_brush_span(app)
-			biome_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			x0, y0, x1, y1 := hm.mirror_expand_bbox(app.cm_img.width, app.cm_img.height, app.mirror_axis, app.mirror_on, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			biome_reupload_rect(app, x0, y0, x1, y1)
 		}
 	} else if ui.mouse_down && app.cm_painting && !valid {
 		// dragged off the image: keep the stroke open, resume on re-entry
@@ -737,10 +762,12 @@ biome_finish :: proc(app: ^App) {
 		delete(app.bm_loaded)
 		if job.kind == .Auto {
 			app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", job.theme))
-			app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate", job.theme))
+			suffix := " - Biome layer feeds Generate" if app.gen_colour == .File else ""
+			app.status = strings.clone(fmt.tprintf("auto-biome painted (%s)%s", job.theme, suffix))
 		} else {
 			app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", job.seed))
-			app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d) - Biome layer feeds Generate", job.seed))
+			suffix := " - Biome layer feeds Generate" if app.gen_colour == .File else ""
+			app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d)%s", job.seed, suffix))
 		}
 		app.status_ok = true
 	}
@@ -824,8 +851,10 @@ procgen_apply :: proc(app: ^App) {
 	hs := hm.procgen_heights2(size, app.proc_seed, recipe, app.proc_octaves,
 		f32(clamp(app.proc_scale, PROC_SCALE_MIN, PROC_SCALE_MAX)) / 3, sea_user)
 	defer delete(hs)
-	hm.proc_erode_droplets(hs, size, size,
-		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX) * PROC_ER_DROPS,
+	hm.proc_apply_continental_mask(hs, size, size, app.proc_mask, app.proc_seed, recipe.amp)
+	hm.proc_erode_hydraulic(hs, size, size,
+		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX),
+		clamp(app.proc_age, PROC_AGE_MIN, PROC_AGE_MAX),
 		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
 	hm.proc_erode(hs, size, size, 5)
 	app.hm_height_ref = hm.procgen_stretch_peak(hs)
@@ -976,11 +1005,46 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	}
 	y += 30
 
+	// Continental mask presets: two rows (Off/Island/Archipelago, then
+	// Peninsula/Continent), full names where they fit.
+	draw_label("Mask", r.x + 8, y + 4, col_text_dim)
+	mw1 := (r.w - 72 - 8 - 8) / 3
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 72 + i * (mw1 + 4), y = y, w = mw1, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if int(app.proc_mask) == i {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, hm.PROC_MASK_NAMES[i], bg, fg) {
+			app.proc_mask = hm.Proc_Mask(i)
+		}
+	}
+	y += 28
+	mw2 := (r.w - 72 - 8 - 4) / 2
+	for i in 0 ..< 2 {
+		mi := i + 3
+		b := Rect{x = r.x + 72 + i * (mw2 + 4), y = y, w = mw2, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if int(app.proc_mask) == mi {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, hm.PROC_MASK_NAMES[mi], bg, fg) {
+			app.proc_mask = hm.Proc_Mask(mi)
+		}
+	}
+	y += 30
+
 	paint_slider_row(ui, "Scale", &app.proc_scale, ID_PROC_SCALE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SCALE_MIN, PROC_SCALE_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Octaves", &app.proc_octaves, ID_PROC_OCT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_OCT_MIN, PROC_OCT_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Erosion", &app.proc_erosion, ID_PROC_ER, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_ER_MIN, PROC_ER_MAX, 72)
+	y += 30
+	paint_slider_row(ui, "Age", &app.proc_age, ID_PROC_AGE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_AGE_MIN, PROC_AGE_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
 	y += 30
@@ -1009,6 +1073,8 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	draw_label("replaces height + colour grids", r.x + 8, y, col_text_dim)
 	y += 20
 	draw_label("same seed + sliders = same map", r.x + 8, y, col_text_dim)
+	y += 20
+	draw_label("Age 0 = classic droplets, >0 = rivers", r.x + 8, y, col_text_dim)
 }
 
 // flora_tab holds the flora post-process options (trees & rocks): enable
@@ -1562,6 +1628,18 @@ flat_dab :: proc(app: ^App, cx, cy: int) {
 // paint_stamp applies one dab of the active tool; paint_stamp_segment
 // interpolates along a drag vector for solid lines at speed.
 paint_stamp :: proc(app: ^App, px, py: int) {
+	if img_brush_active(app) && app.paint_target == .Height {
+		img_brush_stamp(app, px, py)
+		return
+	}
+	if app.stamp_on {
+		height_stamp_at(app, px, py)
+		return
+	}
+	if app.mirror_on {
+		paint_stamp_mirror(app, px, py)
+		return
+	}
 	if app.paint_mode == .Smudge {
 		smudge_dab(app, px, py)
 	} else if app.paint_mode == .Noise {
@@ -1578,8 +1656,15 @@ paint_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
+	first := 0
+	if app.stamp_on || (img_brush_active(app) && app.paint_target == .Height) {
+		step = max(1, app.paint_size / 2)
+		if dist > 0 {
+			first = 1 // click already stamped the start cell
+		}
+	}
 	n := max(1, int(dist / f64(step)))
-	for i in 0 ..= n {
+	for i in first ..= n {
 		t := f64(i) / f64(n)
 		paint_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
@@ -1705,7 +1790,11 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.paint_size < PAINT_SIZE_MIN {
 		return
 	}
-	if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
+	if app.stamp_on {
+		if app.paint_strength < PAINT_STR_MIN {
+			return
+		}
+	} else if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
 		return
 	}
 	inner := paint_canvas_inner(r)
@@ -1725,7 +1814,8 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.paint_last_ok = true
 		paint_stamp(app, px, py)
 		sp := paint_brush_span(app)
-		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
+		x0, y0, x1, y1 := hm.mirror_expand_bbox(app.hm_img.width, app.hm_img.height, app.mirror_axis, app.mirror_on, px - sp, py - sp, px + sp, py + sp)
+		paint_reupload_rect(app, x0, y0, x1, y1)
 	} else if ui.mouse_down && app.painting && valid {
 		lx, ly := app.paint_last_x, app.paint_last_y
 		if !(app.paint_last_ok && px == lx && py == ly) {
@@ -1739,7 +1829,8 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			app.paint_last_y = py
 			app.paint_last_ok = true
 			sp := paint_brush_span(app)
-			paint_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			x0, y0, x1, y1 := hm.mirror_expand_bbox(app.hm_img.width, app.hm_img.height, app.mirror_axis, app.mirror_on, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			paint_reupload_rect(app, x0, y0, x1, y1)
 		}
 	} else if ui.mouse_down && app.painting && !valid {
 		// dragged off the image: keep the stroke open, resume on re-entry
@@ -1841,6 +1932,10 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
+	if img_brush_active(app) && app.paint_target == .Height {
+		draw_image_brush_overlay(&app.hm_img, r, app.cv_hm, &app.img_brush_img, px, py, app.paint_size, app.mirror_on, app.mirror_axis)
+		return
+	}
 	cx := ox + (f32(px) + 0.5) * scale
 	cy := oy + (f32(py) + 0.5) * scale
 	rad := f32(max(1, app.paint_size)) * scale
@@ -1848,6 +1943,9 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 		rad = 3
 	}
 	canvas_brush_ring(cx, cy, rad, col_accent_hover)
+	if app.mirror_on {
+		canvas_mirror_rings(&app.hm_img, r, app.cv_hm, app.mirror_axis, px, py, rad, col_accent_hover)
+	}
 }
 
 // bm_canvas draws the generated biome layer (view-only: regenerations
@@ -1910,6 +2008,10 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
+	if img_brush_active(app) {
+		draw_image_brush_overlay(&app.cm_img, r, app.cv_cm, &app.img_brush_img, px, py, app.paint_size, app.mirror_on, app.mirror_axis)
+		return
+	}
 	cx := ox + (f32(px) + 0.5) * scale
 	cy := oy + (f32(py) + 0.5) * scale
 	rad := f32(max(1, app.paint_size)) * scale
@@ -1917,6 +2019,9 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 		rad = 3
 	}
 	canvas_brush_ring(cx, cy, rad, col_accent_hover)
+	if app.mirror_on {
+		canvas_mirror_rings(&app.cm_img, r, app.cv_cm, app.mirror_axis, px, py, rad, col_accent_hover)
+	}
 }
 
 // biome_grid draws a 2-column button grid for biomes [lo, hi). Returns the
@@ -2830,11 +2935,14 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			}
 		}
 		y += 30
+		y = draw_stamp_row(ui, app, r, y)
 
 		if app.paint_mode == .Flat {
 			paint_slider_row(ui, "Altitude", &app.paint_flat, ID_PAINT_FLAT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_FLAT_MIN, PAINT_FLAT_MAX, 84)
 			y += 30
 		}
+		y = draw_mirror_row(ui, app, r, y)
+		y = draw_image_brush_row(ui, app, r, y)
 
 		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 			if !paint_undo_op(app) {
@@ -2853,11 +2961,18 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
 			paint_export(app)
 		}
+		if button(ui, Rect{x = r.x + 126, y = y, w = 84, h = 24}, "Curve...", col_field_bg, col_text) {
+			curve_modal_open(app)
+		}
 		if app.edited {
-			draw_label("*edited", r.x + 126, y + 4, col_warn)
+			draw_label("*edited", r.x + 218, y + 4, col_warn)
 		}
 		y += 30
-		if app.paint_mode == .Flat {
+		if img_brush_active(app) {
+			draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+		} else if app.stamp_on {
+			draw_label("stamp: Size=radius, Str=height, drag places", r.x + 8, y, col_text_dim)
+		} else if app.paint_mode == .Flat {
 			draw_label("drag to paint - wheel: size, alt+wheel: alt", r.x + 8, y, col_text_dim)
 		} else {
 			draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
@@ -2941,7 +3056,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			} else {
 				bm_clear(app)
 				app.colour_source = .File
-				app.status = "biome layer cleared - File feeds Generate"
+				app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 				app.status_ok = true
 			}
 		}
@@ -2955,8 +3070,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				bm_export(app)
 			}
 		}
+		ramp_lbl := "Ramp... *" if hm.biome_ramp_override_active(app.biome_idx) else "Ramp..."
+		if button(ui, Rect{x = r.x + 126, y = y, w = 88, h = 24}, ramp_lbl, col_field_bg, col_warn if hm.biome_ramp_override_active(app.biome_idx) else col_text) {
+			ramp_edit_show(app)
+		}
 		if app.bm_edited {
-			draw_label("*edited", r.x + 126, y + 4, col_warn)
+			draw_label("*edited", r.x + 222, y + 4, col_warn)
 		}
 		y += 30
 
@@ -2985,6 +3104,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 
 	// --- File view: Scatter/Solid brush on the loaded colormap --------
+	y = draw_mirror_row(ui, app, r, y)
+	y = draw_image_brush_row(ui, app, r, y)
 	bmode_names := [2]string{"Scatter", "Solid"}
 	for i in 0 ..< 2 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
@@ -3027,7 +3148,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		draw_label("*edited", r.x + 298, y + 4, col_warn)
 	}
 	y += 30
-	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	if img_brush_active(app) {
+		draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+	} else {
+		draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	}
 	y += 20
 	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
 	y += 20
