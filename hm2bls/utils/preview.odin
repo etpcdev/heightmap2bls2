@@ -13,6 +13,16 @@ import "core:sync"
 // (marked "~" at call sites) while the post-Generate size is exact.
 PREVIEW_MAX_CELLS :: 128 * 128
 
+// Preview_Box is one cave shell brick carried into the 3D voxel preview.
+Preview_Box :: struct {
+	col:    int,
+	row:    int,
+	bottom: int, // plates
+	rise:   int, // plates
+	size:   int, // studs
+	color:  ColorF,
+}
+
 Preview :: struct {
 	w:            int,
 	h:            int,
@@ -22,6 +32,7 @@ Preview :: struct {
 	est_top:      int, // ...of which surface bricks (one per cell)
 	est_fill:     int, // ...of which gapfill filler below the surface
 	est_back:     int, // ...of which wedge/corner backing cubes (0 or Layered)
+	est_cave:     int, // cave/arch shell bricks (0 = caves off; Full only)
 	est_flora:    int, // extrapolated flora bricks at FULL res (0 when flora off)
 	flora_line_bytes: int, // mean measured flora line length (0 when est_flora == 0)
 	raw:          []ColorF, // raw colormap colours per cell (pre-mapping)
@@ -33,6 +44,9 @@ Preview :: struct {
 	hmean:        f32, // mean preview-grid height (plates)
 	steep_pct:    f32, // % cells with a neighbour drop over steep_drop
 	steep_drop:   int, // that threshold, in plates (= small brick height)
+	cave_boxes:   []Preview_Box, // Full cave shell boxes (nil = no caves)
+	cave_w:       int,
+	cave_h:       int,
 	line_bytes:   int, // measured sample brick-line length for these settings
 	header_bytes: int,
 	full_w:       int,
@@ -58,6 +72,9 @@ preview_free :: proc(p: ^Preview) {
 	}
 	if p.raw != nil {
 		delete(p.raw)
+	}
+	if p.cave_boxes != nil {
+		delete(p.cave_boxes)
 	}
 	p^ = {}
 }
@@ -150,6 +167,7 @@ preview_compute :: proc(
 	// preview grid and triggers the exact classic rebuild so preview == save.
 	playable := false,
 	play_step := 0,
+	cave_ops: []Cave_Op = nil,
 ) -> (
 	pv: Preview,
 	ok: bool,
@@ -660,9 +678,29 @@ preview_compute :: proc(
 			}
 			if px_cols != nil {
 				cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
+				cave_vol := Cave_Volume{}
+				defer cave_volume_destroy(&cave_vol)
+				have_caves := len(cave_ops) > 0
+				if have_caves {
+					cave_vol = cave_rasterize(cave_ops, cwf, chf, full_gran)
+					_ = cave_apply_portals(full_heights, cwf, chf, &cave_vol)
+				}
 				mirror_columns(full_heights, cwf, chf)
 				mirror_columns(cols, cwf, chf)
-				fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel)
+				if have_caves {
+					cave_mirror_columns(&cave_vol)
+				}
+				mask: []u8 = nil
+				if have_caves {
+					mask = cave_shell_mask(&cave_vol)
+				}
+				fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel, mask)
+				if mask != nil {
+					delete(mask)
+				}
+				if have_caves && !fp_cancelled && !cave_volume_empty(&cave_vol) {
+					_, _, _ = cave_build_plan(&fp, &cave_vol)
+				}
 				full_plan = fp
 				full_w, full_h = cwf, chf
 				full_cancelled = fp_cancelled
@@ -701,7 +739,7 @@ preview_compute :: proc(
 		}
 		return n * full_cells / cells
 	}
-	top, fill, back, est: int
+	top, fill, back, est, est_cave: int
 	if is_full {
 		src := len(full_plan.pieces) > 0 ? &full_plan : &plan
 		exact := len(full_plan.pieces) > 0
@@ -720,6 +758,7 @@ preview_compute :: proc(
 			top = pieces_n
 			fill = fillers_n
 			back = backing_n
+			est_cave = len(src.cave_bricks)
 			est = src.bricks
 		} else {
 			top = area(pieces_n, cells, full_cells)
@@ -884,12 +923,29 @@ preview_compute :: proc(
 			}
 		}
 	}
+	cave_boxes: []Preview_Box
+	if is_full && len(full_plan.cave_bricks) > 0 {
+		cave_boxes = make([]Preview_Box, len(full_plan.cave_bricks))
+		for cb, i in full_plan.cave_bricks {
+			ci := clamp(int(cb.color), 0, max(cs.count - 1, 0))
+			col := cs.colors[ci] if cs.count > 0 else ColorF{1, 1, 1, 1}
+			cave_boxes[i] = Preview_Box{
+				col = cb.col,
+				row = cb.row,
+				bottom = cb.bottom,
+				rise = cb.rise,
+				size = cb.size,
+				color = col,
+			}
+		}
+	}
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c, raw = out_raw,
 		est_bricks = est, est_top = top, est_fill = fill, est_back = back,
+		est_cave = est_cave,
 		est_flora = est_flora, flora_line_bytes = flora_lb,
 		used_slots = used, dom = dom,
 		hist = hist, hmin = hmin, hmax = hmax,
@@ -897,6 +953,7 @@ preview_compute :: proc(
 		steep_pct = 100 * f32(steep) / f32(pw * ph),
 		steep_drop = brick_h,
 		line_bytes = lb, header_bytes = hb,
+		cave_boxes = cave_boxes, cave_w = full_w, cave_h = full_h,
 		full_w = fw, full_h = fh,
 		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
 		play = full_play_rep if full_play_rep.active else exact_play_rep if exact_play_rep.active else play_rep,

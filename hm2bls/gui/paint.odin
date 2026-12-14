@@ -95,6 +95,7 @@ Paint_Target :: enum {
 	Colour,
 	Make,
 	Flora,
+	Caves,
 }
 
 // Biome_Mode selects the colour dab behaviour: Scatter replaces pixels
@@ -144,6 +145,7 @@ paint_clear :: proc(app: ^App) {
 	app.painting = false
 	biome_clear(app)
 	bm_clear(app)
+	cave_clear_all(app)
 	sel_reset(&app.sel_h)
 	sel_reset(&app.sel_c)
 }
@@ -2797,7 +2799,7 @@ sel_shortcuts :: proc(ui: ^UI, app: ^App) {
 	if ui.focus != 0 || ui.modal {
 		return
 	}
-	if app.paint_target == .Make {
+	if app.paint_target == .Make || app.paint_target == .Caves {
 		return
 	}
 	t := Sel_Target.Height if app.paint_target == .Height else .Colour
@@ -2957,8 +2959,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	y := r.y + 34
 	// Height | Colour | Make | Flora tabs (Height/Colour share Size/Str
 	// rows; Make/Flora draw their own content below).
-	tab_names := [4]string{"Height", "Colour", "Make", "Flora"}
-	for i in 0 ..< 4 {
+	tab_names := [5]string{"Height", "Colour", "Make", "Flora", "Caves"}
+	for i in 0 ..< 5 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
@@ -2980,6 +2982,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	if app.paint_target == .Flora {
 		flora_tab(ui, app, r, y)
+		return
+	}
+	if app.paint_target == .Caves {
+		caves_tab(ui, app, r, y)
 		return
 	}
 	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)

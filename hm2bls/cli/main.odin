@@ -92,6 +92,9 @@ Gen_Opts :: struct {
 	// GUI Settings round-trip (the curve is an editor setting here, not a
 	// pipeline step: gen never applies it automatically).
 	height_curve:  hm.Height_Curve,
+	// Optional cave/arch ops (ModTer Full only; parsed from repeated
+	// --cave-tunnel / --cave-portal / --cave-ring flags).
+	cave_ops:      [dynamic]hm.Cave_Op,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -360,6 +363,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
+	fmt.println("  hm2bls-cli cavecheck   (Full cave/tunnel/arch walkability + shell proofs, synthetic fields)")
 	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli playcheck [--cs S] [--seed N] [--play-step N] (playability sweep)")
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
@@ -511,6 +515,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--from-save" ||
 			a == "--colour-source" ||
 			a == "--budget" || a == "--play-step" ||
+			a == "--cave-tunnel" || a == "--cave-portal" || a == "--cave-ring" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -762,6 +767,13 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.budget = n
+		case "--cave-tunnel", "--cave-portal", "--cave-ring":
+			op, ook := parse_cave_op_flag(a, val)
+			if !ook {
+				fmt.printf("error: bad %s value '%s'\n", a, val)
+				return false
+			}
+			append(&o.cave_ops, op)
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
@@ -854,6 +866,7 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		thumbnail = o.thumbnail,
 		playable = o.playable,
 		play_step = o.play_step,
+		cave_ops = o.cave_ops[:],
 	}
 }
 
@@ -1011,6 +1024,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		thumbnail = o.thumbnail,
 		playable = o.playable,
 		play_step = o.play_step,
+		cave_ops = o.cave_ops[:],
 	}
 	if o.times {
 		p.times = &t
@@ -1322,6 +1336,9 @@ main :: proc() {
 		// Piece census + coverage proof for ModTer Full (see
 		// modtercheck.odin). No options: synthetic fields only.
 		os.exit(run_modtercheck())
+	case "cavecheck":
+		// Cave/tunnel/arch proofs (see cavecheck.odin). No options.
+		os.exit(run_cavecheck())
 	case "makecheck":
 		o := default_opts()
 		o.proc_size = MAKECHECK_SIZE

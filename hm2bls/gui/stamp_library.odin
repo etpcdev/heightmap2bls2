@@ -340,7 +340,7 @@ stamp_save_clicked :: proc(app: ^App) {
 		t = .Height
 	case .Colour:
 		t = .Colour
-	case .Make, .Flora:
+	case .Make, .Flora, .Caves:
 		app.status = "save a stamp from the Height or Colour tab selection"
 		app.status_ok = false
 		return

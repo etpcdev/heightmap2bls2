@@ -55,6 +55,7 @@ Gen_Job :: struct {
 	cm_h:    int,
 	use_cm:  bool,
 	use_biome: bool, // the biome layer fed the colour input
+	cave_ops: []hm.Cave_Op, // owned snapshot when caves active on Full
 
 	status:    string, // heap clone set by the worker
 	ok:        bool,
@@ -261,6 +262,11 @@ gen_launch :: proc(app: ^App) {
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 	}
+	if app.cave_on && app.preset == .ModTerFull && len(app.cave_ops) > 0 {
+		job.cave_ops = make([]hm.Cave_Op, len(app.cave_ops))
+		copy(job.cave_ops, app.cave_ops[:])
+		job.params.cave_ops = job.cave_ops
+	}
 	// Painted edits feed generation from copies: the worker must never read
 	// a grid the editor can mutate mid-run (that race is why this is a
 	// snapshot and not a pointer).
@@ -376,6 +382,9 @@ gen_free_job :: proc(job: ^Gen_Job) {
 	}
 	if job.cm_rgba != nil {
 		delete(job.cm_rgba)
+	}
+	if job.cave_ops != nil {
+		delete(job.cave_ops)
 	}
 	delete(job.status)
 	free(job)

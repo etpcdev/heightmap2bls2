@@ -129,6 +129,7 @@ Voxel_Job :: struct {
 	// generate, no colormap input needed).
 	colour_source:   hm.Colour_Source,
 	colour_theme:    int,
+	cave_ops:        []hm.Cave_Op, // owned snapshot of App.cave_ops when cave_on
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	cancel:      bool, // GUI thread sets (atomically) when a newer key supersedes this job
@@ -197,6 +198,12 @@ voxel_build_buffers :: proc(
 			}
 		}
 	}
+	// Cave shell boxes (only when the preview grid matches the full cave
+	// grid; otherwise they would be misaligned with the capped terrain mesh).
+	draw_cave := len(pv.cave_boxes) > 0 && pv.cave_w == w && pv.cave_h == h
+	if draw_cave {
+		quads += len(pv.cave_boxes) * 6
+	}
 	nverts = quads * 6
 	verts = ([^]f32)(rl.MemAlloc(c.uint(nverts * 3 * size_of(f32))))
 	norms = ([^]f32)(rl.MemAlloc(c.uint(nverts * 3 * size_of(f32))))
@@ -261,6 +268,40 @@ voxel_build_buffers :: proc(
 					x1, ny, z0, x0, ny, z0, x0, y, z0, x1, y, z0,
 					0, 0, -1, sr, sg, sb)
 			}
+		}
+	}
+	if draw_cave {
+		for box in pv.cave_boxes {
+			y0 := voxel_y(box.bottom, step, is_mod)
+			y1 := voxel_y(box.bottom + box.rise, step, is_mod)
+			x0 := ox + f32(box.col) * pitch
+			// box.size == gran, so one base-cell footprint = pitch
+			x1 := x0 + pitch
+			z0 := oz + f32(box.row) * pitch
+			z1 := z0 + pitch
+			r := u8(math.clamp(box.color.r, 0, 1) * 255)
+			g := u8(math.clamp(box.color.g, 0, 1) * 255)
+			b := u8(math.clamp(box.color.b, 0, 1) * 255)
+			sh :: proc(r, g, b: u8, f: f32, on: bool) -> (u8, u8, u8) {
+				if !on || f >= 1 {
+					return r, g, b
+				}
+				return u8(f32(r) * f), u8(f32(g) * f), u8(f32(b) * f)
+			}
+			// top / bottom
+			voxel_push_quad(verts, norms, tex, cols, &vi, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, 0, 1, 0, r, g, b)
+			sr, sg, sb := sh(r, g, b, 0.55, shade)
+			voxel_push_quad(verts, norms, tex, cols, &vi, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, 0, -1, 0, sr, sg, sb)
+			// +X / -X
+			sr, sg, sb = sh(r, g, b, 0.78, shade)
+			voxel_push_quad(verts, norms, tex, cols, &vi, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1, 0, 0, sr, sg, sb)
+			sr, sg, sb = sh(r, g, b, 0.62, shade)
+			voxel_push_quad(verts, norms, tex, cols, &vi, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1, 0, 0, sr, sg, sb)
+			// +Z / -Z
+			sr, sg, sb = sh(r, g, b, 0.86, shade)
+			voxel_push_quad(verts, norms, tex, cols, &vi, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1, sr, sg, sb)
+			sr, sg, sb = sh(r, g, b, 0.55, shade)
+			voxel_push_quad(verts, norms, tex, cols, &vi, x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0, 0, 0, -1, sr, sg, sb)
 		}
 	}
 	return verts, norms, tex, cols, nverts, pitch
@@ -371,6 +412,7 @@ voxel_worker :: proc(data: rawptr) {
 		context.allocator,
 		job.lod, job.budget,
 		job.playable, job.play_step,
+		job.cave_ops,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -468,6 +510,10 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.shade = app.pv_shade
 	job.colour_source = app.gen_colour
 	job.colour_theme = app.biome_idx
+	if app.cave_on && len(app.cave_ops) > 0 {
+		job.cave_ops = make([]hm.Cave_Op, len(app.cave_ops))
+		copy(job.cave_ops, app.cave_ops[:])
+	}
 	// Paint-editor snapshot: clone the live-edited pixels so the worker
 	// never touches App memory. Freed by the worker after compute (with a
 	// nil-guarded delete here in case it never ran).
@@ -562,12 +608,16 @@ voxel_finish :: proc(app: ^App) {
 				res_extra = fmt.tprintf(" · eff %dx%d", app.pv.eff_w, app.pv.eff_h)
 			}
 			delete(app.est_break)
+			cave_extra := ""
+			if app.pv.est_cave > 0 {
+				cave_extra = fmt.tprintf(" · cave %d", app.pv.est_cave)
+			}
 			if job.flora {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d · flora %d%s%s",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back, app.pv.est_flora, res_extra, lod_extra))
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s · flora %d%s%s",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, app.pv.est_flora, res_extra, lod_extra))
 			} else {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s%s",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back, res_extra, lod_extra))
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s%s%s",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, res_extra, lod_extra))
 			}
 			delete(app.stat_text)
 			stat := fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
@@ -598,6 +648,9 @@ voxel_finish :: proc(app: ^App) {
 	}
 	if job.cm_rgba != nil {
 		delete(job.cm_rgba)
+	}
+	if job.cave_ops != nil {
+		delete(job.cave_ops)
 	}
 	free(job)
 }

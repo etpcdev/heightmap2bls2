@@ -102,7 +102,10 @@ Modter_Plan :: struct {
 	colours: []u8,
 	kind:    []u8, // per-cell top kind (flora slope mask)
 	pieces:  []Modter_Piece,
-	bricks:  int, // exact emitted brick count (tops + fillers + backing)
+	bricks:  int, // exact emitted brick count (tops + fillers + backing + cave)
+	// Optional cave/arch shell bricks (utils/caves.odin). Empty/nil when no
+	// cave ops were supplied, so the classic Full output is byte-identical.
+	cave_bricks: []Cave_Brick,
 	sizes:   [5]int,
 	defs:    [5]ModTer_Pieces,
 	ndefs:   int,
@@ -120,6 +123,9 @@ modter_plan_destroy :: proc(p: ^Modter_Plan) {
 	}
 	if p.pieces != nil {
 		delete(p.pieces)
+	}
+	if p.cave_bricks != nil {
+		delete(p.cave_bricks)
 	}
 	p^ = {}
 }
@@ -541,6 +547,7 @@ modter_tile :: proc(
 	w, h, gran: int,
 	do_gapfill: bool,
 	cancel: ^bool = nil,
+	no_fill_mask: []u8 = nil,
 ) -> (
 	plan: Modter_Plan,
 	cancelled: bool,
@@ -648,7 +655,8 @@ modter_tile :: proc(
 					for dc in 0 ..< k {
 						i := (row+dr)*w + (col+dc)
 						if owner[i] != 0 || kind[i] != MT_CUBE ||
-							heights[i] != hv || colours[i] != ci {
+							heights[i] != hv || colours[i] != ci ||
+							(no_fill_mask != nil && no_fill_mask[i] != 0) {
 							uniform = false
 							break
 						}
@@ -766,7 +774,8 @@ modter_tile :: proc(
 					for dc in 0 ..< k {
 						i := (row+dr)*w + (col+dc)
 						if owner[i] != 0 || colours[i] != colours[first] ||
-							(kind[i] != MT_RAMP && kind[i] != MT_CUBE) {
+							(kind[i] != MT_RAMP && kind[i] != MT_CUBE) ||
+							(no_fill_mask != nil && no_fill_mask[i] != 0) {
 							ok = false
 							break
 						}
@@ -1004,7 +1013,10 @@ modter_tile :: proc(
 		}
 		pc := &pieces[pi]
 		step := modter_step(pc.size)
-		if do_gapfill {
+		masked := no_fill_mask != nil && pc.span == 1 &&
+			pc.col >= 0 && pc.col < w && pc.row >= 0 && pc.row < h &&
+			no_fill_mask[pc.row*w+pc.col] != 0
+		if do_gapfill && !masked {
 			nh := ring_reach(pieces[:], owner, w, h, pi)
 			if f, last, ok := modter_fill_ladder(pc.size, pc.pbot, nh); ok {
 				pc.fillers = f

@@ -180,6 +180,10 @@ Generate_Params :: struct {
 	// the playcheck proof and callers that want the route/cliff counts
 	// without parsing the status string.
 	play_out:        ^Play_Report,
+	// Optional 3D cave/arch ops (ModTer Full only; utils/caves.odin).
+	// Appended last so existing field order stays merge-clean. Empty = off,
+	// byte-identical to the classic Full output; ignored by other presets.
+	cave_ops:        []Cave_Op,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -722,6 +726,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	plan: Modter_Plan
 	defer modter_plan_destroy(&plan)
 	play_report: Play_Report
+	cave_vol: Cave_Volume
+	defer cave_volume_destroy(&cave_vol)
 	gw, gh := w, h
 	if is_full {
 		// --- map colours (per pixel; Full samples the cell centre later) ---
@@ -795,16 +801,37 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			// before colour FX and the X mirror, matching preview.
 			play_report = playability_apply(surf, cw, ch, full_gran, p.play_step, MODTER_QUANTUM)
 		}
+		// Optional cave/arch ops: rasterise in source orientation, cut
+		// portal surface heights before tiling, then mirror the volume with
+		// the terrain so every op lands in game orientation too.
+		have_caves := len(p.cave_ops) > 0
+		if have_caves {
+			cave_vol = cave_rasterize(p.cave_ops, cw, ch, full_gran)
+			_ = cave_apply_portals(surf, cw, ch, &cave_vol)
+		}
 		// Same X-axis fix as the classic path, applied to the cell grid before
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
 		mirror_columns(cc, cw, ch)
-		tiled, tiled_cancelled := modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill, p.cancel)
+		if have_caves {
+			cave_mirror_columns(&cave_vol)
+		}
+		cave_mask: []u8 = nil
+		if have_caves {
+			cave_mask = cave_shell_mask(&cave_vol)
+		}
+		tiled, tiled_cancelled := modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill, p.cancel, cave_mask)
+		if cave_mask != nil {
+			delete(cave_mask)
+		}
 		plan = tiled
 		if tiled_cancelled {
 			// The tiler polled the same flag: drop its partial plan (the
 			// function-scope defer destroys it) and write nothing.
 			return "cancelled", false
+		}
+		if have_caves && !cave_volume_empty(&cave_vol) {
+			_, _, _ = cave_build_plan(&plan, &cave_vol)
 		}
 		heights = plan.heights
 		plan.heights = nil
@@ -1003,6 +1030,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 			def := modter_plan_def(&plan, pc)
 			brick_line(&bb, def.ui_name, bx, by, brick_z(pc.pbot, def.shape_z), pc.angle, ci, p.bl_id, p.write_owner, prt)
+			brick_count += 1
+		}
+		// Optional cave/arch shell bricks (empty when caves are off).
+		for cbi in 0 ..< len(plan.cave_bricks) {
+			if cbi % 4096 == 0 && gen_cancelled(p) {
+				return "cancelled", false
+			}
+			cb := plan.cave_bricks[cbi]
+			bx := cell_center(cb.col, pitch_x, 1)
+			by := cell_center(cb.row, pitch_y, 1)
+			def := cave_brick_def(&plan, cb)
+			brick_line(&bb, def.ui_name, bx, by, brick_z(cb.bottom, def.shape_z), cb.angle, int(cb.color), p.bl_id, p.write_owner, prt)
 			brick_count += 1
 		}
 	} else {
