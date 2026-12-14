@@ -256,6 +256,17 @@ default-off toggle and must leave the current output byte-identical when off.
   generates a map with no install and the same code reproduces it
   byte-identically.
 
+## P4 — UI rework (agreed 2026-12-14)
+
+- [ ] **Full hierarchical UI rework** (L): flatten the current dense panel/editor
+  stack into a clear hierarchy — top-level modes/tabs, grouped sections with
+  collapsible advanced options, consistent toolbars and icon+tooltip controls,
+  one shared tooltip system, scalable layout for small and large windows.
+  Acceptance: every existing feature is reachable in at most two navigation
+  levels, no control is hidden or orphaned, keyboard flow (Tab/Esc/F1) works
+  across the new structure, and no visual regression in the 3D preview or
+  editor canvases.
+
 ## Re-opened (2026-12-14)
 
 - **Roads mode** and **water plane** are no longer dropped: both return as
