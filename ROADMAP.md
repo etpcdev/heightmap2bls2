@@ -63,6 +63,10 @@ history and PR bodies.
   (`utils/modter_tile.odin`): whole ModTer family, fixed 10-plate step,
   4-stud base cell, larger bricks auto-merged, granularity 4..64; coverage
   proof + non-Full byte parity.
+- [x] **ModTer Full round 2** — shipped 2026-12-14: CornerA convex corners +
+  CornerC bevels (CornerB pits), corrected CornerA under-fill (the overlap
+  that dropped 6 bricks in game), real cancel checks inside the tiler,
+  0..20 smoothing passes (`--smooth`), free typed Width/Length/Max height.
 - [x] **Flora & rocks generator** — shipped 2026-12-08 (`asset2bls/`, Flora
   tab, density + preview estimate; per-biome tuning tracked below).
 - [x] **Cross-platform Linux/Windows builds** — shipped 2026-12-08: native
@@ -72,7 +76,9 @@ history and PR bodies.
 - [x] **Headless CLI API coverage** (M) — shipped 2026-10-13 (feat/cli)
 - [x] **Colorset generation** — shipped 2026-12-13: 55 curated + 9 sampled
   colours (`utils/colorset_gen.odin`), Colour-tab Gen row with Save-As,
-  `hm2bls-cli colorset`. In-game load still to be confirmed by the user.
+  `hm2bls-cli colorset`. Preview + per-slot RGB editor added 2026-12-14
+  (`utils/colorset_edit.odin`, `gui/colorset_edit.odin`). In-game load still
+  to be confirmed by the user.
 
 ### Hotfixes (regressions — fix before polish)
 - [x] **Step-variable regression from flora merge** — closed 2026-12-13:
