@@ -79,6 +79,13 @@ Gen_Opts :: struct {
 	// GUI Settings round-trip (the curve is an editor setting here, not a
 	// pipeline step: gen never applies it automatically).
 	height_curve:  hm.Height_Curve,
+	// River networks + lake flooding (P3; appended last, default off).
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -125,6 +132,12 @@ default_opts :: proc() -> Gen_Opts {
 		load_settings = "",
 		save_settings = "",
 		height_curve = hm.height_curve_default(),
+		rivers = false,
+		river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT,
+		river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT,
+		lakes = false,
+		lake_level = hm.HYDRO_LAKE_LEVEL_AUTO,
+		lake_level_pct = hm.HYDRO_LAKE_PCT_DEFAULT,
 	}
 }
 
@@ -220,6 +233,12 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.colour_source = hm.colour_source_from_int(s.colour_source)
 	o.lod = s.lod
 	o.budget = s.budget
+	o.rivers = s.rivers
+	o.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT if s.river_strength <= 0 else s.river_strength
+	o.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT if s.river_width <= 0 else s.river_width
+	o.lakes = s.lakes
+	o.lake_level = s.lake_level if (s.lakes && s.lake_level >= 0) else hm.HYDRO_LAKE_LEVEL_AUTO
+	o.lake_level_pct = s.lake_level_pct if (s.lake_level_pct >= 0 && s.lake_level_pct <= 100) else hm.HYDRO_LAKE_PCT_DEFAULT
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -257,6 +276,12 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		colour_source = int(o.colour_source),
 		lod = o.lod,
 		budget = o.budget,
+		rivers = o.rivers,
+		river_strength = o.river_strength,
+		river_width = o.river_width,
+		lakes = o.lakes,
+		lake_level = o.lake_level,
+		lake_level_pct = o.lake_level_pct,
 	}
 }
 
@@ -310,6 +335,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
 	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
+	fmt.println("  hm2bls-cli hydrocheck [--size N] [--seed N] [--cs S] (rivers+lakes proofs)")
 	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
@@ -331,6 +357,12 @@ usage :: proc() {
 	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
 	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
 	fmt.println("  --slope-tint/--no-slope-tint (off; altitude/slope tint: green low/rock/snow)")
+	fmt.println("  --rivers/--no-rivers (off; flow-accumulation channels + bank colours + reeds)")
+	fmt.println("  --river-strength N (12; plates carved at channel centre 1..60)")
+	fmt.println("  --river-width N (2; channel width in cells 1..9)")
+	fmt.println("  --lakes/--no-lakes (off; flatten basins below water plane to water bricks)")
+	fmt.println("  --lake-level N (-1 = auto; water plane in plates, -1 = --lake-pct quantile)")
+	fmt.println("  --lake-pct N (15; auto water plane percentile 0..100)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
@@ -441,6 +473,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--from-save" ||
 			a == "--colour-source" ||
 			a == "--budget" ||
+			a == "--river-strength" || a == "--river-width" ||
+			a == "--lake-level" || a == "--lake-pct" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -621,6 +655,58 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.lod = true
 		case "--no-lod":
 			o.lod = false
+		case "--rivers":
+			o.rivers = true
+		case "--no-rivers":
+			o.rivers = false
+		case "--river-strength":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --river-strength needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < hm.HYDRO_RIVER_STRENGTH_MIN || n > hm.HYDRO_RIVER_STRENGTH_MAX {
+				fmt.printf("error: --river-strength needs %d..%d (got '%s')\n", hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX, val)
+				return false
+			}
+			o.river_strength = n
+		case "--river-width":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --river-width needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < hm.HYDRO_RIVER_WIDTH_MIN || n > hm.HYDRO_RIVER_WIDTH_MAX {
+				fmt.printf("error: --river-width needs %d..%d (got '%s')\n", hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX, val)
+				return false
+			}
+			o.river_width = n
+		case "--lakes":
+			o.lakes = true
+		case "--no-lakes":
+			o.lakes = false
+		case "--lake-level":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --lake-level needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < -1 {
+				fmt.printf("error: --lake-level needs >= -1 (-1 = auto percentile; got '%s')\n", val)
+				return false
+			}
+			o.lake_level = n
+		case "--lake-pct":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --lake-pct needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 0 || n > 100 {
+				fmt.printf("error: --lake-pct needs 0..100 (got '%s')\n", val)
+				return false
+			}
+			o.lake_level_pct = n
 		case "--budget":
 			n, ok := strconv.parse_int(val)
 			if !ok {
@@ -698,6 +784,12 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 		lod = o.lod,
 		budget = o.budget,
+		rivers = o.rivers,
+		river_strength = o.river_strength,
+		river_width = o.river_width,
+		lakes = o.lakes,
+		lake_level = o.lake_level,
+		lake_level_pct = o.lake_level_pct,
 	}
 }
 
@@ -843,6 +935,12 @@ run_make :: proc(o: Gen_Opts) -> int {
 		slope_tint = o.slope_tint,
 		lod = o.lod,
 		budget = o.budget,
+		rivers = o.rivers,
+		river_strength = o.river_strength,
+		river_width = o.river_width,
+		lakes = o.lakes,
+		lake_level = o.lake_level,
+		lake_level_pct = o.lake_level_pct,
 	}
 	if o.times {
 		p.times = &t
@@ -1157,6 +1255,14 @@ main :: proc() {
 	case "editorcheck":
 		// P3 editor tool proofs: mirror math, image stamp, terrain stamps.
 		os.exit(run_editorcheck())
+	case "hydrocheck":
+		o := default_opts()
+		o.proc_size = 128
+		o.proc_seed = 1234
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_hydrocheck(o))
 	case "materialcheck":
 		// Auto-material rule table + synthetic-field proofs (see
 		// materialcheck.odin). Optional --cs colorset, --out showcase PNG.

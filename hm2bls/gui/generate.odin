@@ -240,6 +240,12 @@ gen_launch :: proc(app: ^App) {
 		colour_source = app.gen_colour,
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
+		rivers         = app.rivers,
+		river_strength = app.river_strength,
+		river_width    = app.river_width,
+		lakes          = app.lakes,
+		lake_level     = app.lake_level,
+		lake_level_pct = app.lake_level_pct,
 	}
 	// Painted edits feed generation from copies: the worker must never read
 	// a grid the editor can mutate mid-run (that race is why this is a

@@ -129,6 +129,13 @@ Voxel_Job :: struct {
 	// generate, no colormap input needed).
 	colour_source:   hm.Colour_Source,
 	colour_theme:    int,
+	// River networks + lake flooding (P3; mirror App fields/worker args).
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	cancel:      bool, // GUI thread sets (atomically) when a newer key supersedes this job
@@ -370,6 +377,8 @@ voxel_worker :: proc(data: rawptr) {
 		job.colour_source, job.colour_theme,
 		context.allocator,
 		job.lod, job.budget,
+		job.rivers, job.river_strength, job.river_width,
+		job.lakes, job.lake_level, job.lake_level_pct,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -467,6 +476,12 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.shade = app.pv_shade
 	job.colour_source = app.gen_colour
 	job.colour_theme = app.biome_idx
+	job.rivers = app.rivers
+	job.river_strength = app.river_strength
+	job.river_width = app.river_width
+	job.lakes = app.lakes
+	job.lake_level = app.lake_level
+	job.lake_level_pct = app.lake_level_pct
 	// Paint-editor snapshot: clone the live-edited pixels so the worker
 	// never touches App memory. Freed by the worker after compute (with a
 	// nil-guarded delete here in case it never ran).

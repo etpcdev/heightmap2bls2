@@ -87,6 +87,15 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
+	// River networks + lake flooding (P3, append-only; old files load both
+	// toggles false = byte-identical legacy output). lake_level = -1 means
+	// auto from lake_level_pct. See utils/hydro.odin.
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

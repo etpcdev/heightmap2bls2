@@ -38,6 +38,10 @@ ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
 ID_SMOOTH   :: 18
 ID_BUDGET   :: 20
+ID_RIVER_STRENGTH :: 70
+ID_RIVER_WIDTH    :: 71
+ID_LAKE_PCT       :: 72
+ID_LAKE_LEVEL     :: 73
 ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
 ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
 ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
@@ -134,6 +138,14 @@ App :: struct {
 	colour_dither:     bool, // ordered Bayer dither
 	hillshade:         bool, // baked hillshade
 	slope_tint:        bool, // altitude/slope tint
+	// River networks + lake flooding (P3, append-only Settings fields;
+	// both toggles default off = byte-identical output).
+	rivers:         bool,
+	river_strength: int, // plates carved at channel centre 1..60
+	river_width:    int, // channel width in cells 1..9
+	lakes:          bool,
+	lake_level:     int, // water plane in plates; -1 = auto from lake_level_pct
+	lake_level_pct: int, // auto water plane percentile 0..100
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
@@ -470,6 +482,12 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.colour_dither = false
 	app.hillshade = false
 	app.slope_tint = false
+	app.rivers = false
+	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT
+	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT
+	app.lakes = false
+	app.lake_level = hm.HYDRO_LAKE_LEVEL_AUTO
+	app.lake_level_pct = hm.HYDRO_LAKE_PCT_DEFAULT
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -555,6 +573,12 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		height_curve = app.height_curve,
 		colour_source = int(app.gen_colour),
 		update_check = int(app.update_mode),
+		rivers = app.rivers,
+		river_strength = app.river_strength,
+		river_width = app.river_width,
+		lakes = app.lakes,
+		lake_level = app.lake_level,
+		lake_level_pct = app.lake_level_pct,
 	}
 }
 
@@ -607,6 +631,12 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.colour_dither = s.colour_dither
 	app.hillshade = s.hillshade
 	app.slope_tint = s.slope_tint
+	app.rivers = s.rivers
+	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT if s.river_strength <= 0 else clamp(s.river_strength, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX)
+	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT if s.river_width <= 0 else clamp(s.river_width, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX)
+	app.lakes = s.lakes
+	app.lake_level = s.lake_level if (s.lakes && s.lake_level >= 0) else hm.HYDRO_LAKE_LEVEL_AUTO
+	app.lake_level_pct = s.lake_level_pct if (s.lake_level_pct >= 0 && s.lake_level_pct <= 100) else hm.HYDRO_LAKE_PCT_DEFAULT
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		app.flora_density = s.flora_density
 	} else {
@@ -1447,6 +1477,25 @@ frame :: proc(app: ^App) {
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Baked hillshade (NW light + AO)", &app.hillshade)
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slope tint (green/rock/snow)", &app.slope_tint)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Rivers (channels + bank reeds)", &app.rivers)
+	row.y += ROW_LABEL_BOX
+	river_strength_manual := 0
+	slider_num_row(&ui, "River strength (plates)", &app.river_strength, &river_strength_manual, ID_RIVER_STRENGTH, row, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX, false)
+	row.y += ROW_LABEL_BOX
+	river_width_manual := 0
+	slider_num_row(&ui, "River width (cells)", &app.river_width, &river_width_manual, ID_RIVER_WIDTH, row, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX, false)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Lakes (flood basins to water level)", &app.lakes)
+	row.y += ROW_LABEL_BOX
+	lake_pct_manual := 0
+	slider_num_row(&ui, "Lake level percentile (auto)", &app.lake_level_pct, &lake_pct_manual, ID_LAKE_PCT, row, 0, 100, false)
+	row.y += ROW_LABEL_BOX
+	num_row(&ui, "Lake level plates (-1 = auto)", &app.lake_level, ID_LAKE_LEVEL, row)
+	if app.lake_level < -1 {
+		app.lake_level = -1
+	}
+	row.y += ROW_BOX_NEXT
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
@@ -1896,7 +1945,7 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -1904,7 +1953,8 @@ preview_key :: proc(app: ^App) -> string {
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint,
-		int(app.gen_colour), app.lod, app.budget)
+		int(app.gen_colour), app.lod, app.budget,
+		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at

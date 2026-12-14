@@ -7,6 +7,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import a2b "../asset2bls"
 
 MAX_PIXELS :: 1024 * 1024 // generation guard: refuse above 1M columns
 MAX_BRICKS :: 1000000 // refuse above ~1M emitted bricks (~64MB file)
@@ -150,6 +151,15 @@ Generate_Params :: struct {
 	// pipeline lowers the effective resolution (and reports what it chose) so
 	// the exact brick count lands at or under the target; see utils/budget.odin.
 	budget:          int,
+	// River networks + lake flooding (P3, both default off; appended last so
+	// earlier field order stays merge-clean). Off = byte-identical legacy
+	// output. See utils/hydro.odin and heightmap2bls/RIVERS_LAKES.md.
+	rivers:          bool, // flow-accumulation river channels + bank colours/reeds
+	river_strength:  int, // plates carved at the channel centre (1..60)
+	river_width:     int, // channel width in cells (1..9)
+	lakes:           bool, // flatten basins below the water plane to water-coloured bricks
+	lake_level:      int, // water plane in plates; -1 = auto from lake_level_pct
+	lake_level_pct:  int, // auto water plane percentile 0..100
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -308,6 +318,11 @@ Cp_Grid :: struct {
 	stacks:  []int,
 	pitch_x: f32,
 	pitch_y: f32,
+	// River network output (nil when rivers off): bank mask in final
+	// (post-mirror) grid orientation, for deterministic reed placement.
+	river_bank:    []bool,
+	hydro_rivers:  int,
+	hydro_flooded: int,
 }
 
 cp_grid_destroy :: proc(g: ^Cp_Grid) {
@@ -319,6 +334,9 @@ cp_grid_destroy :: proc(g: ^Cp_Grid) {
 	}
 	if g.stacks != nil {
 		delete(g.stacks)
+	}
+	if g.river_bank != nil {
+		delete(g.river_bank)
 	}
 	g^ = {}
 }
@@ -394,7 +412,7 @@ classic_prepare :: proc(
 		}
 	}
 	delete(hf)
-	_, _ = finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
+	estep, _ := finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
 	heights := make([]int, w*h)
 	for v, i in plates {
 		heights[i] = int(math.round(v))
@@ -404,6 +422,29 @@ classic_prepare :: proc(
 	if preset_is_modter(p.preset) {
 		cube, _ := modter_set(modter_valid_size(p.modter_size))
 		small = cube
+	}
+	// River networks + lake flooding (default off = untouched bytes). Runs
+	// on the final plate grid + mapped colour grid before colour post-
+	// processing and the game X mirror, keeping hydro/reed orientation aligned
+	// with the source image and preview.
+	hydro_rivers := 0
+	hydro_flooded := 0
+	river_bank: []bool
+	if p.rivers || p.lakes {
+		csl := cs
+		roles := hydro_roles_from_colorset(&csl)
+		hp := hydro_params_from_generate(p)
+		hres, hok_h := hydro_apply(heights, indices, w, h, hp, roles, 0, max(estep, 1), p.cancel)
+		if !hok_h {
+			delete(heights)
+			delete(indices)
+			return {}, "cancelled", false
+		}
+		hydro_rivers = hres.river_cells
+		hydro_flooded = hres.flooded
+		river_bank = hres.river_bank
+		hres.river_bank = nil
+		hydro_result_destroy(&hres)
 	}
 	if p.hillshade || p.slope_tint {
 		// Baked colour post-processing on the final pixel grid, before the
@@ -430,6 +471,9 @@ classic_prepare :: proc(
 	// the 3D preview keep the unmirrored (screen-space) grid.
 	mirror_columns(heights, w, h)
 	mirror_columns(indices, w, h)
+	if river_bank != nil {
+		mirror_columns(river_bank, w, h)
+	}
 	stacks := classic_stacks(heights, w, h, small.shape_z, p.do_gapfill, preset_is_modter(p.preset))
 	return Cp_Grid{
 		w = w,
@@ -439,6 +483,9 @@ classic_prepare :: proc(
 		stacks = stacks,
 		pitch_x = f32(small.shape_x) * 0.5,
 		pitch_y = f32(small.shape_y) * 0.5,
+		river_bank = river_bank,
+		hydro_rivers = hydro_rivers,
+		hydro_flooded = hydro_flooded,
 	}, "", true
 }
 
@@ -664,6 +711,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	indices: []u8
 	heights: []int
 	stacks: []int
+	river_bank: []bool
+	hydro_rivers := 0
+	hydro_flooded := 0
 	pitch_x, pitch_y: f32
 	plan: Modter_Plan
 	defer modter_plan_destroy(&plan)
@@ -734,6 +784,30 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		hf_cell := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
 		cc := modter_reduce_colours(px, w, h, cw, ch, scale, context.temp_allocator)
 		surf := modter_prepare_heights(hf_cell, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
+		if p.rivers || p.lakes {
+			csl := cs
+			roles := hydro_roles_from_colorset(&csl)
+			hp := hydro_params_from_generate(p)
+			hres, hok_h := hydro_apply(
+				surf,
+				cc,
+				cw,
+				ch,
+				hp,
+				roles,
+				modter_gran_lift(full_gran),
+				MODTER_QUANTUM,
+				p.cancel,
+			)
+			if !hok_h {
+				return "cancelled", false
+			}
+			hydro_rivers = hres.river_cells
+			hydro_flooded = hres.flooded
+			river_bank = hres.river_bank
+			hres.river_bank = nil
+			hydro_result_destroy(&hres)
+		}
 		if p.hillshade || p.slope_tint {
 			// Colour post-processing runs before the X mirror so preview and
 			// save derive the same shade per source cell (see COLOR_FX.md).
@@ -753,6 +827,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
 		mirror_columns(cc, cw, ch)
+		if river_bank != nil {
+			mirror_columns(river_bank, cw, ch)
+		}
 		tiled, tiled_cancelled := modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill, p.cancel)
 		plan = tiled
 		if tiled_cancelled {
@@ -775,6 +852,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		heights = g.heights
 		indices = g.indices
 		stacks = g.stacks
+		river_bank = g.river_bank
+		g.river_bank = nil
+		hydro_rivers = g.hydro_rivers
+		hydro_flooded = g.hydro_flooded
 		pitch_x, pitch_y = g.pitch_x, g.pitch_y
 		if is_modter {
 			cube, wdef := modter_set(modter_valid_size(p.modter_size))
@@ -791,6 +872,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 		if stacks != nil {
 			delete(stacks)
+		}
+		if river_bank != nil {
+			delete(river_bank)
 		}
 	}
 	if gen_cancelled(p) {
@@ -1041,7 +1125,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	flora_n := 0
 	flora_viol := 0
 	flora_note := ""
-	if p.flora {
+	reeds_n := 0
+	reeds_viol := 0
+	need_reeds := p.rivers && river_bank != nil && hydro_rivers > 0
+	if p.flora || need_reeds {
 		sloped: []bool
 		if is_full {
 			sloped = make([]bool, gw * gh)
@@ -1052,39 +1139,69 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				sloped[i] = wedge_angle[i] >= 0
 			}
 		}
-		violations := 0
 		fcell := p.modter_size
 		if is_full {
 			fcell = full_gran
 		}
 		fshape_x, fshape_z, fis_full := flora_shapes(p.preset, fcell)
-		fctx := Flora_Ctx{
-			heights = heights,
-			w = gw,
-			h = gh,
-			shape_x = fshape_x,
-			shape_z = fshape_z,
-			is_full = fis_full,
-			sloped = sloped,
-			cs = &cs,
-			bl_id = p.bl_id,
-			write_owner = p.write_owner,
-			biome = p.flora_biome,
-			seed = p.flora_seed,
-			density = clamp(p.flora_density, 0.01, 1),
-			surface_violations = &violations,
+		// Shared occupancy: river reeds first, then the biome scatter reads
+		// the same occupancy so neither pass can overlap the other.
+		occ: a2b.Occupancy
+		a2b.occupancy_init(&occ)
+		defer a2b.occupancy_destroy(&occ)
+		if need_reeds {
+			rv := 0
+			rctx := Riparian_Ctx{
+				heights     = heights,
+				w           = gw,
+				h           = gh,
+				shape_x     = fshape_x,
+				shape_z     = fshape_z,
+				is_full     = fis_full,
+				sloped      = sloped,
+				bank        = river_bank,
+				cs          = &cs,
+				bl_id       = p.bl_id,
+				write_owner = p.write_owner,
+				seed        = p.flora_seed ~ 0x5249564552534544,
+				occupied    = &occ,
+				surface_violations = &rv,
+			}
+			reeds_n = river_reeds_emit(&bb, rctx)
+			reeds_viol = rv
+			brick_count += reeds_n
 		}
-		fb := strings.builder_make(context.temp_allocator)
-		flora_n = flora_emit(&fb, fctx)
-		flora_viol = violations
-		strings.write_string(&bb, strings.to_string(fb))
-		brick_count += flora_n
-		if flora_n > FLORA_WARN_BRICKS || brick_count > MAX_BRICKS {
-			flora_note = fmt.tprintf(
-				" WARNING: %d flora bricks (total %d); large saves may lag or fail to load in Blockland; lower Flora density",
-				flora_n,
-				brick_count,
-			)
+		if p.flora {
+			violations := 0
+			fctx := Flora_Ctx{
+				heights = heights,
+				w = gw,
+				h = gh,
+				shape_x = fshape_x,
+				shape_z = fshape_z,
+				is_full = fis_full,
+				sloped = sloped,
+				cs = &cs,
+				bl_id = p.bl_id,
+				write_owner = p.write_owner,
+				biome = p.flora_biome,
+				seed = p.flora_seed,
+				density = clamp(p.flora_density, 0.01, 1),
+				surface_violations = &violations,
+				occupied = &occ,
+			}
+			fb := strings.builder_make(context.temp_allocator)
+			flora_n = flora_emit(&fb, fctx)
+			flora_viol = violations
+			strings.write_string(&bb, strings.to_string(fb))
+			brick_count += flora_n
+			if flora_n > FLORA_WARN_BRICKS || brick_count > MAX_BRICKS {
+				flora_note = fmt.tprintf(
+					" WARNING: %d flora bricks (total %d); large saves may lag or fail to load in Blockland; lower Flora density",
+					flora_n,
+					brick_count,
+				)
+			}
 		}
 		delete(sloped)
 	}
@@ -1112,6 +1229,16 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 
 	if p.flora {
 		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
+	}
+	if p.rivers || p.lakes {
+		flora_note = fmt.tprintf(
+			"%s (rivers %d cells, lakes %d cells, reeds %d, surface violations %d)",
+			flora_note,
+			hydro_rivers,
+			hydro_flooded,
+			reeds_n,
+			reeds_viol,
+		)
 	}
 	lod_note := ""
 	if lod_on && p.budget <= 0 {

@@ -40,6 +40,10 @@ Flora_Ctx :: struct {
 	// context), collected only when non-nil. The CLI's floracheck sweep reads
 	// it to prove the habitat gates; Generate leaves it nil (no cost).
 	placements: ^[dynamic]Flora_Placement,
+	// Optional borrowed occupancy populated by an earlier pass (river
+	// riparian reeds) so scatter never overlaps those bricks. Nil creates and
+	// owns a local occupancy as before.
+	occupied: ^a2b.Occupancy,
 }
 
 // Flora_Placement is one placed asset as the habitat gate saw it.
@@ -322,15 +326,21 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	fs: Flora_Scatter
 	flora_scatter_begin(&fs, c)
 	defer flora_scatter_end(&fs)
-	occ: a2b.Occupancy
-	a2b.occupancy_init(&occ)
-	defer a2b.occupancy_destroy(&occ)
+	local_occ: a2b.Occupancy
+	occ: ^a2b.Occupancy
+	if c.occupied != nil {
+		occ = c.occupied
+	} else {
+		a2b.occupancy_init(&local_occ)
+		defer a2b.occupancy_destroy(&local_occ)
+		occ = &local_occ
+	}
 	s: a2b.Save
 	a2b.save_init(&s, fs.acs)
 	defer a2b.save_destroy(&s)
 
 	hi := [2]i32{i32(fs.c.w * fs.c.shape_x), i32(fs.c.h * fs.c.shape_x)}
-	flora_scatter(&fs, &s, &occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.c.density)
+	flora_scatter(&fs, &s, occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.c.density)
 
 	// Surface check: every flora brick must rest at or above the terrain
 	// surface of every cell it covers (modTer slope add-ons are invisible

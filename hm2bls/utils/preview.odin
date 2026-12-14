@@ -102,6 +102,73 @@ preview_cancelled :: proc(cancel: ^bool) -> bool {
 	return sync.atomic_load(cancel)
 }
 
+// preview_recompute_stats refreshes the terrain stats after a hydro pass
+// modified the preview heights (same formulas as the inline block).
+@(private)
+preview_recompute_stats :: proc(
+	heights: []int,
+	pw, ph, brick_h: int,
+	is_modter: bool,
+	hmin, hmax, hsum, steep: ^int,
+	hist: ^[16]int,
+) {
+	hmin^ = heights[0]
+	hmax^ = heights[0]
+	hsum^ = 0
+	for v in heights {
+		hmin^ = min(hmin^, v)
+		hmax^ = max(hmax^, v)
+		hsum^ += v
+	}
+	steep^ = 0
+	for row in 0 ..< ph {
+		for col in 0 ..< pw {
+			hv := heights[row*pw+col]
+			drop := false
+			if row > 0 && hv - heights[(row-1)*pw+col] > brick_h {
+				drop = true
+			}
+			if row < ph - 1 && hv - heights[(row+1)*pw+col] > brick_h {
+				drop = true
+			}
+			if col > 0 && hv - heights[row*pw+col-1] > brick_h {
+				drop = true
+			}
+			if col < pw - 1 && hv - heights[row*pw+col+1] > brick_h {
+				drop = true
+			}
+			if is_modter {
+				if row > 0 && col > 0 && hv - heights[(row-1)*pw+col-1] > brick_h {
+					drop = true
+				}
+				if row > 0 && col < pw - 1 && hv - heights[(row-1)*pw+col+1] > brick_h {
+					drop = true
+				}
+				if row < ph - 1 && col > 0 && hv - heights[(row+1)*pw+col-1] > brick_h {
+					drop = true
+				}
+				if row < ph - 1 && col < pw - 1 && hv - heights[(row+1)*pw+col+1] > brick_h {
+					drop = true
+				}
+			}
+			if drop {
+				steep^ += 1
+			}
+		}
+	}
+	for &b in hist^ {
+		b = 0
+	}
+	span := hmax^ - hmin^
+	for v in heights {
+		b := 0
+		if span > 0 {
+			b = 15 * (v - hmin^) / span
+		}
+		hist^[b] += 1
+	}
+}
+
 // preview_compute builds the capped preview grid plus a full-resolution
 // brick/file estimate. full_w/full_h are the real generation dims (target
 // or native); the estimate scales preview-grid stacks up to them.
@@ -143,14 +210,43 @@ preview_compute :: proc(
 	// budget search, same prepare, same merge count as generate.
 	lod := false,
 	budget := 0,
+	// River networks + lake flooding (P3, appended last; defaults off so
+	// existing callers stay unchanged). Same hydro_apply math as generate,
+	// on the preview grid (and the Full exact full-res rebuild below), so
+	// preview heights/colours match the save.
+	rivers := false,
+	river_strength := 0,
+	river_width := 0,
+	lakes := false,
+	lake_level := -1,
+	lake_level_pct := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
 ) {
 	cm_opts := Color_Map_Opts{perceptual = perceptual_colour, dither = colour_dither}
+	hydro_on := rivers || lakes
+	hp := Hydro_Params{
+		rivers         = rivers,
+		river_strength = river_strength,
+		river_width    = river_width,
+		lakes          = lakes,
+		lake_level     = lake_level,
+		lake_level_pct = lake_level_pct,
+	}
 	is_modter := preset_is_modter(preset)
 	is_full := preset == .ModTerFull
 	full_gran := modter_gran_valid(modter_gran)
+	hydro_floor := 0
+	hydro_quantum := 1
+	if is_full {
+		hydro_floor = modter_gran_lift(full_gran)
+		hydro_quantum = MODTER_QUANTUM
+	} else if is_modter {
+		hydro_quantum = modter_step(modter_valid_size(modter_size))
+	} else if step > 1 {
+		hydro_quantum = step
+	}
 	scale := 1 // pixels per cell per axis
 	small, _ := preset_bricks(preset)
 	brick_h := small.shape_z
@@ -411,6 +507,27 @@ preview_compute :: proc(
 	if !map_ok || len(indices) != pw * ph {
 		return {}, false
 	}
+	if hydro_on {
+		csl := cs
+		roles := hydro_roles_from_colorset(&csl)
+		hres, hok_h := hydro_apply(
+			heights,
+			indices,
+			pw,
+			ph,
+			hp,
+			roles,
+			hydro_floor,
+			hydro_quantum,
+			cancel,
+			context.allocator,
+		)
+		if !hok_h {
+			return {}, false
+		}
+		hydro_result_destroy(&hres)
+		preview_recompute_stats(heights, pw, ph, brick_h, is_modter, &hmin, &hmax, &hsum, &steep, &hist)
+	}
 	if hillshade || slope_tint {
 		postprocess_colours(
 			indices,
@@ -652,6 +769,26 @@ preview_compute :: proc(
 			}
 			if px_cols != nil {
 				cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
+				if hydro_on {
+					csl := cs
+					roles := hydro_roles_from_colorset(&csl)
+					hres, hok_h := hydro_apply(
+						full_heights,
+						cols,
+						cwf,
+						chf,
+						hp,
+						roles,
+						hydro_floor,
+						hydro_quantum,
+						cancel,
+						context.allocator,
+					)
+					if !hok_h {
+						return {}, false
+					}
+					hydro_result_destroy(&hres)
+				}
 				if hillshade || slope_tint {
 					postprocess_colours(
 						cols,
@@ -792,6 +929,12 @@ preview_compute :: proc(
 			lod           = lod,
 			budget        = budget,
 			cancel        = cancel,
+			rivers         = rivers,
+			river_strength = river_strength,
+			river_width    = river_width,
+			lakes          = lakes,
+			lake_level     = lake_level,
+			lake_level_pct = lake_level_pct,
 		}
 		if budget > 0 {
 			if choice, berr := budget_choose(bp, &cs, fw, fh); berr == "" {
@@ -864,6 +1007,26 @@ preview_compute :: proc(
 				fh_heights := make([]int, len(fh_f32), context.temp_allocator)
 				for v, i in fh_f32 {
 					fh_heights[i] = int(math.round(f64(v)))
+				}
+				if hydro_on {
+					csl := cs
+					roles := hydro_roles_from_colorset(&csl)
+					hres, hok_h := hydro_apply(
+						fh_heights,
+						nil,
+						fw,
+						fh,
+						hp,
+						roles,
+						hydro_floor,
+						hydro_quantum,
+						cancel,
+						context.allocator,
+					)
+					if !hok_h {
+						return {}, false
+					}
+					hydro_result_destroy(&hres)
 				}
 				fe := flora_estimate(
 					fh_heights,
