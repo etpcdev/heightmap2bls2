@@ -25,18 +25,20 @@ import hm "../utils"
 //      brick positions.
 
 Hydro_Sweep_Row :: struct {
-	name:        string,
-	rivers:      int,
-	flooded:     int,
-	bank:        int,
-	changed:     int,
-	det_ok:      bool,
-	off_ok:      bool,
-	lakes_ok:    bool,
-	dry_ok:      bool,
-	river_ok:    bool,
-	to_water:    int,
-	to_edge:     int,
+	name:          string,
+	rivers:        int,
+	channel:       int,
+	flooded:       int,
+	bank:          int,
+	changed:       int,
+	det_ok:        bool,
+	off_ok:        bool,
+	lakes_ok:      bool,
+	dry_ok:        bool,
+	river_ok:      bool,
+	channel_ok:    bool,
+	to_water:      int,
+	to_edge:       int,
 }
 
 hydrocheck_check :: proc(name: string, ok: bool, fail: ^int) {
@@ -269,6 +271,7 @@ hydrocheck_run_one :: proc(
 	}
 
 	row.rivers = r1.river_cells
+	row.channel = r1.channel_cells
 	row.flooded = r1.flooded
 	row.bank = r1.bank_cells
 	changed := 0
@@ -278,6 +281,53 @@ hydrocheck_run_one :: proc(
 		}
 	}
 	row.changed = changed
+
+	// 4a. Channel-only water colouring: only lake cells and carved river
+	// channel cells may be recoloured (to the water slot); every bank cell
+	// and every land cell outside the channel keeps its original colour (no
+	// sand/soil role painting). Every river centre is inside the channel.
+	channel_ok := true
+	if p.rivers {
+		if r1.river_channel == nil {
+			channel_ok = false
+		} else {
+			if r1.channel_cells < r1.river_cells {
+				channel_ok = false
+			}
+			channel_seen := 0
+			for i in 0 ..< n {
+				is_lake := r1.water != nil && r1.water[i]
+				is_channel := r1.river_channel[i]
+				if is_channel {
+					channel_seen += 1
+				}
+				if r1.river_center[i] && !is_channel {
+					channel_ok = false
+				}
+				if is_channel {
+					if is_lake || i1[i] != roles.water {
+						channel_ok = false
+					}
+				} else if is_lake {
+					if i1[i] != roles.water {
+						channel_ok = false
+					}
+				} else if i1[i] != idx_orig[i] {
+					// Land/bank outside the channel: original colour kept.
+					channel_ok = false
+				}
+				if r1.river_bank != nil && r1.river_bank[i] {
+					if is_channel || i1[i] != idx_orig[i] {
+						channel_ok = false
+					}
+				}
+			}
+			if channel_seen != r1.channel_cells {
+				channel_ok = false
+			}
+		}
+	}
+	row.channel_ok = channel_ok
 
 	// 3. Lakes: flooded flat at plane + water slot; dry land unchanged in a
 	// lakes-only run.
@@ -1010,9 +1060,25 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 		river_width = 2,
 		lake_level = -1,
 	}, roles, &cs, 0, 1, &fail)
-	hydrocheck_check("synthetic: off identity", syn_lake.off_ok && syn_both.off_ok && syn_riv.off_ok, &fail)
-	hydrocheck_check("synthetic: determinism", syn_lake.det_ok && syn_both.det_ok && syn_riv.det_ok, &fail)
+	syn_riv_w1 := hydrocheck_run_one("synthetic-rivers-w1", syn, SW, SH, hm.Hydro_Params{
+		rivers = true,
+		river_strength = 10,
+		river_width = 1,
+		lake_level = -1,
+	}, roles, &cs, 0, 1, &fail)
+	hydrocheck_check("synthetic: off identity", syn_lake.off_ok && syn_both.off_ok && syn_riv.off_ok && syn_riv_w1.off_ok, &fail)
+	hydrocheck_check("synthetic: determinism", syn_lake.det_ok && syn_both.det_ok && syn_riv.det_ok && syn_riv_w1.det_ok, &fail)
 	hydrocheck_check("synthetic lakes: flooded flat + dry unchanged", syn_lake.lakes_ok && syn_lake.dry_ok, &fail)
+	hydrocheck_check(
+		"rivers: only channel/lake cells recoloured water; bank/land colours unchanged",
+		syn_riv.channel_ok && syn_both.channel_ok && syn_riv_w1.channel_ok,
+		&fail,
+	)
+	hydrocheck_check(
+		"rivers width 1: channel still at least 1 cell wide (every centre water-coloured)",
+		syn_riv_w1.rivers > 0 && syn_riv_w1.channel >= syn_riv_w1.rivers && syn_riv_w1.channel_ok,
+		&fail,
+	)
 	// Shared wave3 Water level setting: explicit water_level resolves the
 	// lake plane from the same height-range percent; Auto keeps lake_level_pct.
 	{
@@ -1119,6 +1185,7 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 	all_lake := true
 	all_dry := true
 	all_riv := true
+	all_channel := true
 	total_rivers := 0
 	total_to_water := 0
 	total_to_edge := 0
@@ -1146,9 +1213,10 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 			brow := hydrocheck_run_one(bname, heights, size, size, bp, roles, &cs, 0, 1, &fail)
 			themes_print := row.name
 			fmt.printf(
-				"  %-22s rivers %5d bank %5d flooded %5d changed %5d sink[w/e] %d/%d both[w/e] %d/%d ok %t\n",
+				"  %-22s rivers %5d chan %5d bank %5d flooded %5d changed %5d sink[w/e] %d/%d both[w/e] %d/%d ok %t\n",
 				themes_print,
 				row.rivers,
+				row.channel,
 				row.bank,
 				brow.flooded,
 				row.changed,
@@ -1156,11 +1224,12 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 				row.to_edge,
 				brow.to_water,
 				brow.to_edge,
-				row.det_ok && row.off_ok && row.river_ok && brow.lakes_ok && brow.river_ok,
+				row.det_ok && row.off_ok && row.river_ok && row.channel_ok && brow.lakes_ok && brow.river_ok && brow.channel_ok,
 			)
 			all_det &&= row.det_ok && brow.det_ok
 			all_off &&= row.off_ok && brow.off_ok
 			all_riv &&= row.river_ok && brow.river_ok
+			all_channel &&= row.channel_ok && brow.channel_ok
 			all_lake &&= brow.lakes_ok
 			all_dry &&= brow.dry_ok
 			total_rivers += row.rivers
@@ -1174,6 +1243,7 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 	hydrocheck_check("sweep: off identity on every map", all_off, &fail)
 	hydrocheck_check("sweep: determinism on every map", all_det, &fail)
 	hydrocheck_check("sweep: every river reaches a sink with no uphill segment", all_riv, &fail)
+	hydrocheck_check("sweep: only channel/lake cells recoloured water; bank/land colours unchanged", all_channel, &fail)
 	hydrocheck_check("sweep: flooded basins flat at plane", all_lake, &fail)
 	hydrocheck_check("sweep: dry land unchanged (lakes-only)", all_dry, &fail)
 	hydrocheck_check("sweep: rivers produced and terminate (water/edge)", total_rivers > 0 && (total_to_water + total_to_edge) == total_rivers, &fail)

@@ -22,9 +22,11 @@ import "core:sync"
 //      accumulate upstream area. Cells above the stream threshold are river
 //      centre cells; all downstream parents of a river cell are river cells
 //      or a sink (water / map edge), so every river reaches a sink. Channel
-//      cells are lowered with a mono-non-increasing downstream profile (no
-//      uphill edge), shoulders are shaped, bed/bank colours are painted and a
-//      bank mask is returned for deterministic reed placement.
+//      cells (nearest-centre Euclidean radius from the flow centres) are
+//      lowered with a mono-non-increasing downstream profile (no uphill
+//      edge) and coloured water; shoulders are carved inside the channel and
+//      the untouched land ring just outside it is returned as a bank mask for
+//      deterministic reed placement (no sand/soil bank colouring).
 //
 // Height lattice: every write stays on the preset's plate lattice
 // (floor + k*quantum), keeping ModTer Full's 10-plate quantum + lift and
@@ -38,9 +40,10 @@ HYDRO_ROLE_COUNT :: 3
 
 // Canonical role colours (sRGB 0..255), mapped to the loaded colourset by
 // nearest RGBA Euclidean distance (the same metric as the classic mapper).
-// Picked far apart so ordinary palettes give three distinct slots: on the
-// shipped default colourset water -> slot 14 (27,117,196), soil -> slot 8
-// (100,50,0), sand -> slot 20 (255,224,156).
+// Only the water role is painted now (lake surface + carved river channel);
+// soil/sand slots remain defined for API/proof compatibility but rivers no
+// longer recolour bank rings. On the shipped default colourset water ->
+// slot 14 (27,117,196), soil -> slot 8, sand -> slot 20.
 HYDRO_ROLE_RGB := [HYDRO_ROLE_COUNT][3]u8 {
 	{ 27, 117, 196}, // water: river bed / lake surface
 	{100,  50,   0}, // soil: outer bank
@@ -130,14 +133,16 @@ hydro_params_default :: proc() -> Hydro_Params {
 // placement) plus the flow parent tree for proofs. Owned arrays are freed by
 // hydro_result_destroy; a nil slice means not produced (feature off).
 Hydro_Result :: struct {
-	water:        []bool, // flooded lake cells (lakes on)
-	river_center: []bool, // river flow cells (rivers on)
-	river_bank:   []bool, // inner bank cells where reeds may be seeded
-	flow_parent:  []i32, // flow direction toward sink (-1 = sink); rivers on
+	water:         []bool, // flooded lake cells (lakes on)
+	river_center:  []bool, // river flow cells (rivers on)
+	river_channel: []bool, // carved water-coloured channel (centres + shoulders)
+	river_bank:    []bool, // uncoloured land ring outside channel for reeds
+	flow_parent:   []i32, // flow direction toward sink (-1 = sink); rivers on
 	flow_rank:    []i32, // priority-flood pop order (parent < child); rivers on
 	plane:        int, // resolved water plane (when lakes on), else 0
 	flooded:      int, // number of cells flattened to the plane
 	river_cells:  int, // number of river centre cells
+	channel_cells: int, // number of carved water-coloured channel cells
 	bank_cells:   int, // number of bank cells
 }
 
@@ -147,6 +152,9 @@ hydro_result_destroy :: proc(r: ^Hydro_Result) {
 	}
 	if r.river_center != nil {
 		delete(r.river_center)
+	}
+	if r.river_channel != nil {
+		delete(r.river_channel)
 	}
 	if r.river_bank != nil {
 		delete(r.river_bank)
@@ -395,7 +403,9 @@ hydro_apply_rivers :: proc(
 	n := w * h
 	strength := clamp(p.river_strength, HYDRO_RIVER_STRENGTH_MIN, HYDRO_RIVER_STRENGTH_MAX)
 	width := clamp(p.river_width, HYDRO_RIVER_WIDTH_MIN, HYDRO_RIVER_WIDTH_MAX)
-	radius := clamp(width / 2, 0, 4)
+	// Nearest-centre Euclidean channel radius: width 2 -> 1.0 (~3-cell
+	// channel), width 1 -> 0.5 (centre cells only, minimum 1 cell wide).
+	radius_f := max(f32(width) / 2.0, 0.5)
 
 	// River water floor: don't carve a river below the lake surface.
 	river_floor := floor
@@ -461,14 +471,17 @@ hydro_apply_rivers :: proc(
 	if center_n == 0 {
 		// Nothing to carve: leave terrain untouched but still report masks
 		// and flow tree (proofs can inspect the routing).
+		channel := make([]bool, n)
 		bank := make([]bool, n)
 		res.river_center = center
+		res.river_channel = channel
 		res.river_bank = bank
 		res.flow_parent = parent
 		res.flow_rank = rank
 		parent = nil
 		rank = nil
 		res.river_cells = 0
+		res.channel_cells = 0
 		res.bank_cells = 0
 		return true
 	}
@@ -508,54 +521,44 @@ hydro_apply_rivers :: proc(
 		return false
 	}
 
-	// BFS from every river centre to assign the nearest centre + Chebyshev
-	// distance for shoulder carving and bed/bank colouring.
-	max_d := radius + 2
-	dist := make([]int, n, context.temp_allocator)
+	// Exact nearest-centre Euclidean distance for the channel footprint.
+	// Each centre stamps its bounded neighbourhood with its squared distance;
+	// ties keep the lower centre index (deterministic).
+	max_d := int(math.ceil(f64(radius_f)))
+	radius_sq_limit := radius_f * radius_f
+	dist_sq := make([]i32, n, context.temp_allocator)
 	nearest := make([]i32, n, context.temp_allocator)
-	defer delete(dist, context.temp_allocator)
+	defer delete(dist_sq, context.temp_allocator)
 	defer delete(nearest, context.temp_allocator)
 	for i in 0 ..< n {
-		dist[i] = -1
+		dist_sq[i] = i32(1 << 30)
 		nearest[i] = -1
 	}
-	queue: [dynamic]int
-	queue = make([dynamic]int, 0, n)
-	defer delete(queue)
 	for i in 0 ..< n {
-		if center[i] {
-			dist[i] = 0
-			nearest[i] = i32(i)
-			append(&queue, i)
-		}
-	}
-	qhead := 0
-	for qhead < len(queue) {
-		c := queue[qhead]
-		qhead += 1
-		d := dist[c]
-		if d >= max_d {
+		if !center[i] {
 			continue
 		}
-		cr := c / w
-		cc := c % w
-		for dr in -1 ..= 1 {
-			for dc in -1 ..= 1 {
-				if dr == 0 && dc == 0 {
+		cr := i / w
+		cc := i % w
+		for dr in -max_d ..= max_d {
+			nr := cr + dr
+			if nr < 0 || nr >= h {
+				continue
+			}
+			for dc in -max_d ..= max_d {
+				nc := cc + dc
+				if nc < 0 || nc >= w {
 					continue
 				}
-				nr := cr + dr
-				nc := cc + dc
-				if nr < 0 || nr >= h || nc < 0 || nc >= w {
+				dsq := dr * dr + dc * dc
+				if f32(dsq) > radius_sq_limit {
 					continue
 				}
 				ni := nr * w + nc
-				if dist[ni] >= 0 {
-					continue
+				if i32(dsq) < dist_sq[ni] {
+					dist_sq[ni] = i32(dsq)
+					nearest[ni] = i32(i)
 				}
-				dist[ni] = d + 1
-				nearest[ni] = nearest[c]
-				append(&queue, ni)
 			}
 		}
 	}
@@ -563,33 +566,42 @@ hydro_apply_rivers :: proc(
 		return false
 	}
 
-	bank := make([]bool, n)
-	bank_n := 0
+	channel := make([]bool, n)
+	channel_n := 0
+	// Centre cells are always channel (minimum 1 cell wide) and water-coloured.
+	if indices != nil {
+		for i in 0 ..< n {
+			if center[i] {
+				indices[i] = roles.water
+			}
+		}
+	}
 	for i in 0 ..< n {
 		if center[i] {
+			channel[i] = true
+			channel_n += 1
 			continue
 		}
 		if water != nil && water[i] {
 			continue
 		}
-		d := dist[i]
-		if d < 0 || d > max_d {
+		cn := int(nearest[i])
+		if cn < 0 {
 			continue
 		}
-		if d <= radius {
-			// Shoulder inside the channel footprint: lower toward the bed
-			// but keep it above (or equal to) the nearest centre height.
-			cn := int(nearest[i])
-			if cn < 0 {
-				continue
-			}
-			denom := radius + 1
-			shore := strength * (radius + 1 - d) / denom
+		dsq := dist_sq[i]
+		if f32(dsq) <= radius_sq_limit {
+			// Shoulder inside the carved channel: lower toward the bed but
+			// stay above (or equal to) the nearest centre's carved height.
+			d := math.sqrt(f32(dsq))
+			denom := radius_f + 1.0
+			shore_f := f32(strength) * (radius_f + 1.0 - d) / denom
+			shore := int(shore_f)
 			if shore < 1 {
 				shore = 1
 			}
 			target := heights[i] - shore
-			min_bank := heights[cn] + d
+			min_bank := heights[cn] + int(math.ceil(f64(d)))
 			if target < min_bank {
 				target = min_bank
 			}
@@ -606,42 +618,81 @@ hydro_apply_rivers :: proc(
 				val = heights[i]
 			}
 			heights[i] = val
+			channel[i] = true
+			channel_n += 1
 			if indices != nil {
-				indices[i] = roles.water
-			}
-		} else if d == radius + 1 {
-			if indices != nil {
-				indices[i] = roles.sand
-			}
-			bank[i] = true
-			bank_n += 1
-		} else if d == radius + 2 {
-			if indices != nil {
-				indices[i] = roles.soil
-			}
-			// Outer soil bank is also a valid reed anchor: the inner bank
-			// abuts the carved shoulder, while the flat outer ring lets
-			// asset2bls' reeds satisfy their strict flat-fit rule.
-			bank[i] = true
-			bank_n += 1
-		}
-	}
-	// Centre cells themselves get the water role.
-	if indices != nil {
-		for i in 0 ..< n {
-			if center[i] {
 				indices[i] = roles.water
 			}
 		}
 	}
 
+	// Uncoloured bank mask: two 8-neighbour rings around the carved channel
+	// (Chebyshev distance 1..2), stopping at water. Reeds may seed here, but
+	// bank colours are never painted — terrain colours stay untouched.
+	bank := make([]bool, n)
+	bank_n := 0
+	{
+		bd := make([]int, n, context.temp_allocator)
+		defer delete(bd, context.temp_allocator)
+		for i in 0 ..< n {
+			bd[i] = -1
+		}
+		queue: [dynamic]int
+		queue = make([dynamic]int, 0, n)
+		defer delete(queue)
+		for i in 0 ..< n {
+			if channel[i] {
+				bd[i] = 0
+				append(&queue, i)
+			}
+		}
+		qhead := 0
+		for qhead < len(queue) {
+			c := queue[qhead]
+			qhead += 1
+			d := bd[c]
+			if d >= 2 {
+				continue
+			}
+			cr := c / w
+			cc := c % w
+			for dr in -1 ..= 1 {
+				for dc in -1 ..= 1 {
+					if dr == 0 && dc == 0 {
+						continue
+					}
+					nr := cr + dr
+					nc := cc + dc
+					if nr < 0 || nr >= h || nc < 0 || nc >= w {
+						continue
+					}
+					ni := nr * w + nc
+					if bd[ni] >= 0 {
+						continue
+					}
+					if water != nil && water[ni] {
+						continue
+					}
+					bd[ni] = d + 1
+					if !channel[ni] {
+						bank[ni] = true
+						bank_n += 1
+					}
+					append(&queue, ni)
+				}
+			}
+		}
+	}
+
 	res.river_center = center
+	res.river_channel = channel
 	res.river_bank = bank
 	res.flow_parent = parent
 	res.flow_rank = rank
 	parent = nil
 	rank = nil
 	res.river_cells = center_n
+	res.channel_cells = channel_n
 	res.bank_cells = bank_n
 	return true
 }

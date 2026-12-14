@@ -15,9 +15,9 @@ playability fields):
 
 | field | meaning | default |
 |---|---|---|
-| `rivers: bool` | carve flow-accumulation channels, paint bed/banks, seed reeds | false |
+| `rivers: bool` | carve flow-accumulation water channels inset in terrain, seed bank reeds | false |
 | `river_strength: int` | plates carved at the channel centre (`1..60`) | 12 |
-| `river_width: int` | nominal channel width in cells (`1..9`; radius = width/2) | 2 |
+| `river_width: int` | nominal channel width in cells (`1..9`; Euclidean radius = max(width/2, 0.5)) | 2 |
 | `lakes: bool` | flatten basins below the water plane and paint them water | false |
 | `lake_level: int` | explicit water plane in **plates**; `-1` = auto from percentile | -1 |
 | `lake_level_pct: int` | auto water-plane percentile (`0..100`) | 15 |
@@ -34,11 +34,13 @@ the plane is resolved with `water_pct_plate` from the same height-range
 percent the flora gates and 3D water plane use (`hydro_resolve_plane`).
 When `water_level` is Auto (0, the legacy 5% sea), it falls back to
 `lake_level_pct` (default 15). An explicit `lake_level >= 0` (plates)
-wins over both. Make derives an explicit `water_level` from the Sea
-slider, so `make --lakes` follows the Sea-derived level automatically;
-`--water PCT` / the GUI Water level row therefore drives lake flooding
-and the 3D water plane together. The preview's `water_plate` uses the
-resolved hydro plane when lakes are on.
+wins over both. Make preserves the user's Water level setting untouched
+(Auto stays Auto, explicit stays explicit); the Sea slider shapes the
+terrain only, so `--lakes` follows the preserved level (explicit Water
+level if set, else `lake_level_pct`). The explicit `--water PCT` / GUI
+Water level row therefore drives lake flooding and the 3D water plane
+together. The preview's `water_plate` uses the resolved hydro plane when
+lakes are on.
 
 **Integrator note (water-level branch):** keep this interface narrow and
 additive. A future water-level setting can feed `Generate_Params.lake_level`
@@ -55,7 +57,8 @@ CLI (`gen` and `make`):
 ```
 
 GUI panel: `Rivers (channels + bank reeds)` checkbox + strength/width
-sliders; `Lakes (flood basins to water level)` checkbox + auto percentile
+sliders (the carved channel is water-coloured; no sand/soil bank colouring);
+`Lakes (flood basins to water level)` checkbox + auto percentile
 slider + explicit `Lake level plates (-1 = auto)` field. All are in the
 preview key, `Generate_Params`, Saved Settings and the live preview job.
 
@@ -124,18 +127,28 @@ falls back to its legacy single-entry behaviour when no mask is supplied
    segment — and every river chain ends at a map-edge cell or a lake cell
    (which is never carved below the lake plane; `river_floor` is the lake
    plane when lakes are on, else the preset floor).
-5. **Shape + colour:** multi-source BFS gives each cell the nearest centre
-   and Chebyshev distance. `d <= radius` (`radius = clamp(width/2,0,4)`) is
-   the channel footprint: the centre is carved full strength, shoulders
-   blend down toward the bed while staying >= nearest bed + distance, and
-   all channel cells get the **water** role colour. Ring `d == radius+1` is
-   **sand**, ring `d == radius+2` is **soil**; both rings are the bank mask
-   for reeds. Colour writes only touch land cells (lake cells keep water).
-6. **Role colour mapping:** canonical sRGB targets mapped to the loaded
-   colourset by nearest RGBA Euclidean distance (ties to lowest slot), same
-   metric as classic mapping: water `(27,117,196)`, soil `(100,50,0)`,
-   sand `(255,224,156)`. On the shipped default colourset these resolve to
-   slots **14 / 8 / 20** (verified by `hydrocheck`).
+5. **Shape + colour (channel-only water):** each cell gets the exact
+   nearest-centre **Euclidean** distance (`d`, squared distance stamped over
+   the bounded centre neighbourhood, ties to the lower centre index).
+   Channel radius `radius = max(width/2, 0.5)`: width 2 -> radius 1.0 gives a
+   clean ~3-cell channel (centres carry full carve, orthogonal shoulders at
+   `d = 1`), width 1 -> radius 0.5 keeps only centre cells (minimum 1-cell
+   wide channel; centres are always channel and water-coloured). Channel
+   cells (`d <= radius`) are carved — centre full strength, shoulders blend
+   down toward the bed while staying >= nearest bed + `ceil(d)` — and those
+   cells alone get the **water** role colour, so the river reads as water
+   inset into the terrain. Two 8-neighbour rings around the carved channel
+   (Chebyshev distance 1..2, stopping at water) are the **bank mask** for
+   reeds, left completely uncoloured: no sand/soil role slots are painted,
+   and every bank/land cell outside the channel keeps its original terrain
+   colour.
+   Colour writes only touch channel/lake cells; lake cells keep water.
+6. **Role colour mapping:** the water role's canonical sRGB target
+   `(27,117,196)` maps to the loaded colourset by nearest RGBA Euclidean
+   distance (ties to lowest slot), the same metric as classic mapping; on
+   the shipped default colourset it resolves to slot **14** (verified by
+   `hydrocheck`). Soil/sand role constants remain defined for API/proof
+   compatibility but are no longer painted by rivers.
 
 ### 3. Riparian reeds (`rivers == true`)
 
@@ -209,8 +222,10 @@ parity checks (last run at `--size 128 --seed 1234`, all pass):
   cells flat; explicit level 117 @ quantum 10 -> plane 110;
 * synthetic + swept rivers: parent ranks acyclic, every centre cell
   reaches a sink (water or map edge), every downstream height
-  non-increasing, sink paths split water/edge (size 128 run: sweep totals
-  9030 river cells; with lakes 3549 water sinks / 1370 edge);
+  non-increasing, sink paths split water/edge; only lake and carved
+  channel cells are recoloured (water slot) while bank/land colours stay
+  unchanged (no sand/soil role painting), and width 1 still yields a
+  >=1-cell water channel;
 * ModTer Full: hydro writes stay on `floor + 10k`;
 * combined hydro -> playability sweep (7 themes x 2 seeds): playable route
   exists on every map while lake water stays flat at the plane and river
@@ -231,7 +246,7 @@ parity checks (last run at `--size 128 --seed 1234`, all pass):
 Water-level integration proof: `hydrocheck` synthetic test encodes an
 explicit 30% `water_level` and asserts the lake plane equals
 `water_pct_plate` (same percent as wave3's flora/preview water level);
-`watercheck` (41 checks) and `cavecheck` stay green with the merged
+`watercheck` and `cavecheck` stay green with the merged
 fields/preview signature.
 
 Additional verification run on the integrated branch:
