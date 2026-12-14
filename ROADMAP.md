@@ -109,6 +109,146 @@ history and PR bodies.
   cooperative cancel, nothing written on abort).
 - [x] **Status history** — shipped 2026-12-13 (last 5 lines in Help).
 - [x] **First-run defaults check** — shipped 2026-12-13 (named missing file/root + where to point).
+- [ ] **Update check** (S): once per launch, when enabled, ask the GitHub
+  releases API for the latest tag and show version + download link when it is
+  newer; short timeout, silent on failure, off by default. Acceptance: a newer
+  release is reported in-app, and no request is made when disabled. (Needs
+  AGENTS §2's "no network access" rule amended for this opt-in check — user
+  call.)
+
+## P3 — creative wave (agreed 2026-12-14)
+
+Bigger, higher-variance features. Anything marked *optional* ships behind a
+default-off toggle and must leave the current output byte-identical when off.
+
+### Batch A — generation unlocks
+- [ ] **Heightmap-only mode** (M): Generate accepts a heightmap with no
+  colourmap, painting colours from the active theme via `biome_paint`; GUI
+  gets a "Colour from heightmap" button. Acceptance: `gen --hm H --theme
+  Jungle` produces a clean save with no colormap; with one, bytes unchanged.
+- [ ] **Brick-budget autopilot** (M): optimize merges within a configurable
+  plate tolerance and ≤1 slot of colour drift, and a target-brick budget
+  picks resolution + large-brick coverage. Acceptance: a 512² map hits a
+  120k target with no height error beyond Step and no visible seams.
+- [ ] **Adaptive multi-size LOD** (M): classic presets (not just ModTer Full)
+  use the largest available brick on flats and the small brick on detail,
+  chosen per region. Acceptance: ≥30% fewer bricks than optimize on a test
+  map at equal step error.
+- [ ] **Playability pass** (L): compute climb slope, emit ramp/stair
+  alternatives on faces above the player's step limit, and flag unclimbable
+  cliffs. Acceptance: a shore-to-peak walking route exists on every swept
+  map; off = byte-identical.
+- [ ] **Dither + perceptual colour** (S): optional ordered/blue-noise dither
+  between the two nearest slots and CIELAB distance in the mapping.
+  Acceptance: same grid/seed byte-identical; a gradient swatch shows more
+  perceived steps; off = current bytes.
+- [ ] **Auto-material colourmap** (M): heightmap-only saves colour by slope,
+  altitude and shore rules (rock on steeps, sand at water, snow on flat
+  highland). Acceptance: a heightmap with no colourmap generates a coherent
+  material map, deterministic across reruns.
+- [ ] **Baked hillshade + slope tint** (M): post-process the colour grid with
+  ambient occlusion/lighting from heights and optional altitude/slope tints.
+  Acceptance: valleys measurably darker than ridges; each effect toggles
+  independently and off = byte-identical.
+- [ ] **Hydraulic erosion** (M): seeded droplet/flow erosion beside the
+  existing thermal talus, with an erode/age slider. Acceptance: same seed
+  byte-identical; eroded output has measurably more valley incision.
+- [ ] **River networks** (L): flow accumulation carves channels, colours beds
+  and banks, and seeds reeds along them. Acceptance: every river reaches a
+  lake/sea without an uphill segment.
+- [ ] **Lake flooding** (M, optional): flatten below a chosen sea level and
+  fill with water-coloured bricks. Acceptance: flooded basins are flat at the
+  plane, dry land is unchanged, off = byte-identical.
+- [ ] **Height curve editor** (S): monotone levels/curve remap on heights
+  beyond the current resize/clamp. Acceptance: curve is undoable and
+  round-trips through presets.
+- [ ] **Biome transition blending** (M): adjacent themes fade over a band
+  instead of joining at a hard seam. Acceptance: a two-theme map shows a
+  graded band and no single-pixel seam.
+- [ ] **Continental masks** (M): island/archipelago/peninsula/continent
+  presets for the Make tab. Acceptance: each changes the land/water ratio
+  measurably at the same seed.
+- [ ] **Brush stamps** (M): crater, ridge, cliff, plateau and archipelago
+  stamps painted like brushes. Acceptance: each stamp is undoable and lands
+  where the brush ring shows.
+- [ ] **Mirror/symmetry painting** (S): mirror strokes across the chosen axis
+  on both grids. Acceptance: mirrored cells are identical within one pixel.
+- [ ] **Caves, arches, overhangs** (L): ModTer Full only — 3D carve brush,
+  tunnel ceilings and arch rings. Acceptance: a walkable tunnel with a solid
+  ceiling and no floating/unreachable bricks; non-Full presets unchanged.
+- [ ] **Road/bridge carving** (L, optional): A* over a height/flatness cost
+  field, flattened road surface, bridge spans with supports over water.
+  Acceptance: roads connect two chosen points with no step over the climb
+  limit; off = byte-identical.
+- [ ] **Settlement decorator** (L, optional): houses on flat sites, fences,
+  wells and ruins placed after terrain, built with `asset2bls` like flora.
+  Acceptance: N houses sit flush with zero terrain intersection; off =
+  byte-identical.
+
+### Batch B — output & safety
+- [ ] **Multi-save megamap** (L): split a world above the brick limit into N
+  saves plus a manifest. Acceptance: each tile loads independently and seams
+  line up brick-for-brick.
+- [ ] **Add-on dependency check** (S): read the Blockland `Add-Ons/` folder
+  and warn when the chosen preset's pack is missing. Acceptance: Mini without
+  its pack warns before Generate; nothing changes when the pack is present.
+- [ ] **Print-text signs** (S): place brick-built signposts with the chosen
+  print texture at landmarks. Acceptance: the print field renders text on the
+  sign bricks in-game.
+- [ ] **Non-collidable decor layer** (S): flora/decor bricks emit collision 0
+  so players walk through them. Acceptance: terrain and movement unchanged;
+  decor no longer blocks.
+- [ ] **Generation report card** (S): optional JSON/HTML report of bricks by
+  colour, height histogram, biome coverage, timings and file size.
+  Acceptance: report counts match the generated save exactly.
+- [ ] **Fuzz/property harness** (S): random settings/grids must produce a
+  valid save or a clean error, never a crash or malformed line. Acceptance:
+  a few thousand cases with 0 malformed outputs and 0 crashes.
+
+### Batch C — editor & preview
+- [ ] **Stamp library** (M): save a selection (heights + colour + h16) as a
+  named stamp and paste it into any map with an anchor. Acceptance: a stamp
+  round-trips losslessly and is reused across two maps.
+- [ ] **Undo timeline** (M): labelled history entries ("Raise 300px",
+  "Auto-biome Jungle") with jump-to-state. Acceptance: jumping restores the
+  exact grids and is itself undoable.
+- [ ] **Image brush** (S): paint with a loaded PNG as a height/colour stamp.
+  Acceptance: output is deterministic for the same image and position.
+- [ ] **Walk-through preview** (M): eye-height camera in the 3D pane with a
+  colour-coded climb indicator. Acceptance: the indicator matches the
+  playability verdict at sampled cells.
+- [ ] **Precise crop preview** (M): run gapfill/optimize/autotile on a capped
+  region so the preview equals the save there. Acceptance: the preview crop
+  matches the generated crop brick-for-brick.
+- [ ] **Before/after split** (S): aligned side-by-side crop of two states
+  (pre/post brush or generation). Acceptance: both panes stay aligned while
+  orbiting.
+- [ ] **Auto thumbnail** (S): write a PNG preview next to the generated
+  `.bls`. Acceptance: thumbnail exists after every successful Generate and is
+  optional in Settings.
+- [ ] **Colour-ramp editor** (S): edit the auto-biome ramp and preview it
+  live. Acceptance: ramp edits update the colour canvas without regenerating.
+
+### Batch D — colour
+- [ ] **Per-map colourset solver** (M): choose the 64 entries that minimise
+  LAB error for *this* map, still honouring the fixed/sampled slot split.
+  Acceptance: measured mapping error is lower than the default colourset on a
+  test map and the file loads in-game.
+- [ ] **Palette from a save** (S): read a `.bls` just far enough to extract
+  its 64-colour palette. Acceptance: the extracted file loads as a colourset
+  and maps a test image identically to the source save.
+
+### Batch E — distribution
+- [ ] **Browser demo + share codes** (L): compile the raylib-free `utils`
+  pipeline to wasm with a small JS front-end (drop a PNG, get a `.bls`), plus
+  a URL-safe recipe code (theme/seed/size/options). Acceptance: the demo
+  generates a map with no install and the same code reproduces it
+  byte-identically.
+
+## Re-opened (2026-12-14)
+
+- **Roads mode** and **water plane** are no longer dropped: both return as
+  optional, default-off toggles in P3 (road/bridge carving, lake flooding).
 
 ## Explicitly dropped (do not re-propose)
 
@@ -116,5 +256,3 @@ history and PR bodies.
   dropdown, session restore) — a queue runner would duplicate them.
 - **Autosuggest/increment map names**: hotloading in-game requires
   overwriting an existing save — game limitation, user's call.
-- **Roads mode**: parked, separate system.
-- **Water plane**: trivial to add in-game, not the tool's job.
