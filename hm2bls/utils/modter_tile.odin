@@ -318,7 +318,7 @@ modter_prepare_heights :: proc(
 	max_z: int,
 	gran: int,
 	smooth: int = 0,
-	allocator := context.temp_allocator,
+	allocator := context.allocator,
 ) -> []int {
 	if max_z > 0 {
 		resize_z_f32(hf, max_z)
