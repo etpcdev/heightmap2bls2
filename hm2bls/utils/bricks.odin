@@ -216,14 +216,15 @@ modter_flat_class_of :: proc(sz, step, unit, hv: int) -> int {
 // (pass 1 + the CA pocket pass) as a pure function of the surface grid:
 // flat -> fractional/full cube; exactly one lower cardinal with a
 // piece-sized drop -> ramp; no lower cardinals + one exactly-low diagonal
-// -> CB pit bevel; perpendicular lower pair + lower diagonal forming a
-// convex corner with uniform toe height -> CC (closed pyramid), wedge
-// where CC doesn't ship (4x sub-step); CA owns level-pair pockets (facing
-// the heaviest relief); anything else -> flat cube. Shared by the
-// pipeline (which then runs the landing/flank + chain-breaking refines)
-// and the flora estimate (sloped-cell mask), so both agree on the
-// candidates. The refines only downgrade to cubes, so the mask over-covers
-// exactly the downgraded set (small; measured per case).
+// -> CB pit bevel, and where that drop has no class, one exactly-low
+// diagonal -> CC bevel; perpendicular lower pair + lower diagonal forming a
+// convex corner with uniform toe height -> CA (diagonal chamfer), wedge
+// where CA doesn't ship; CA owns level-pair pockets (facing the heaviest
+// relief); anything else -> flat cube. Shared by the pipeline (which then
+// runs the landing/flank + chain-breaking refines) and the flora estimate
+// (sloped-cell mask), so both agree on the candidates. The refines only
+// downgrade to cubes, so the mask over-covers exactly the downgraded set
+// (small; measured per case).
 // Caller owns the four returned arrays (parallel to heights).
 modter_full_topkinds :: proc(
 	heights: []int, w, h: int,
@@ -294,6 +295,33 @@ modter_full_topkinds :: proc(
 						break
 					}
 				}
+				if !placed {
+					// One lower diagonal, no class matching the drop: the
+					// cell kept a plain cube, which reads in game as a hard
+					// square corner. Bevel it with CC (closed pyramid, full
+					// bottom) at the tallest class that fits under the drop;
+					// the vertical face left below the toe is sealed by the
+					// filler ladder. Cells where nothing ships stay cubes.
+					ndiag := 0
+					ddx, ddy, ddrop := 0, 0, 0
+					for d in diags0 {
+						dv, dok := modter_grid_at(heights, w, h, col+d[0], row+d[1])
+						if !dok || dv >= hv {
+							continue
+						}
+						ndiag += 1
+						ddx, ddy, ddrop = d[0], d[1], hv - dv
+					}
+					if ndiag == 1 {
+						if class := modter_bevel_class(sz, MT_CC, ddrop); class >= 0 {
+							kind[idx] = MT_CORNER
+							variant[idx] = MT_CC
+							cls[idx] = class
+							angle[idx] = modter_wedge_angle(ddx, ddy)
+							placed = true
+						}
+					}
+				}
 			} else if lcount == 2 {
 				// perpendicular pair -> outside diagonal between them
 				ax, ay := lxs[0], lys[0]
@@ -316,17 +344,22 @@ modter_full_topkinds :: proc(
 					bv, bok := modter_grid_at(heights, w, h, col, row+dy)
 					if dok && aok && bok && inner_ok && av == dv && bv == dv {
 						if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
-							// CC owns the convex trigger (closed pyramid,
-							// no backing, full-width toe edges); the
-							// wedge stays for depths CC doesn't ship
-							// (4x sub-step). CA is benched (dominated).
-							if pieces.corners[MT_CC][class].ui_name != "" {
+							// CA owns the convex trigger: its single slope
+							// chamfers the plateau corner down toward the
+							// drop diagonal, which in-game testing found
+							// right for most corners (CC's pyramid read as
+							// the wrong cap there). CA is open-bottom; the
+							// tiler backs it with one cube in the step
+							// below. The wedge stays for classes CA does
+							// not ship (thin air today: every 4x class with
+							// a CA also has a wedge).
+							if pieces.corners[MT_CA][class].ui_name != "" {
 								kind[idx] = MT_CORNER
-								variant[idx] = MT_CC
+								variant[idx] = MT_CA
 								cls[idx] = class
 								angle[idx] = modter_wedge_angle(dx, dy)
 								placed = true
-							} else {
+							} else if pieces.wedge[class].ui_name != "" {
 								kind[idx] = MT_WEDGE
 								cls[idx] = class
 								angle[idx] = modter_wedge_angle(dx, dy)
@@ -544,11 +577,13 @@ MT_CORNER :: 3 // corner piece (variant in top_variant)
 // Corner solids decoded from .blb quads + filed normals (8x full ref):
 // CA = NE tetra tip, open half-bottom (backing needed); CB = box-minus-SW
 // concave fill, closed; CC = full pyramid apex NE, closed; CD = corner bowl
-// draining to SW-bottom, closed. In-game testing assigns the pocket trigger
-// (level pair + relief, non-uniform toe) to CA, not CD: CA's slope faces
-// the relief and its open faces sit against the pocket. CD is benched (no
-// distinct safe trigger remains: pockets=CA, pits=CB, convex=CC, all
-// user-verified); reinstate on demand.
+// draining to SW-bottom, closed. In-game testing (2026-12-14) assigns the
+// convex-corner trigger to CA (its single diagonal chamfer reads right on
+// most corners; CC's pyramid read as the wrong cap) and the pocket trigger
+// to CA as well; CB stays on pits; CC now bevels the corner cells that used
+// to stay plain cubes (one lower diagonal, no exact class). CD is benched
+// (no distinct safe trigger remains: pockets=CA, pits=CB, convex=CA,
+// cube-corners=CC); reinstate on demand.
 ModTer_Pieces :: struct {
 	cube:    [5]BrickDef,
 	ramp:    [5]BrickDef,
@@ -589,6 +624,24 @@ modter_class_for_units :: proc(size: int, n: int) -> int {
 		return MT_HSTEEP
 	}
 	return -1
+}
+
+// modter_bevel_class picks the tallest height class of `size` that ships the
+// given corner variant and whose rise is at most `drop` plates. It is the
+// fallback for a corner whose drop has no exact class (the piece then tops
+// out at its own class rise and the filler ladder seals the face below the
+// toe). -1 when no shipped class is short enough.
+modter_bevel_class :: proc(size, variant, drop: int) -> int {
+	best, best_rise := -1, 0
+	for c in 0 ..< 5 {
+		if !modter_corner_avail(size, variant, c) {
+			continue
+		}
+		if r := modter_corner_rise(size, c); r <= drop && r > best_rise {
+			best, best_rise = c, r
+		}
+	}
+	return best
 }
 
 // modter_corner_name builds the byte-exact uiName for a corner piece:
