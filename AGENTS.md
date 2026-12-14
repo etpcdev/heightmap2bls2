@@ -152,7 +152,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── report.odin           ← JSON/HTML generation report card
 │   │   ├── thumbnail.odin        ← deterministic save thumbnail PNG
 │   │   ├── stamp_library.odin    ← named selection stamp store/paste
-│   │   ├── crop.odin             ← precise crop preview pipeline (if present)
+│   │   ├── crop.odin             ← precise crop preview pipeline
 │   │   └── (see list for the rest: biome_ramp, bls_palette, colorset_solve, ...)
 │   │   ├── lod.odin              ← adaptive multi-size LOD for classic presets
 │   │   ├── budget.odin           ← brick-budget resolution autopilot
