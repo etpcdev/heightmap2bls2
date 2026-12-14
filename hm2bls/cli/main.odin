@@ -62,6 +62,9 @@ Gen_Opts :: struct {
 	// base (explicit flags win); --save-settings writes the final opts.
 	load_settings: string,
 	save_settings: string,
+	// GUI Settings round-trip (the curve is an editor setting here, not a
+	// pipeline step: gen never applies it automatically).
+	height_curve:  hm.Height_Curve,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -96,6 +99,7 @@ default_opts :: proc() -> Gen_Opts {
 		paint_seed = hm.BIOME_PAINT_SEED,
 		load_settings = "",
 		save_settings = "",
+		height_curve = hm.height_curve_default(),
 	}
 }
 
@@ -181,6 +185,7 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	o.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	o.print_name = s.print_name
+	o.height_curve = hm.height_curve_normalized(s.height_curve)
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -208,6 +213,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		modter_smooth = o.modter_smooth,
 		print_name = o.print_name,
 		pv_shade = true,
+		height_curve = o.height_curve,
 	}
 }
 
@@ -257,6 +263,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
+	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
@@ -912,6 +919,9 @@ main :: proc() {
 		// Piece census + coverage proof for ModTer Full (see
 		// modtercheck.odin). No options: synthetic fields only.
 		os.exit(run_modtercheck())
+	case "curvecheck":
+		// Height curve proofs (see curvecheck.odin). No options.
+		os.exit(run_curvecheck())
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {
