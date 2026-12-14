@@ -28,10 +28,11 @@ Help_Section :: enum {
 	Addons,
 	Troubleshooting,
 	Update,
+	Debug,
 	Status_Log,
 }
 
-HELP_SECTIONS := [8]string{
+HELP_SECTIONS := [9]string{
 	"Quick start",
 	"Tabs",
 	"Shortcuts",
@@ -39,10 +40,11 @@ HELP_SECTIONS := [8]string{
 	"Add-ons",
 	"Troubleshooting",
 	"Update",
+	"Debug",
 	"Status log",
 }
 
-HELP_SECTION_TIPS := [8]string{
+HELP_SECTION_TIPS := [9]string{
 	"Quick start: load inputs, map settings and Generate.",
 	"Tabs: what the Height, Colour, Make and Flora editor tabs do.",
 	"Shortcuts: every keyboard shortcut in the app.",
@@ -50,6 +52,7 @@ HELP_SECTION_TIPS := [8]string{
 	"Add-ons: which brick packs each preset needs and live detection.",
 	"Troubleshooting: common failures and how to fix them.",
 	"Update: opt-in automatic update check and latest result.",
+	"Debug: report card debug outputs (JSON/HTML and report path).",
 	"Status log: recent footer status messages (newest first).",
 }
 
@@ -253,6 +256,16 @@ HELP_UPDATE := [?]Help_Line{
 	{"nothing and are never retried in the same launch.", false},
 }
 
+HELP_DEBUG := [?]Help_Line{
+	{"Debug outputs", true},
+	{"Generation report cards are debug outputs, not map settings.", false},
+	{"When enabled, a successful Generate writes JSON and/or HTML", false},
+	{"next to the save, derived from the exact emitted brick lines", false},
+	{"(brick counts, colour slots, height histogram, biome coverage,", false},
+	{"timings). Off by default; the choice is saved with presets.", false},
+	{"CLI: --report, --report-html, --report-path PATH.", false},
+}
+
 // help_rect centres the modal, clamped to the window.
 help_rect :: proc() -> Rect {
 	sw := int(rl.GetScreenWidth())
@@ -292,16 +305,28 @@ help_body_rect :: proc(r: Rect) -> Rect {
 }
 
 // help_click resolves one click inside the modal: section buttons, Close,
-// or an outside click (which closes the panel).
-help_click :: proc(app: ^App) {
+// or an outside click (which closes the panel). Focus owned by the Debug
+// text box is dropped whenever the section changes or the modal closes, so
+// keys can never land in a box that is no longer on screen.
+help_click :: proc(ui: ^UI, app: ^App) {
 	r := help_rect()
 	close_r := help_close_rect(r)
+	drop_focus :: proc(ui: ^UI, app: ^App) {
+		if app.ui_focus == ID_REPORT_PATH {
+			ui.focus = 0
+			app.ui_focus = 0
+		}
+	}
 	if point_in(mouse_pos_help(), close_r) {
 		app.help_open = false
+		drop_focus(ui, app)
 		return
 	}
 	for i in 0 ..< len(HELP_SECTIONS) {
 		if point_in(mouse_pos_help(), help_section_rect(r, i)) {
+			if app.help_sel != i {
+				drop_focus(ui, app)
+			}
 			app.help_sel = i
 			app.help_scroll = 0
 			return
@@ -312,7 +337,45 @@ help_click :: proc(app: ^App) {
 	}
 	if !point_in(mouse_pos_help(), r) {
 		app.help_open = false
+		drop_focus(ui, app)
 	}
+}
+
+// --- Help > Debug controls -------------------------------------------------
+// Report-card settings live here (not on the main panel): they are debug
+// outputs. The same widget procs run in the interactive pass (real mouse
+// edges + keyboard, so clicks/typing work) and in the draw pass (parked
+// mouse + modal keyboard, so they render on top with the current state).
+help_debug_json_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 98, w = br.w, h = 20}
+}
+
+help_debug_html_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 72, w = br.w, h = 20}
+}
+
+help_debug_path_label_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 44, w = br.w, h = 18}
+}
+
+help_debug_path_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 24, w = br.w, h = 24}
+}
+
+help_debug_controls :: proc(ui: ^UI, app: ^App, r: Rect) {
+	checkbox(ui, help_debug_json_rect(r), "Report card (JSON next to save)", &app.report_json,
+		tip = "Debug output: write a JSON generation report card next to the save (stats, timings).")
+	checkbox(ui, help_debug_html_rect(r), "Report card (HTML)", &app.report_html,
+		tip = "Debug output: write a viewable HTML generation report card next to the save.")
+	lab := help_debug_path_label_rect(r)
+	draw_label("Report path (blank = next to save)", lab.x, lab.y, col_text_dim)
+	tip_rect(ui, lab, "Base path for report card files; blank derives it next to the save.")
+	_ = text_box(ui, ID_REPORT_PATH, help_debug_path_rect(r), &app.report_path, &app.report_cursor,
+		tip = "Base path for report card files; blank derives it next to the save.")
 }
 
 // mouse_pos_help caches the pointer for the two help passes (the input pass
@@ -345,7 +408,14 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 			}
 		}
 		if ui.mouse_clicked {
-			help_click(app)
+			help_click(ui, app)
+		}
+		// Debug controls own their clicks/keys in this pass. The draw pass
+		// below re-runs the same widgets with parked mouse/modal keyboard so
+		// they paint on top and track state; the tooltip registered here is
+		// the one tip_end draws.
+		if app.help_open && app.help_sel == int(Help_Section.Debug) {
+			help_debug_controls(ui, app, r)
 		}
 		// wheel scrolls the body
 		if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, help_body_rect(r)) {
@@ -410,6 +480,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 			lines = HELP_TROUBLE[:]
 		case .Update:
 			lines = HELP_QUICK[:]
+		case .Debug:
+			lines = HELP_DEBUG[:]
 		case .Status_Log:
 			lines = HELP_QUICK[:]
 		}
@@ -419,6 +491,13 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 		}
 	}
 	rl.EndScissorMode()
+
+	// Debug controls draw after the clipped text so the field's own scissor
+	// restore cannot interfere with the body clip. This pass has parked
+	// mouse/modal keyboard, so widgets only paint current state.
+	if sec == int(Help_Section.Debug) {
+		help_debug_controls(ui, app, r)
+	}
 
 	// close button
 	cr := help_close_rect(r)

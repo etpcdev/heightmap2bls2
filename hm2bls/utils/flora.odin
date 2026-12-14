@@ -18,15 +18,6 @@ import a2b "../asset2bls"
 // map edge fails its fit (relief / clearance) and is skipped.
 FLORA_OFFMAP_Z :: 1 << 24
 
-// Flora_Block is a pre-reserved brick footprint (e.g. a print signpost)
-// written in Blockland's stud/plate grid cells: min corner (x, y studs;
-// z plates) plus size (studs x/y, plates z). flora_emit seeds its occupancy
-// with these before scattering so plants never grow through a sign.
-Flora_Block :: struct {
-	x, y, z:    i32,
-	sx, sy, sz: i32,
-}
-
 // Flora_Ctx carries what flora_emit needs from generate's locals.
 Flora_Ctx :: struct {
 	heights:     []int, // final height grid (plates; see is_full)
@@ -46,9 +37,6 @@ Flora_Ctx :: struct {
 	// collision 0 (walk-through), regardless of its own no_collide flag.
 	// Off = legacy flags (byte-identical output).
 	no_collide: bool,
-	// Pre-reserved brick footprints (signposts); flora placements touching
-	// them are rejected through the normal occupancy check.
-	blocked: []Flora_Block,
 	// Water level setting (encoded, see utils/water.odin): 0 = legacy Auto
 	// (5% percentile), else explicit height-range percent + 1. Feeds the
 	// habitat water table; trees are denied at/below it and underwater-only
@@ -61,9 +49,8 @@ Flora_Ctx :: struct {
 	// context), collected only when non-nil. The CLI's floracheck sweep reads
 	// it to prove the habitat gates; Generate leaves it nil (no cost).
 	placements: ^[dynamic]Flora_Placement,
-	// Optional borrowed occupancy populated by an earlier pass (river reeds
-	// and/or sign footprints). Nil creates and owns a local occupancy as
-	// before. Blocked footprints are seeded into either occupancy.
+	// Optional borrowed occupancy populated by an earlier pass (river reeds).
+	// Nil creates and owns a local occupancy as before.
 	occupied: ^a2b.Occupancy,
 }
 
@@ -361,15 +348,6 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 		a2b.occupancy_init(&local_occ)
 		defer a2b.occupancy_destroy(&local_occ)
 		occ = &local_occ
-	}
-	for bl in fs.c.blocked {
-		for z in 0 ..< bl.sz {
-			for y in 0 ..< bl.sy {
-				for x in 0 ..< bl.sx {
-					occ.cells[a2b.Cell{bl.x + x, bl.y + y, bl.z + z}] = {}
-				}
-			}
-		}
 	}
 	s: a2b.Save
 	a2b.save_init(&s, fs.acs)

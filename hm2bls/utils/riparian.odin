@@ -25,7 +25,7 @@ Riparian_Ctx :: struct {
 	write_owner: bool,
 	no_collide: bool, // non-collidable decor layer (wave3 output extra)
 	seed:     u64,
-	occupied: ^a2b.Occupancy, // optional: shared occupancy with flora/signs
+	occupied: ^a2b.Occupancy, // optional: shared occupancy with flora
 	surface_violations: ^int,
 }
 
