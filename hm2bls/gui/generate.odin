@@ -255,6 +255,8 @@ gen_launch :: proc(app: ^App) {
 		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither     = app.colour_dither,
+		playable          = app.playable,
+		play_step         = app.play_step,
 		colour_source = app.gen_colour,
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)

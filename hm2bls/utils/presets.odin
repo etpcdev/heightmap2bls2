@@ -108,6 +108,11 @@ Settings :: struct {
 	report_path: string,
 	// Auto thumbnail: optional PNG next to the save (old files load off).
 	thumbnail: bool,
+	// Playability pass (appended last; old files load false = off, and
+	// play_step 0 is mapped to PLAY_STEP_DEFAULT on apply). See
+	// utils/playability.odin.
+	playable:      bool,
+	play_step:     int, // plates per stud (PLAY_STEP_DEFAULT = 3)
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

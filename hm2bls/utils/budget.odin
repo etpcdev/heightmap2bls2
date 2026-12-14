@@ -120,6 +120,7 @@ budget_count_at :: proc(
 	p: Generate_Params,
 	cs: ^Colorset,
 	w, h: int,
+	play_out: ^Play_Report = nil,
 ) -> (c: Classic_Counts, lod_pct: f32, err: string, ok: bool) {
 	if gen_cancelled(p) {
 		return {}, 0, "cancelled", false
@@ -170,6 +171,9 @@ budget_count_at :: proc(
 	if gen_cancelled(p) {
 		return {}, 0, "cancelled", false
 	}
+	if play_out != nil {
+		play_out^ = g.play
+	}
 	c = classic_count_grid(p, cs, &g)
 	return c, 100 * f32(c.merged_cells) / f32(g.w * g.h), "", true
 }
@@ -182,11 +186,12 @@ classic_exact_count :: proc(
 	cs: ^Colorset,
 	w, h: int,
 	cancel: ^bool = nil,
+	play_out: ^Play_Report = nil,
 ) -> (c: Classic_Counts, lod_pct: f32, err: string, ok: bool) {
 	if cancel != nil && sync.atomic_load(cancel) {
 		return {}, 0, "cancelled", false
 	}
-	return budget_count_at(p, cs, w, h)
+	return budget_count_at(p, cs, w, h, play_out)
 }
 
 // budget_fit_dims scales (w, h) down so w*h <= MAX_PIXELS, aspect preserved.

@@ -38,6 +38,7 @@ ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
 ID_SMOOTH   :: 18
 ID_BUDGET   :: 20
+ID_PLAY_STEP :: 53
 ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
 ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
 ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
@@ -145,6 +146,8 @@ App :: struct {
 	flora_density: int, // flora thinning percent 1..100
 	perceptual_colour: bool, // CIELAB nearest colour mapping
 	colour_dither:     bool, // blue-noise threshold dither
+	playable:          bool, // playability pass (carved stair route + cliff report)
+	play_step:         int, // climb limit, plates per stud
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
@@ -509,6 +512,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.flora_density = 100
 	app.perceptual_colour = false
 	app.colour_dither = false
+	app.playable = false
+	app.play_step = hm.PLAY_STEP_DEFAULT
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -609,6 +614,8 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		proc_age = clamp(app.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither = app.colour_dither,
+		playable = app.playable,
+		play_step = app.play_step,
 		last_out_ns = app.gen_wrote_ns,
 		height_curve = app.height_curve,
 		colour_source = int(app.gen_colour),
@@ -683,6 +690,8 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour
 	app.colour_dither = s.colour_dither
+	app.playable = s.playable
+	app.play_step = hm.play_step_valid(s.play_step)
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		app.flora_density = s.flora_density
 	} else {
@@ -1573,6 +1582,14 @@ frame :: proc(app: ^App) {
 		_ = text_box(&ui, ID_REPORT_PATH, rep_box, &app.report_path, &app.report_cursor)
 		row.y += ROW_BOX_NEXT
 	}
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Playability (carve stair route + cliff report)", &app.playable)
+	row.y += ROW_CHECK
+	if app.playable {
+		row.y += 18
+		num_row(&ui, "Player step limit (plates/stud, 3 = brick)", &app.play_step, ID_PLAY_STEP, row)
+		app.play_step = clamp(app.play_step, hm.PLAY_STEP_MIN, hm.PLAY_STEP_MAX)
+		row.y += ROW_BOX_NEXT
+	}
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
@@ -2041,7 +2058,7 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -2049,7 +2066,7 @@ preview_key :: proc(app: ^App) -> string {
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither,
-		int(app.gen_colour), app.lod, app.budget)
+		int(app.gen_colour), app.lod, app.budget, app.playable, app.play_step)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at

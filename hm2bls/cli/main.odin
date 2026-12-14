@@ -63,6 +63,8 @@ Gen_Opts :: struct {
 	report_html:   bool, // generation report card (HTML)
 	report_path:   string, // report base path ("" = next to save)
 	thumbnail:     bool, // auto thumbnail PNG next to save
+	playable:      bool, // playability pass (carved stair route + cliff report)
+	play_step:     int, // playability climb limit, plates per stud
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	theme2:        int, // secondary theme for biome transition blending
@@ -127,6 +129,8 @@ default_opts :: proc() -> Gen_Opts {
 		report_html = false,
 		report_path = "",
 		thumbnail = false,
+		playable = false,
+		play_step = hm.PLAY_STEP_DEFAULT,
 		theme = 0,
 		theme2 = 0,
 		blend_width = 0,
@@ -258,6 +262,8 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.report_html = s.report_html
 	o.report_path = s.report_path
 	o.thumbnail = s.thumbnail
+	o.playable = s.playable
+	o.play_step = hm.play_step_valid(s.play_step)
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -303,6 +309,8 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		report_html = o.report_html,
 		report_path = o.report_path,
 		thumbnail = o.thumbnail,
+		playable = o.playable,
+		play_step = o.play_step,
 	}
 }
 
@@ -353,6 +361,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
 	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
+	fmt.println("  hm2bls-cli playcheck [--cs S] [--seed N] [--play-step N] (playability sweep)")
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
 	fmt.println("  hm2bls-cli addoncheck [--root DIR] [--cs FILE --out FILE] [--preset NAME] [--selftest]")
@@ -373,6 +382,8 @@ usage :: proc() {
 	fmt.println("  --smooth N (0; Full smoothing passes 0..20 over the cell surface)")
 	fmt.println("  --lod/--no-lod (off; adaptive multi-size LOD for classic presets)")
 	fmt.println("  --budget N (0 = off; brick-budget autopilot: lowers effective resolution to fit N)")
+	fmt.println("  --playable/--no-playable (off; carve shore-to-peak stair route + cliff report)")
+	fmt.println("  --play-step N (3; climb limit in plates per stud; 3 = one standard brick/stud)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --no-collide-flora/--collide-flora (off; flora/decor bricks emit collision 0)")
@@ -499,7 +510,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
 			a == "--from-save" ||
 			a == "--colour-source" ||
-			a == "--budget" ||
+			a == "--budget" || a == "--play-step" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -755,6 +766,21 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.modter_wedges = true
 		case "--no-wedges":
 			o.modter_wedges = false
+		case "--playable":
+			o.playable = true
+		case "--no-playable":
+			o.playable = false
+		case "--play-step":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --play-step needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < hm.PLAY_STEP_MIN || n > hm.PLAY_STEP_MAX {
+				fmt.printf("error: --play-step needs %d..%d plates/stud (got '%s')\n", hm.PLAY_STEP_MIN, hm.PLAY_STEP_MAX, val)
+				return false
+			}
+			o.play_step = n
 		case "--times":
 			o.times = true
 		case:
@@ -826,6 +852,8 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		report_html = o.report_html,
 		report_path = o.report_path,
 		thumbnail = o.thumbnail,
+		playable = o.playable,
+		play_step = o.play_step,
 	}
 }
 
@@ -981,6 +1009,8 @@ run_make :: proc(o: Gen_Opts) -> int {
 		report_html = o.report_html,
 		report_path = o.report_path,
 		thumbnail = o.thumbnail,
+		playable = o.playable,
+		play_step = o.play_step,
 	}
 	if o.times {
 		p.times = &t
@@ -1300,6 +1330,12 @@ main :: proc() {
 			os.exit(2)
 		}
 		os.exit(run_makecheck(o))
+	case "playcheck":
+		o := default_opts()
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_playcheck(o))
 	case "curvecheck":
 		// Height curve proofs (see curvecheck.odin). No options.
 		os.exit(run_curvecheck())
