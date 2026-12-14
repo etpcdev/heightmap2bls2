@@ -105,6 +105,7 @@ preview_compute :: proc(
 	preset: Brick_Preset,
 	modter_size: int,
 	modter_gran: int,
+	modter_smooth: int,
 	bl_id: int,
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
 	modter_wedges: bool,
@@ -209,7 +210,7 @@ preview_compute :: proc(
 		cw := (pw + scale - 1) / scale
 		ch := (ph + scale - 1) / scale
 		hf_cell := modter_reduce_heights(hf, pw, ph, cw, ch, scale, context.temp_allocator)
-		heights = modter_prepare_heights(hf_cell, max_z, full_gran, context.temp_allocator)
+		heights = modter_prepare_heights(hf_cell, cw, ch, max_z, full_gran, modter_smooth, context.temp_allocator)
 		pw, ph = cw, ch
 	} else {
 		if max_z > 0 {
@@ -337,8 +338,12 @@ preview_compute :: proc(
 	// scope: a defer inside a block runs at the end of that block in Odin.
 	plan: Modter_Plan
 	defer modter_plan_destroy(&plan)
+	plan_cancelled := false
 	if is_full {
-		plan = modter_tile(heights, indices, pw, ph, full_gran, do_gapfill)
+		plan, plan_cancelled = modter_tile(heights, indices, pw, ph, full_gran, do_gapfill, cancel)
+	}
+	if plan_cancelled {
+		return {}, false
 	}
 	if preview_cancelled(cancel) {
 		return {}, false
@@ -474,6 +479,7 @@ preview_compute :: proc(
 	full_heights: []int
 	full_w, full_h := 0, 0
 	full_plan: Modter_Plan
+	full_cancelled := false
 	if is_full && fw * fh <= MAX_PIXELS {
 		fw_img: ImageRGBA
 		fw_ok := false
@@ -491,7 +497,7 @@ preview_compute :: proc(
 				hf32[i] = v * 255.0
 			}
 			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
-			full_heights = modter_prepare_heights(hf_cell, max_z, full_gran, context.temp_allocator)
+			full_heights = modter_prepare_heights(hf_cell, cwf, chf, max_z, full_gran, modter_smooth, context.temp_allocator)
 			mirror_columns(full_heights, cwf, chf)
 			// Colours exactly like generate: map the FULL-RES pixels, then
 			// take each cell's mode (a colour difference changes which blocks
@@ -509,8 +515,10 @@ preview_compute :: proc(
 				if cok && len(px_cols) == fw * fh {
 					cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
 					mirror_columns(cols, cwf, chf)
-					full_plan = modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill)
+					fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel)
+					full_plan = fp
 					full_w, full_h = cwf, chf
+					full_cancelled = fp_cancelled
 				}
 			}
 			if cmf.rgba != nil {
@@ -528,6 +536,9 @@ preview_compute :: proc(
 		}
 	}
 	defer modter_plan_destroy(&full_plan)
+	if full_cancelled || preview_cancelled(cancel) {
+		return {}, false
+	}
 
 	// Brick estimate. Breakdown: one brick per top piece (top), one per
 	// filler (fill), one per open-piece backing cube (back). Parts sum to the

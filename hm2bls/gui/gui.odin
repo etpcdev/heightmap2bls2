@@ -36,6 +36,7 @@ ID_BLID     :: 14
 ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
+ID_SMOOTH   :: 18
 ID_PRESET   :: 22
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
@@ -109,6 +110,7 @@ App :: struct {
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
 	modter_gran: int, // ModTer Full granularity: base cell studs 4/8/16/32/64
+	modter_smooth: int, // ModTer Full smoothing passes 0..20 (0 = off)
 	print_name:  string, // ModTer bricks print (default Letters/-space = blank)
 	print_cursor: int,
 	gen_secs: f64, // last generation wall time, -1 = never ran
@@ -375,6 +377,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_wedges = true
 	app.modter_size = 8
 	app.modter_gran = 4
+	app.modter_smooth = 0
 	app.pv_shade = true
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
@@ -433,6 +436,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
 		modter_gran = app.modter_gran,
+		modter_smooth = app.modter_smooth,
 		print_name = app.print_name,
 		pv_shade = app.pv_shade,
 		flora = app.flora,
@@ -484,6 +488,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.modter_wedges = s.modter_wedges
 	app.modter_size = hm.modter_valid_size(s.modter_size)
 	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
+	app.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
@@ -1068,11 +1073,15 @@ frame :: proc(app: ^App) {
 	row.y += ROW_TO_LABEL
 	is_modter := hm.preset_is_modter(app.preset)
 	is_full := app.preset == hm.Brick_Preset.ModTerFull
-	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true)
+	// Width/Length/Max height take ANY typed value (0 = Auto): the slider
+	// track is only a display range, and the pipeline guards (MAX_PIXELS,
+	// MAX_BRICKS) name the fix when a value is genuinely too big. Step below
+	// stays clamped to its track.
+	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false)
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true)
+	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false)
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true)
+	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false)
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		if is_full {
@@ -1130,9 +1139,27 @@ frame :: proc(app: ^App) {
 			}
 		}
 		row.y += ROW_RADIO
-		// (Full needs no extra row: the preset label above already says
-		// Full = smooth. Layered keeps its wedge toggle.)
-		if !is_full {
+		// Full's smoothing: 3x3 box-average passes over the cell surface
+		// before quantization (0 = off). Only Full has a cell surface grid to
+		// smooth, so Layered keeps its wedge toggle instead.
+		if is_full {
+			// slider_num_row draws its label 18px above the row, so clear
+			// the granularity buttons first (they end at row.y - 6).
+			row.y += 18
+			smooth_manual := 0 // no Auto state: 0 means "no smoothing"
+			slider_num_row(
+				&ui,
+				"Smooth (passes)",
+				&app.modter_smooth,
+				&smooth_manual,
+				ID_SMOOTH,
+				row,
+				0,
+				hm.MODTER_SMOOTH_MAX,
+				false,
+			)
+			row.y += 24 + 6
+		} else {
 			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
 			row.y += ROW_CHECK
 		}
@@ -1540,10 +1567,10 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
-		app.bl_id, int(app.preset), app.modter_size,
+		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed)

@@ -93,6 +93,7 @@ Voxel_Job :: struct {
 	preset:      hm.Brick_Preset,
 	modter_size: int,
 	modter_gran: int, // ModTer Full granularity (base cell studs)
+	modter_smooth: int, // ModTer Full smoothing passes (0 = off)
 	ground:      bool,
 	gapfill:     bool,
 	optimize:    bool,
@@ -345,7 +346,7 @@ voxel_worker :: proc(data: rawptr) {
 	pv, ok := hm.preview_compute(
 		job.hm_path, job.cm_path, job.cs_path,
 		job.target_w, job.target_l, job.max_z, job.step,
-		job.preset, job.modter_size, job.modter_gran, job.bl_id,
+		job.preset, job.modter_size, job.modter_gran, job.modter_smooth, job.bl_id,
 		job.ground, job.gapfill, job.optimize, job.write_owner,
 		job.modter_wedges,
 		job.print_name,
@@ -430,6 +431,7 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.preset = app.preset
 	job.modter_size = app.modter_size
 	job.modter_gran = app.modter_gran
+	job.modter_smooth = app.modter_smooth
 	job.ground = app.ground
 	job.gapfill = app.gapfill
 	job.optimize = app.optimize

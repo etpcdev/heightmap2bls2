@@ -254,6 +254,20 @@ num_caret_for_offset :: proc(prefix: []int, x: int) -> int {
 	return best
 }
 
+// num_typed_range resolves the effective clamp range for a value typed into
+// an int_box. clamp_typed = true keeps the widget's declared [lo, hi];
+// clamp_typed = false detaches the typed value from the slider track: the
+// value stays free above 0 (0 = Auto stays reachable) and is bounded only by
+// the draft's 9-digit cap, so a slider whose track is 16..1000 still accepts
+// 5000 and lets the pipeline guards explain it. The slider beside the box
+// keeps clamping its thumb to the declared range either way.
+num_typed_range :: proc(lo, hi: int, has_range, clamp_typed: bool) -> (int, int, bool) {
+	if !clamp_typed {
+		return 0, NUM_MAX_VALUE, true
+	}
+	return lo, hi, has_range
+}
+
 // num_is_neg_range reports whether a field's range admits negatives (the
 // only case where a typed '-' is accepted).
 num_is_neg_range :: proc(lo: int, has_range: bool) -> bool {

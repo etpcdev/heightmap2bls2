@@ -45,6 +45,10 @@ Generate_Params :: struct {
 	// cell covers gran/4 pixels per axis, so raising it coarsens the sampling
 	// and shrinks the brick count without moving the map (1 px = 4 studs).
 	modter_gran:   int,
+	// ModTer Full smoothing: 3x3 box-average passes over the cell surface
+	// grid before quantization (0 = off; see modter_smooth_heights). Shared by
+	// generate, the preview estimate and flora, so preview == save.
+	modter_smooth: int,
 	print_name:    string, // ModTer bricks: print texture ("" = none, default "Letters/-space")
 	// Paint-editor override: when set, heights come from this in-memory
 	// grid (resampled to target dims) instead of reloading hm_path.
@@ -227,12 +231,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		cc := modter_reduce_colours(indices_px, w, h, cw, ch, scale, context.temp_allocator)
 		delete(indices)
 		indices = nil
-		surf := modter_prepare_heights(hf, p.max_z, full_gran, context.temp_allocator)
+		surf := modter_prepare_heights(hf, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
 		// Same X-axis fix as the classic path, applied to the cell grid before
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
 		mirror_columns(cc, cw, ch)
-		plan = modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill)
+		tiled, tiled_cancelled := modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill, p.cancel)
+		plan = tiled
+		if tiled_cancelled {
+			// The tiler polled the same flag: drop its partial plan (the
+			// function-scope defer destroys it) and write nothing.
+			return "cancelled", false
+		}
 		heights = plan.heights
 		plan.heights = nil
 		indices = plan.colours
@@ -486,16 +496,27 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		// cubes that seals the drop down to the lowest surface around the
 		// footprint, plus one backing cube behind an open-bottom piece.
 		// Every cell is covered by exactly one piece (see modter_tile).
-		for pc in plan.pieces {
+		for pi in 0 ..< len(plan.pieces) {
+			// Cancel poll inside the dominant loop (every 4096 bricks keeps
+			// the abort responsive without a branch per brick).
+			if pi % 4096 == 0 && gen_cancelled(p) {
+				return "cancelled", false
+			}
+			pc := plan.pieces[pi]
 			bx := cell_center(pc.col, pitch_x, pc.span)
 			by := cell_center(pc.row, pitch_y, pc.span)
 			ci := int(pc.color)
 			pstep := modter_step(pc.size)
 			cube := modter_plan_def(&plan, Modter_Piece{size = pc.size, kind = MT_CUBE, class = MT_HFULL})
 			if pc.backing {
-				// Spanning [h-step, h): covers the open half-bottom without
-				// ever going below plate 0 (the tiler guards h >= step).
-				bottom := pc.pbot + pc.rise - pstep
+				// One solid step directly BELOW the open-bottom piece:
+				// [pbot-step, pbot). The old band was [h-step, h) — the
+				// piece's own band at the same x/y, i.e. an exact duplicate
+				// position that Blockland drops on load (78 of them, each a
+				// " 4x Cube"/"4x CornerA" pair, on a 250x250 gran-4 map).
+				// The tiler only sets `backing` when pbot >= step, so this
+				// bottom is never below plate 0.
+				bottom := pc.pbot - pstep
 				brick_line(&bb, cube.ui_name, bx, by, brick_z(bottom, pstep), 0, ci, p.bl_id, p.write_owner, prt)
 				brick_count += 1
 			}
