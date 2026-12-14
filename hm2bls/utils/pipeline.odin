@@ -1099,6 +1099,63 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	defer if sloped != nil {
 		delete(sloped)
 	}
+	// Sign placements are planned before flora so their brick footprints can
+	// be reserved in the flora occupancy (no plant grows through a signpost).
+	sign_ctx: Sign_Ctx
+	sign_placements: [dynamic]Sign_Placement
+	defer delete(sign_placements)
+	if p.signs {
+		scale := 1
+		if is_full {
+			scale = modter_gran_scale(full_gran)
+		}
+		scell := p.modter_size
+		if is_full {
+			scell = full_gran
+		}
+		sshape_x, sshape_z, sis_full := flora_shapes(p.preset, scell)
+		sign_ctx = Sign_Ctx{
+			heights = heights,
+			indices = indices,
+			w = gw,
+			h = gh,
+			src_w = w,
+			src_h = h,
+			cell_scale = scale,
+			shape_x = sshape_x,
+			shape_z = sshape_z,
+			is_full = sis_full,
+			sloped = sloped,
+			cs = &cs,
+			bl_id = p.bl_id,
+			write_owner = p.write_owner,
+			print_name = p.sign_print,
+			count = p.sign_count,
+			at_set = p.sign_at_set,
+			at_x = p.sign_at_x,
+			at_y = p.sign_at_y,
+			no_collide = p.no_collide_flora,
+		}
+		sign_placements = signs_plan(sign_ctx)
+	}
+	sign_blocks: [dynamic]Flora_Block
+	defer delete(sign_blocks)
+	if p.flora && len(sign_placements) > 0 {
+		for pl in sign_placements {
+			append(&sign_blocks, Flora_Block{x = i32(pl.px), y = i32(pl.py), z = i32(pl.top), sx = 1, sy = 1, sz = SIGN_POST_Z})
+			append(
+				&sign_blocks,
+				Flora_Block{
+					x = i32(pl.px),
+					y = i32(pl.py),
+					z = i32(pl.top + SIGN_POST_Z),
+					sx = 1,
+					sy = 1,
+					sz = SIGN_PRINT_Z,
+				},
+			)
+		}
+	}
 	flora_n := 0
 	flora_viol := 0
 	flora_note := ""
@@ -1124,6 +1181,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			seed = p.flora_seed,
 			density = clamp(p.flora_density, 0.01, 1),
 			no_collide = p.no_collide_flora,
+			blocked = sign_blocks[:],
 			surface_violations = &violations,
 		}
 		fb := strings.builder_make(context.temp_allocator)
@@ -1143,38 +1201,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// --- print-text signs (optional; after flora so the save order is stable) ---
 	sign_n := 0
 	if p.signs {
-		scale := 1
-		if is_full {
-			scale = modter_gran_scale(full_gran)
-		}
-		scell := p.modter_size
-		if is_full {
-			scell = full_gran
-		}
-		sshape_x, sshape_z, sis_full := flora_shapes(p.preset, scell)
-		sctx := Sign_Ctx{
-			heights = heights,
-			indices = indices,
-			w = gw,
-			h = gh,
-			src_w = w,
-			src_h = h,
-			cell_scale = scale,
-			shape_x = sshape_x,
-			shape_z = sshape_z,
-			is_full = sis_full,
-			sloped = sloped,
-			cs = &cs,
-			bl_id = p.bl_id,
-			write_owner = p.write_owner,
-			print_name = p.sign_print,
-			count = p.sign_count,
-			at_set = p.sign_at_set,
-			at_x = p.sign_at_x,
-			at_y = p.sign_at_y,
-			no_collide = p.no_collide_flora,
-		}
-		sign_n = signs_emit(&bb, sctx)
+		sign_n = signs_emit_placed(&bb, sign_ctx, sign_placements[:])
 		brick_count += sign_n
 	}
 

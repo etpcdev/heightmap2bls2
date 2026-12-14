@@ -1,6 +1,5 @@
 package utils
 
-import "core:fmt"
 import "core:strings"
 
 // Print-text signs: optional brick-built signposts placed on the finished
@@ -16,8 +15,10 @@ import "core:strings"
 // exactly the cell's terrain top surface. Landmarks are local height maxima
 // picked deterministically (height desc, then row/col) with a minimum cell
 // separation; an explicit location (source-image pixel coords) overrides
-// landmark picking and places exactly one sign. Output is deterministic for
-// the same grid and options; default off = no bricks emitted.
+// landmark picking and places exactly one sign. When flora is also enabled
+// the sign footprint is reserved in flora's occupancy so plants do not grow
+// through a signpost. Output is deterministic for the same grid and options;
+// default off = no bricks emitted.
 
 SIGN_POST_UI    :: "1x1x5"
 SIGN_POST_Z     :: 15
@@ -50,6 +51,13 @@ Sign_Ctx :: struct {
 	no_collide: bool,
 }
 
+Sign_Placement :: struct {
+	idx: int, // grid cell index (row * w + col)
+	px:  int, // post min-corner stud X
+	py:  int, // post min-corner stud Y
+	top: int, // terrain top surface in plates (post bottom)
+}
+
 @(private)
 Sign_Cand :: struct {
 	idx:  int,
@@ -77,7 +85,16 @@ sign_valid_cell :: proc(c: ^Sign_Ctx, idx: int) -> bool {
 	return true
 }
 
-// sign_write_brick appends one sign brick line at a world centre.
+// sign_brick_xy snaps a 1x1 brick to the valid Blockland brick grid inside
+// the cell (odd cell widths centre it exactly; even widths sit one stud left
+// of centre, still fully inside the cell so it never touches a neighbour).
+@(private)
+sign_brick_pos :: proc(c: ^Sign_Ctx, col, row: int) -> (px, py: int) {
+	px = c.shape_x * col + (c.shape_x - 1) / 2
+	py = c.shape_x * row + (c.shape_x - 1) / 2
+	return
+}
+
 @(private)
 sign_write_brick :: proc(
 	bb: ^strings.Builder,
@@ -109,57 +126,26 @@ sign_write_brick :: proc(
 	)
 }
 
-// sign_brick_center snaps a 1x1 brick to the valid Blockland brick grid inside
-// the cell (odd cell widths centre it exactly; even widths sit one stud left
-// of centre, still fully inside the cell so it never touches a neighbour).
-@(private)
-sign_brick_xy :: proc(c: ^Sign_Ctx, col, row: int) -> (x, y: f32) {
-	px := c.shape_x * col + (c.shape_x - 1) / 2
-	py := c.shape_x * row + (c.shape_x - 1) / 2
-	return f32(px) * 0.5 + 0.25, f32(py) * 0.5 + 0.25
-}
-
-// signs_emit appends one post + print board per placed sign to bb and returns
-// the number of brick lines written.
-signs_emit :: proc(bb: ^strings.Builder, c_in: Sign_Ctx) -> (bricks: int) {
+// signs_plan chooses the sign cells deterministically (or the one explicit
+// chosen cell) and returns post positions/cells; callers can reserve them in
+// flora occupancy before writing the brick lines.
+signs_plan :: proc(c_in: Sign_Ctx) -> (placements: [dynamic]Sign_Placement) {
 	c := c_in
 	if c.w <= 0 || c.h <= 0 || len(c.heights) != c.w * c.h || len(c.indices) != c.w * c.h {
-		return 0
+		return
 	}
 	if len(c.print_name) == 0 || !print_name_valid(c.print_name) {
-		return 0
+		return
 	}
-	cs_count := 64
-	if c.cs != nil && c.cs.count > 0 {
-		cs_count = min(c.cs.count, 64)
-	}
-
-	write_sign :: proc(bb: ^strings.Builder, c: ^Sign_Ctx, idx: int, cs_count: int) -> int {
+	append_placement :: proc(placements: ^[dynamic]Sign_Placement, c: ^Sign_Ctx, idx: int) {
 		if !sign_valid_cell(c, idx) {
-			return 0
+			return
 		}
 		row := idx / c.w
 		col := idx % c.w
-		x, y := sign_brick_xy(c, col, row)
-		top := sign_surface(c, idx)
-		ci := clamp(int(c.indices[idx]), 0, cs_count - 1)
-		sign_write_brick(bb, SIGN_POST_UI, x, y, top, SIGN_POST_Z, ci, c.bl_id, c.write_owner, "", c.no_collide)
-		sign_write_brick(
-			bb,
-			SIGN_PRINT_UI,
-			x,
-			y,
-			top + SIGN_POST_Z,
-			SIGN_PRINT_Z,
-			ci,
-			c.bl_id,
-			c.write_owner,
-			c.print_name,
-			c.no_collide,
-		)
-		return 2
+		px, py := sign_brick_pos(c, col, row)
+		append(placements, Sign_Placement{idx = idx, px = px, py = py, top = sign_surface(c, idx)})
 	}
-
 	if c.at_set {
 		// Chosen location is in source-image pixel coordinates; map to the
 		// generation cell and mirror the column like the height grid.
@@ -169,7 +155,8 @@ signs_emit :: proc(bb: ^strings.Builder, c_in: Sign_Ctx) -> (bricks: int) {
 		col := min(sc / scale, c.w - 1)
 		row := min(sr / scale, c.h - 1)
 		col = c.w - 1 - col // game X mirror
-		return write_sign(bb, &c, row * c.w + col, cs_count)
+		append_placement(&placements, &c, row * c.w + col)
+		return
 	}
 
 	count := clamp(c.count, 1, SIGN_COUNT_MAX)
@@ -262,10 +249,10 @@ signs_emit :: proc(bb: ^strings.Builder, c_in: Sign_Ctx) -> (bricks: int) {
 			}
 		}
 	}
-	// Flat maps have no strict local maxima (or every neighbour is equal):
-	// fall back to the highest usable cells in row-major order.
+	// Flat maps have no strict local maxima: fall back to the highest usable
+	// cell in row-major order until the requested count is met.
 	if len(chosen) < count {
-		for pass in 0 ..< 2 {
+		for pass in 0 ..< count {
 			if len(chosen) >= count {
 				break
 			}
@@ -289,18 +276,62 @@ signs_emit :: proc(bb: ^strings.Builder, c_in: Sign_Ctx) -> (bricks: int) {
 					best = idx
 				}
 			}
-			if best >= 0 {
-				append(&chosen, best)
+			if best < 0 {
+				break
 			}
+			append(&chosen, best)
 		}
 	}
 	for idx in chosen {
-		bricks += write_sign(bb, &c, idx, cs_count)
+		append_placement(&placements, &c, idx)
+	}
+	return
+}
+
+// signs_emit_placed writes the post + print board lines for a plan returned
+// by signs_plan; returns the number of brick lines written.
+signs_emit_placed :: proc(
+	bb: ^strings.Builder,
+	c_in: Sign_Ctx,
+	placements: []Sign_Placement,
+) -> (bricks: int) {
+	c := c_in
+	if len(c.print_name) == 0 || !print_name_valid(c.print_name) {
+		return 0
+	}
+	cs_count := 64
+	if c.cs != nil && c.cs.count > 0 {
+		cs_count = min(c.cs.count, 64)
+	}
+	for pl in placements {
+		if pl.idx < 0 || pl.idx >= c.w * c.h {
+			continue
+		}
+		ci := clamp(int(c.indices[pl.idx]), 0, cs_count - 1)
+		x := f32(pl.px) * 0.5 + 0.25
+		y := f32(pl.py) * 0.5 + 0.25
+		sign_write_brick(bb, SIGN_POST_UI, x, y, pl.top, SIGN_POST_Z, ci, c.bl_id, c.write_owner, "", c.no_collide)
+		sign_write_brick(
+			bb,
+			SIGN_PRINT_UI,
+			x,
+			y,
+			pl.top + SIGN_POST_Z,
+			SIGN_PRINT_Z,
+			ci,
+			c.bl_id,
+			c.write_owner,
+			c.print_name,
+			c.no_collide,
+		)
+		bricks += 2
 	}
 	return bricks
 }
 
-// sign_print_desc documents the print token convention for the report/help.
-sign_print_desc :: proc() -> string {
-	return fmt.tprintf("print brick '%s' carries the chosen print token (default %s)", SIGN_PRINT_UI, SIGN_PRINT_DEF)
+// signs_emit plans and writes in one call (convenience path).
+signs_emit :: proc(bb: ^strings.Builder, c_in: Sign_Ctx) -> (bricks: int) {
+	placements := signs_plan(c_in)
+	defer delete(placements)
+	return signs_emit_placed(bb, c_in, placements[:])
 }
