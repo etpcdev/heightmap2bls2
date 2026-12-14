@@ -14,7 +14,8 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   `--optimize/--no-optimize` (off), `--owner/--no-owner` (off),
   `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8; Layered cell size,
   also accepted as the Full granularity alias), `--gran 4|8|16|32|64` (4;
-  Full base cell + minimum brick footprint),
+  Full base cell + minimum brick footprint), `--smooth 0..20` (0;
+  Full surface box-smoothing passes),
   `--flora/--no-flora` (off; trees & rocks, theme as biome),
   `--flora-density PCT` (1..100, default 100), `--times`.
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
@@ -28,6 +29,10 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   same `--theme/--size/--seed/--scale/--octaves/--erosion/--sea` knobs as
   `make`). Deterministic; prints fixed/sampled/theme-fill counts. Exit 0 ok,
   1 write/load failure, 2 usage (missing `--out`, unknown theme).
+- `modtercheck` — ModTer Full piece census + coverage proof: 14 synthetic
+  fields x 5 granularities x 2 colour modes x gapfill on/off; asserts
+  shipped uiNames, footprint/rise geometry, no overlapping positions, exact
+  coverage, plan == emitted count, determinism; exits 1 on failure.
 - `floracheck [--size N] [--seed N] [--cs S] [--z N]` — flora habitat
   acceptance sweep over all 38 biome ids on generated Make-tab terrain:
   no tree-class asset on waterbed/shore sand, gated land counts equal the
