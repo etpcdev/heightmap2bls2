@@ -130,7 +130,82 @@ play_nbrs := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
 // outer border ring (ties resolved row-major). On island/coastal maps the
 // border is the water rim; on landlocked maps it is the lowest entry point
 // at the map edge.
-play_shore_cell :: proc(h: []int, w, gh: int) -> int {
+play_shore_cell :: proc(h: []int, w, gh: int, blocked: []bool = nil, goal: int = -1) -> int {
+	if blocked != nil && goal >= 0 && goal < w * gh {
+		n := w * gh
+		comp := make([]bool, n, context.temp_allocator)
+		defer delete(comp, context.temp_allocator)
+		queue: [dynamic]int
+		queue = make([dynamic]int, 0, n)
+		defer delete(queue)
+		comp[goal] = true
+		append(&queue, goal)
+		qh := 0
+		for qh < len(queue) {
+			idx := queue[qh]
+			qh += 1
+			row, col := idx / w, idx % w
+			for d in play_nbrs {
+				nc, nr := col + d[0], row + d[1]
+				if nc < 0 || nc >= w || nr < 0 || nr >= gh {
+					continue
+				}
+				nn := nr * w + nc
+				if comp[nn] {
+					continue
+				}
+				if nn < len(blocked) && blocked[nn] {
+					continue
+				}
+				comp[nn] = true
+				append(&queue, nn)
+			}
+		}
+		for pass in 0 ..< 4 {
+			best := -1
+			best_h := max(int)
+			for row in 0 ..< gh {
+				for col in 0 ..< w {
+					idx := row * w + col
+					if !comp[idx] {
+						continue
+					}
+					if idx < len(blocked) && blocked[idx] {
+						continue
+					}
+					is_bnd := row == 0 || row == gh-1 || col == 0 || col == w-1
+					ok := false
+					switch pass {
+					case 0:
+						ok = is_bnd
+					case 1:
+						for d in play_nbrs {
+							nc, nr := col + d[0], row + d[1]
+							if nc < 0 || nc >= w || nr < 0 || nr >= gh {
+								continue
+							}
+							nn := nr * w + nc
+							if nn < len(blocked) && blocked[nn] {
+								ok = true
+								break
+							}
+						}
+					case 2:
+						ok = true
+					case 3:
+						ok = is_bnd
+					}
+					if ok && h[idx] < best_h {
+						best_h = h[idx]
+						best = idx
+					}
+				}
+			}
+			if best >= 0 {
+				return best
+			}
+		}
+	}
 	best := 0
 	best_h := max(int)
 	for row in 0 ..< gh {
@@ -167,6 +242,7 @@ play_peak_cell :: proc(h: []int, w, gh: int) -> int {
 play_bfs_path :: proc(
 	h: []int,
 	w, gh, limit, start, goal: int,
+	blocked: []bool = nil,
 ) -> []int {
 	n := w * gh
 	if start < 0 || start >= n || goal < 0 || goal >= n {
@@ -197,6 +273,9 @@ play_bfs_path :: proc(
 			}
 			nn := nr*w + nc
 			if parent[nn] != -1 {
+				continue
+			}
+			if blocked != nil && nn < len(blocked) && blocked[nn] && nn != goal {
 				continue
 			}
 			if abs(hv - h[nn]) > limit {
@@ -333,7 +412,11 @@ play_heap_pop :: proc(heap: ^[dynamic]Play_Heap_Item) -> Play_Heap_Item {
 // 1 + abs(height difference) plates. It ignores the climb limit (the route
 // will be graded afterwards), but follows natural contours where possible so
 // the carved stair stays close to the original terrain.
-play_dijkstra_path :: proc(h: []int, w, gh, start, goal: int) -> []int {
+play_dijkstra_path :: proc(
+	h: []int,
+	w, gh, start, goal: int,
+	blocked: []bool = nil,
+) -> []int {
 	n := w * gh
 	if start < 0 || start >= n || goal < 0 || goal >= n {
 		return nil
@@ -370,6 +453,9 @@ play_dijkstra_path :: proc(h: []int, w, gh, start, goal: int) -> []int {
 				continue
 			}
 			nn := nr*w + nc
+			if blocked != nil && nn < len(blocked) && blocked[nn] && nn != goal {
+				continue
+			}
 			step_cost := i64(1) + i64(abs(hv - h[nn]))
 			nd := it.d + step_cost
 			if nd < dist[nn] {
@@ -412,7 +498,12 @@ play_cell_adj :: proc(a, b, w, gh: int) -> bool {
 // play_insert_detour lengthens a simple path by splicing one free cell next
 // to an edge (or a 3-step square detour, then a general BFS detour). It keeps
 // the path simple and deterministic. Returns true when the path grew.
-play_insert_detour :: proc(path: ^[dynamic]int, in_path: []bool, w, gh: int) -> bool {
+play_insert_detour :: proc(
+	path: ^[dynamic]int,
+	in_path: []bool,
+	w, gh: int,
+	blocked: []bool = nil,
+) -> bool {
 	n := len(path)
 	if n < 2 {
 		return false
@@ -429,6 +520,9 @@ play_insert_detour :: proc(path: ^[dynamic]int, in_path: []bool, w, gh: int) -> 
 			}
 			c := nr*w + nc
 			if c == b || in_path[c] {
+				continue
+			}
+			if blocked != nil && c < len(blocked) && blocked[c] {
 				continue
 			}
 			if !play_cell_adj(c, b, w, gh) {
@@ -459,6 +553,9 @@ play_insert_detour :: proc(path: ^[dynamic]int, in_path: []bool, w, gh: int) -> 
 			if c == b || in_path[c] {
 				continue
 			}
+			if blocked != nil && c < len(blocked) && blocked[c] {
+				continue
+			}
 			for db in play_nbrs {
 				bdr, bdc := br + db[1], bc + db[0]
 				if bdc < 0 || bdc >= w || bdr < 0 || bdr >= gh {
@@ -466,6 +563,9 @@ play_insert_detour :: proc(path: ^[dynamic]int, in_path: []bool, w, gh: int) -> 
 				}
 				d := bdr*w + bdc
 				if d == a || d == c || in_path[d] {
+					continue
+				}
+				if blocked != nil && d < len(blocked) && blocked[d] {
 					continue
 				}
 				if !play_cell_adj(c, d, w, gh) {
@@ -517,6 +617,9 @@ play_insert_detour :: proc(path: ^[dynamic]int, in_path: []bool, w, gh: int) -> 
 					continue
 				}
 				if nn != b && in_path[nn] {
+					continue
+				}
+				if blocked != nil && nn < len(blocked) && blocked[nn] && nn != b {
 					continue
 				}
 				parent[nn] = idx
@@ -578,6 +681,7 @@ playability_apply :: proc(
 	pitch_studs: int,
 	step_limit: int,
 	quantum: int,
+	protected: []bool = nil,
 ) -> Play_Report {
 	rep := Play_Report{}
 	n := w * gh
@@ -597,8 +701,8 @@ playability_apply :: proc(
 		quantum     = q,
 	}
 
-	start := play_shore_cell(heights, w, gh)
 	peak := play_peak_cell(heights, w, gh)
+	start := play_shore_cell(heights, w, gh, protected, peak)
 	rep.start_col = start % w
 	rep.start_row = start / w
 	rep.peak_col = peak % w
@@ -612,7 +716,7 @@ playability_apply :: proc(
 	rep.cliff_before_pct = cb.pct
 
 	// 1) Existing walkable route? No terrain edits needed.
-	existing := play_bfs_path(heights, w, gh, limit, start, peak)
+	existing := play_bfs_path(heights, w, gh, limit, start, peak, protected)
 	if existing != nil {
 		rep.had_route_before = true
 		rep.route_ok = true
@@ -622,7 +726,7 @@ playability_apply :: proc(
 	} else {
 		// 2) Find a gentle natural corridor, then lengthen it if the climb
 		// needs more cells than its current length (switchbacks).
-		path := play_dijkstra_path(heights, w, gh, start, peak)
+		path := play_dijkstra_path(heights, w, gh, start, peak, protected)
 		if path != nil {
 			delta := rep.peak_height - rep.start_height
 			max_q := limit / q
@@ -631,6 +735,9 @@ playability_apply :: proc(
 				// the shared height.
 				edges := len(path) - 1
 				for pcell in path {
+					if protected != nil && pcell < len(protected) && protected[pcell] {
+						continue
+					}
 					if heights[pcell] != rep.start_height {
 						heights[pcell] = rep.start_height
 						rep.route_carved += 1
@@ -638,7 +745,7 @@ playability_apply :: proc(
 				}
 				rep.route_len = edges
 				delete(path)
-				verify := play_bfs_path(heights, w, gh, limit, start, peak)
+				verify := play_bfs_path(heights, w, gh, limit, start, peak, protected)
 				if verify != nil {
 					rep.route_ok = true
 					delete(verify)
@@ -664,7 +771,7 @@ playability_apply :: proc(
 					guard := 0
 					for len(dyn) - 1 < need_edges && guard < need_edges * 4 + 64 {
 						guard += 1
-						if !play_insert_detour(&dyn, in_path, w, gh) {
+						if !play_insert_detour(&dyn, in_path, w, gh, protected) {
 							break
 						}
 					}
@@ -682,6 +789,9 @@ playability_apply :: proc(
 							}
 							nh := rep.start_height + qi*q
 							idx := dyn[i]
+							if protected != nil && idx < len(protected) && protected[idx] {
+								continue
+							}
 							if heights[idx] != nh {
 								heights[idx] = nh
 								rep.route_carved += 1
@@ -690,7 +800,7 @@ playability_apply :: proc(
 						rep.route_len = edges
 						delete(dyn)
 						// Verify the carved route actually walks.
-						verify := play_bfs_path(heights, w, gh, limit, start, peak)
+						verify := play_bfs_path(heights, w, gh, limit, start, peak, protected)
 						if verify != nil {
 							rep.route_ok = true
 							delete(verify)

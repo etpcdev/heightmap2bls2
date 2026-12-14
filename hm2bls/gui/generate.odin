@@ -259,6 +259,12 @@ gen_launch :: proc(app: ^App) {
 		colour_dither     = app.colour_dither,
 		playable          = app.playable,
 		play_step         = app.play_step,
+		rivers            = app.rivers,
+		river_strength    = app.river_strength,
+		river_width       = app.river_width,
+		lakes             = app.lakes,
+		lake_level        = app.lake_level,
+		lake_level_pct    = app.lake_level_pct,
 		colour_source = app.gen_colour,
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)

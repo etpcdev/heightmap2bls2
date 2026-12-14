@@ -110,6 +110,13 @@ Voxel_Job :: struct {
 	colour_dither:     bool,
 	playable:          bool,
 	play_step:         int,
+	// River networks + lake flooding (P3; mirror App fields/worker args).
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -415,6 +422,8 @@ voxel_worker :: proc(data: rawptr) {
 		job.playable, job.play_step,
 		job.cave_ops,
 		job.water_level,
+		job.rivers, job.river_strength, job.river_width,
+		job.lakes, job.lake_level, job.lake_level_pct,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -508,6 +517,12 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.colour_dither = app.colour_dither
 	job.playable = app.playable
 	job.play_step = app.play_step
+	job.rivers = app.rivers
+	job.river_strength = app.river_strength
+	job.river_width = app.river_width
+	job.lakes = app.lakes
+	job.lake_level = app.lake_level
+	job.lake_level_pct = app.lake_level_pct
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade

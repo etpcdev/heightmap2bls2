@@ -179,14 +179,45 @@ preview_compute :: proc(
 	// water plane and the flora estimate so preview == save. Appended after
 	// all wave3 parameters; narrow interface for the rivers/lakes merge.
 	water_level := 0,
+	// River networks + lake flooding (P3, appended last after wave3's
+	// water_level; defaults off). Same hydro_apply -> playability order as
+	// generate on the preview grid and the Full exact full-res rebuild.
+	rivers := false,
+	river_strength := 0,
+	river_width := 0,
+	lakes := false,
+	lake_level := -1,
+	lake_level_pct := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
 ) {
 	cm_opts := Color_Map_Opts{perceptual = perceptual_colour, dither = colour_dither}
+	hydro_on := rivers || lakes
+	hp := Hydro_Params{
+		rivers         = rivers,
+		river_strength = river_strength,
+		river_width    = river_width,
+		lakes          = lakes,
+		lake_level     = lake_level,
+		lake_level_pct = lake_level_pct,
+		water_level    = water_level,
+	}
+	hydro_plane := 0
+	hydro_water_valid := false
 	is_modter := preset_is_modter(preset)
 	is_full := preset == .ModTerFull
 	full_gran := modter_gran_valid(modter_gran)
+	hydro_floor := 0
+	hydro_quantum := 1
+	if is_full {
+		hydro_floor = modter_gran_lift(full_gran)
+		hydro_quantum = MODTER_QUANTUM
+	} else if is_modter {
+		hydro_quantum = modter_step(modter_valid_size(modter_size))
+	} else if step > 1 {
+		hydro_quantum = step
+	}
 	scale := 1 // pixels per cell per axis
 	small, _ := preset_bricks(preset)
 	brick_h := small.shape_z
@@ -345,6 +376,76 @@ preview_compute :: proc(
 			heights[i] = int(math.round(f64(v)))
 		}
 	}
+	if preview_cancelled(cancel) {
+		return {}, false
+	}
+
+	cs, cs_ok := load_colorset(cs_path, context.temp_allocator)
+	if !cs_ok {
+		return {}, false
+	}
+	cm_img: ImageRGBA
+	// Function-scope cleanup (out_raw reads the grid later, so a defer inside
+	// the branch below would free it too early).
+	defer {
+		if cm_img.rgba != nil {
+			delete(cm_img.rgba)
+		}
+	}
+	indices: []u8
+	map_ok := false
+	if colour_source != .File {
+		img := ImageRGBA {
+			width       = pw,
+			height      = ph,
+			pixel_bytes = 4,
+			rgba        = auto_rgba,
+		}
+		indices, map_ok = map_colors_opts(img, cs, cm_opts, context.temp_allocator)
+	} else {
+		if use_cm_override && cm_override.rgba != nil {
+			cm_img = resize_image_rgba(cm_override, pw, ph)
+		} else {
+			loaded, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
+			if !cm_ok {
+				return {}, false
+			}
+			cm_img = loaded
+		}
+		indices, map_ok = map_colors_opts(cm_img, cs, cm_opts, context.temp_allocator)
+	}
+	if !map_ok || len(indices) != pw * ph {
+		return {}, false
+	}
+	// Hydro -> playability (same order as generate), then terrain stats.
+	hyd_prot: []bool
+	if hydro_on {
+		csl := cs
+		roles := hydro_roles_from_colorset(&csl)
+		hres, hok_h := hydro_apply(
+			heights,
+			indices,
+			pw,
+			ph,
+			hp,
+			roles,
+			hydro_floor,
+			hydro_quantum,
+			cancel,
+			context.allocator,
+		)
+		if !hok_h {
+			return {}, false
+		}
+		if lakes {
+			hydro_plane = hres.plane
+			hydro_water_valid = hres.flooded > 0
+		}
+		if playable {
+			hyd_prot = hydro_protected_mask(&hres, pw * ph)
+		}
+		hydro_result_destroy(&hres)
+	}
 	play_rep: Play_Report
 	if playable {
 		// Same pitch/quantum rules as generate (see pipeline.odin):
@@ -360,12 +461,11 @@ preview_compute :: proc(
 				quantum = small.shape_z
 			}
 		}
-		play_rep = playability_apply(heights, pw, ph, pitch_studs, play_step, quantum)
+		play_rep = playability_apply(heights, pw, ph, pitch_studs, play_step, quantum, hyd_prot)
 	}
-	if preview_cancelled(cancel) {
-		return {}, false
+	if hyd_prot != nil {
+		delete(hyd_prot)
 	}
-
 	// Terrain stats on the final preview-grid heights (single pass +
 	// histogram). Steep = any neighbour drop over one small-brick height
 	// (diagonals included for modTer, exactly mirroring the gapfill
@@ -424,44 +524,6 @@ preview_compute :: proc(
 		hist[b] += 1
 	}
 	if preview_cancelled(cancel) {
-		return {}, false
-	}
-
-	cs, cs_ok := load_colorset(cs_path, context.temp_allocator)
-	if !cs_ok {
-		return {}, false
-	}
-	cm_img: ImageRGBA
-	// Function-scope cleanup (out_raw reads the grid later, so a defer inside
-	// the branch below would free it too early).
-	defer {
-		if cm_img.rgba != nil {
-			delete(cm_img.rgba)
-		}
-	}
-	indices: []u8
-	map_ok := false
-	if colour_source != .File {
-		img := ImageRGBA {
-			width       = pw,
-			height      = ph,
-			pixel_bytes = 4,
-			rgba        = auto_rgba,
-		}
-		indices, map_ok = map_colors_opts(img, cs, cm_opts, context.temp_allocator)
-	} else {
-		if use_cm_override && cm_override.rgba != nil {
-			cm_img = resize_image_rgba(cm_override, pw, ph)
-		} else {
-			loaded, cm_ok := load_image_rgba(cm_path, i32(pw), i32(ph))
-			if !cm_ok {
-				return {}, false
-			}
-			cm_img = loaded
-		}
-		indices, map_ok = map_colors_opts(cm_img, cs, cm_opts, context.temp_allocator)
-	}
-	if !map_ok || len(indices) != pw * ph {
 		return {}, false
 	}
 	// Full runs the REAL tiler on the preview cell grid (the same procedure
@@ -645,9 +707,6 @@ preview_compute :: proc(
 			}
 			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
 			full_heights = modter_prepare_heights(hf_cell, cwf, chf, max_z, full_gran, modter_smooth, context.temp_allocator)
-			if playable {
-				full_play_rep = playability_apply(full_heights, cwf, chf, full_gran, play_step, MODTER_QUANTUM)
-			}
 			// NOTE: no X mirror yet — generate post-processes colours on the
 			// unmirrored grid and mirrors once just before the tiler; the one
 			// mirror below (with cols) matches it. Mirroring here as well
@@ -695,6 +754,36 @@ preview_compute :: proc(
 			}
 			if px_cols != nil {
 				cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
+				full_prot: []bool
+				if hydro_on {
+					csl := cs
+					roles := hydro_roles_from_colorset(&csl)
+					hres, hok_h := hydro_apply(
+						full_heights,
+						cols,
+						cwf,
+						chf,
+						hp,
+						roles,
+						hydro_floor,
+						hydro_quantum,
+						cancel,
+						context.allocator,
+					)
+					if !hok_h {
+						return {}, false
+					}
+					if playable {
+						full_prot = hydro_protected_mask(&hres, cwf * chf)
+					}
+					hydro_result_destroy(&hres)
+				}
+				if playable {
+					full_play_rep = playability_apply(full_heights, cwf, chf, full_gran, play_step, MODTER_QUANTUM, full_prot)
+				}
+				if full_prot != nil {
+					delete(full_prot)
+				}
 				cave_vol := Cave_Volume{}
 				defer cave_volume_destroy(&cave_vol)
 				have_caves := len(cave_ops) > 0
@@ -810,7 +899,7 @@ preview_compute :: proc(
 	eff_w, eff_h := fw, fh
 	lod_pct := f32(0)
 	exact_play_rep: Play_Report
-	if !is_full && (lod || budget > 0 || playable) && (fw * fh <= MAX_PIXELS || budget > 0) {
+	if !is_full && (lod || budget > 0 || playable || hydro_on) && (fw * fh <= MAX_PIXELS || budget > 0) {
 		bp := Generate_Params{
 			hm_path       = hm_path,
 			cm_path       = cm_path,
@@ -844,6 +933,12 @@ preview_compute :: proc(
 			play_step     = play_step,
 			water_level   = water_level,
 			cancel        = cancel,
+			rivers         = rivers,
+			river_strength = river_strength,
+			river_width    = river_width,
+			lakes          = lakes,
+			lake_level     = lake_level,
+			lake_level_pct = lake_level_pct,
 		}
 		if budget > 0 {
 			if choice, berr := budget_choose(bp, &cs, fw, fh); berr == "" {
@@ -933,6 +1028,46 @@ preview_compute :: proc(
 				for v, i in fh_f32 {
 					fh_heights[i] = int(math.round(f64(v)))
 				}
+				fh_prot: []bool
+				if hydro_on {
+					csl := cs
+					roles := hydro_roles_from_colorset(&csl)
+					hres, hok_h := hydro_apply(
+						fh_heights,
+						nil,
+						fw,
+						fh,
+						hp,
+						roles,
+						hydro_floor,
+						hydro_quantum,
+						cancel,
+						context.allocator,
+					)
+					if !hok_h {
+						return {}, false
+					}
+					if playable {
+						fh_prot = hydro_protected_mask(&hres, fw * fh)
+					}
+					hydro_result_destroy(&hres)
+				}
+				if playable {
+					pitch_studs := small.shape_x
+					quantum := max(step, 1)
+					if is_modter {
+						if is_full {
+							pitch_studs = full_gran
+							quantum = MODTER_QUANTUM
+						} else {
+							quantum = small.shape_z
+						}
+					}
+					_ = playability_apply(fh_heights, fw, fh, pitch_studs, play_step, quantum, fh_prot)
+				}
+				if fh_prot != nil {
+					delete(fh_prot)
+				}
 				mirror_columns(fh_heights, fw, fh)
 				fe := flora_estimate(
 					fh_heights,
@@ -978,6 +1113,12 @@ preview_compute :: proc(
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
 	fwtr := flora_water_for(heights, pw, ph, water_level)
+	water_plate := fwtr.sea if fwtr.valid else 0
+	water_valid := fwtr.valid
+	if lakes && hydro_water_valid {
+		water_plate = hydro_plane
+		water_valid = true
+	}
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c, raw = out_raw,
@@ -994,8 +1135,8 @@ preview_compute :: proc(
 		full_w = fw, full_h = fh,
 		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
 		play = full_play_rep if full_play_rep.active else exact_play_rep if exact_play_rep.active else play_rep,
-		water_plate = fwtr.sea if fwtr.valid else 0,
-		water_valid = fwtr.valid,
+		water_plate = water_plate,
+		water_valid = water_valid,
 		pitch = pitch_world,
 	}, true
 }

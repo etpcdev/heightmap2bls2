@@ -121,6 +121,16 @@ Settings :: struct {
 	// preview water plane. Narrow public surface for later rivers/lakes
 	// merge: encode/decode + water_level_for_grid.
 	water_level:   int,
+	// River networks + lake flooding (P3, append-only; old files load both
+	// toggles false = byte-identical legacy output). lake_level = -1 means
+	// auto (lake_level_pct, or the shared water_level setting when explicit).
+	// See utils/hydro.odin.
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
