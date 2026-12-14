@@ -902,6 +902,11 @@ procgen_apply :: proc(app: ^App) {
 		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
 	hm.proc_erode(hs, size, size, 5)
 	app.hm_height_ref = hm.procgen_stretch_peak(hs)
+	// Make's Sea slider shaped the height field (sub-sea terrain clamps to
+	// the floor); derive the explicit water level from the generated sea
+	// line so flora/preview/plane match this map instead of a stale level.
+	app.water_auto = false
+	app.water_pct = hm.water_auto_pct_f32(hs)
 
 	// Heights: snapshot the old grid when one exists, then swap.
 	if app.hm_img.rgba != nil {
@@ -1104,6 +1109,10 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	paint_slider_row(ui, "Age", &app.proc_age, ID_PROC_AGE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_AGE_MIN, PROC_AGE_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
+	y += 30
+	// Shared Water level control: Make derives it from Sea's generated map
+	// on Generate map; it can also be overridden here like on the main panel.
+	water_level_row(ui, app, ID_WATER_MAKE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24})
 	y += 30
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent if !app.bm_busy else col_danger, col_white) {

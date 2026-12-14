@@ -184,6 +184,11 @@ Generate_Params :: struct {
 	// Appended last so existing field order stays merge-clean. Empty = off,
 	// byte-identical to the classic Full output; ignored by other presets.
 	cave_ops:        []Cave_Op,
+	// Water level map setting (encoded; 0 = Auto legacy 5% percentile,
+	// 1..101 = explicit height-range percent + 1; see utils/water.odin).
+	// Appended after all wave3 fields so earlier callers default to Auto.
+	// Narrow interface for later rivers/lakes merge: one encoded int.
+	water_level:     int,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -1223,6 +1228,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			density = clamp(p.flora_density, 0.01, 1),
 			no_collide = p.no_collide_flora,
 			blocked = sign_blocks[:],
+			water_level = p.water_level,
 			surface_violations = &violations,
 		}
 		fb := strings.builder_make(context.temp_allocator)

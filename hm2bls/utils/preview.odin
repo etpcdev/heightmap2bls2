@@ -61,6 +61,13 @@ Preview :: struct {
 	// the preview grid has the carved route applied and the exact rebuild
 	// path below makes est_bricks equal the save.
 	play:         Play_Report,
+	// Water level plane for the 3D pane (view-only): resolved against the
+	// preview grid with the same water setting the flora pipeline uses.
+	// Appended after all wave3 preview fields; narrow interface for the
+	// later rivers/lakes merge (one resolved plate + validity + pitch).
+	water_plate:  int, // sea level in preview-grid plates (valid when water_valid)
+	water_valid:  bool,
+	pitch:        f32, // world units per preview cell (water plane extents)
 }
 
 preview_free :: proc(p: ^Preview) {
@@ -168,6 +175,10 @@ preview_compute :: proc(
 	playable := false,
 	play_step := 0,
 	cave_ops: []Cave_Op = nil,
+	// Water level setting (encoded; 0 = legacy Auto). Drives the preview
+	// water plane and the flora estimate so preview == save. Appended after
+	// all wave3 parameters; narrow interface for the rivers/lakes merge.
+	water_level := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
@@ -196,6 +207,12 @@ preview_compute :: proc(
 		pieces := modter_pieces(full_gran)
 		small = pieces.cube[MT_HFULL]
 		brick_h = small.shape_z
+	}
+	// World pitch of one preview cell, matching the pipeline and the 3D
+	// pane's voxel_pitch (used for the water plane footprint).
+	pitch_world := f32(small.shape_x) * 0.5
+	if is_full {
+		pitch_world = modter_step_px(full_gran)
 	}
 	// Preview dims: follow the generation aspect, capped by cell budget.
 	fw, fh := full_w, full_h
@@ -825,6 +842,7 @@ preview_compute :: proc(
 			budget        = budget,
 			playable      = playable,
 			play_step     = play_step,
+			water_level   = water_level,
 			cancel        = cancel,
 		}
 		if budget > 0 {
@@ -876,6 +894,7 @@ preview_compute :: proc(
 					flora_seed,
 					flora_density,
 					cancel,
+					water_level,
 				)
 				est_flora, flora_lb = fe.bricks, fe.line_bytes
 			}
@@ -894,11 +913,27 @@ preview_compute :: proc(
 			}
 			if fw_ok && fw_img.width == fw && fw_img.height == fh {
 				fh_f32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
+				// Same source -> plates conversion as generate's
+				// classic_prepare (h16 keeps 0..255 precision; 8-bit rounds
+				// to integer plates), then finalize + the game-orientation
+				// X mirror that classic_prepare applies before flora. With
+				// these the estimate sees exactly the save's terrain grid.
+				have_h16 := fw_img.h16 != nil && len(fw_img.h16) == fw * fh
+				if have_h16 {
+					for v, i in fh_f32 {
+						fh_f32[i] = v * 255.0
+					}
+				} else {
+					for v, i in fh_f32 {
+						fh_f32[i] = f32(math.round(f64(v) * 255.0))
+					}
+				}
 				finalize_heights_f32(fh_f32, max_z, f32(step), do_ground, preset, modter_size)
 				fh_heights := make([]int, len(fh_f32), context.temp_allocator)
 				for v, i in fh_f32 {
 					fh_heights[i] = int(math.round(f64(v)))
 				}
+				mirror_columns(fh_heights, fw, fh)
 				fe := flora_estimate(
 					fh_heights,
 					fw,
@@ -912,6 +947,7 @@ preview_compute :: proc(
 					flora_seed,
 					flora_density,
 					cancel,
+					water_level,
 				)
 				est_flora, flora_lb = fe.bricks, fe.line_bytes
 			}
@@ -941,6 +977,7 @@ preview_compute :: proc(
 	}
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
+	fwtr := flora_water_for(heights, pw, ph, water_level)
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c, raw = out_raw,
@@ -957,5 +994,8 @@ preview_compute :: proc(
 		full_w = fw, full_h = fh,
 		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
 		play = full_play_rep if full_play_rep.active else exact_play_rep if exact_play_rep.active else play_rep,
+		water_plate = fwtr.sea if fwtr.valid else 0,
+		water_valid = fwtr.valid,
+		pitch = pitch_world,
 	}, true
 }

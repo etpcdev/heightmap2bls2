@@ -52,18 +52,29 @@ Three data tables, all in `utils/habitat.odin`:
      charred spruce snags;
    - `allow_water`: marsh/reef classes allowed on the waterbed at full
      density (Swamp/Blood marsh/Toxic/Riverbank: ground cover, fungus,
-     shrub, logs; Coral atoll: ground cover + shells). Never a tree class.
+     shrub, logs; Coral atoll: ground cover + shells). Never a tree class
+     (`flora_class_is_tree` guards the lift).
+   - `underwater_only`: asset kinds that are underwater-only in that biome
+     (Coral_Atoll: `.Tentacle_Plant` coral and `.Jungle_Plant` fan coral):
+     denied above the water level (shore and land), full density on the
+     waterbed. Kind-based because the same generators are ordinary land
+     plants in other biomes.
 
 ### Local terrain context
 
 The flora path has no colour grid, so the context comes from the height grid
 alone, aligned with what the biome painter does:
 
-- water table = 5% height percentile (`BIOME_SEA_PCTL`), with one split: if
-  the percentile lands on the map's own minimum (a flat lake/ocean floor),
-  the table sits on that value and the whole floor is waterbed; if it lands
-  on a plateau above the minimum (a plain with pits), the table sits just
-  under the plateau so the plain stays land and only its pits are water;
+- water table = the map's **Water level** setting (`utils/water.odin`,
+  encoded in `Settings.water_level`): Auto (0, the default for old files and
+  loaded maps) is the legacy 5% height percentile (`BIOME_SEA_PCTL`) with
+  one split: if the percentile lands on the map's own minimum (a flat
+  lake/ocean floor), the table sits on that value and the whole floor is
+  waterbed; if it lands on a plateau above the minimum (a plain with pits),
+  the table sits just under the plateau so the plain stays land and only its
+  pits are water. An explicit setting (1..101 => pct 0..100) is a percent of
+  the grid's height range: `sea = min + floor((max-min) * pct / 100)`. Make's
+  Sea slider derives the explicit value from the generated map;
 - shore = within 2% of the height range above the table (`BIOME_SHORE_EPS`)
   *and* within `clamp(min(w,h)/256, 4, 16)` cells of a waterbed cell (the
   painter's shore ring radius);
@@ -101,10 +112,17 @@ run, and checks:
    the stream and never eats a land tree);
 3. no cactus in frost biomes, no living conifer in hot/dry biomes (biome
    sets written out in the CLI, independent of the rules table);
-4. same seed → identical brick lines; the live-preview estimate equals the
+4. Coral_Atoll coral (Tentacle_Plant/Jungle_Plant) never anchors above the
+   water level;
+5. same seed → identical brick lines; the live-preview estimate equals the
    save's flora brick count while the map fits the whole-map scatter
-   (≤ 256 studs, where the estimate is exact by construction);
-5. `surface_violations == 0` (no flora brick dips below the terrain).
+   (≤ 512 studs, where the estimate is exact by construction — and the
+   classic estimate now mirrors/quantises heights exactly like the pipeline);
+6. `surface_violations == 0` (no flora brick dips below the terrain).
+
+`hm2bls-cli watercheck` additionally proves explicit below/above-water
+synthetic cases, preview == save with an explicit level, Make Sea
+coherence, Settings round-trips and old-preset Auto defaults.
 
 Also proven separately (temporary harness, not shipped):
 
@@ -125,10 +143,10 @@ Also proven separately (temporary harness, not shipped):
 - Themes whose shore companion is not sand still get the shore deny; if a
   future theme wants trees on its (dry) shore band, add a class/context or
   biome override rather than special-casing code.
-- `flora_estimate` runs on the *unmirrored* height grid while `generate`
-  mirrors columns before scattering, so the preview estimate on large maps
-  can differ slightly from the save for reasons unrelated to this gate
-  (pre-existing; the whole-map path with identical heights is exact).
+- (`flora_estimate` whole-map path is exact when handed the same oriented
+  terrain grid. The live preview's classic full-res rebuild now matches
+  generate's plate rounding, finalize and X mirror, closing the old
+  unmirrored-estimate drift.)
 - Found while proving this: the *sampled* estimate path (maps over 256
   studs) repeats its 3x3 core windows with overlap when the map is narrower
   than `3 * 128 = 384` studs, so `core_area` exceeds the map area and the

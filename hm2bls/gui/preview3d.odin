@@ -105,6 +105,7 @@ Voxel_Job :: struct {
 	flora_density: int, // flora thinning percent 1..100
 	flora_biome:   int, // theme index, same IDs as the scatter biomes
 	flora_seed:    u64, // scatter seed derived from the proc seed
+	water_level:   int, // encoded water level setting (0 = legacy Auto)
 	perceptual_colour: bool, // colour feature toggles (mirror App)
 	colour_dither:     bool,
 	playable:          bool,
@@ -413,6 +414,7 @@ voxel_worker :: proc(data: rawptr) {
 		job.lod, job.budget,
 		job.playable, job.play_step,
 		job.cave_ops,
+		job.water_level,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -501,6 +503,7 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.flora_density = app.flora_density
 	job.flora_biome = app.biome_idx
 	job.flora_seed = hm.flora_seed(app.proc_seed)
+	job.water_level = hm.water_level_encode(app.water_auto, app.water_pct)
 	job.perceptual_colour = app.perceptual_colour
 	job.colour_dither = app.colour_dither
 	job.playable = app.playable
@@ -803,6 +806,7 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade)
 	checkbox(ui, Rect{x = r.x + r.w - 92 - 70, y = r.y + 2, w = 70, h = 16}, "Raw", &app.pv_show_raw)
 	checkbox(ui, Rect{x = r.x + r.w - 92 - 140, y = r.y + 2, w = 70, h = 16}, "Pal", &app.pv_show_pal)
+	checkbox(ui, Rect{x = r.x + r.w - 92 - 210, y = r.y + 2, w = 66, h = 16}, "Water", &app.pv_show_water)
 	// Estimate reads orange past 350k, red past 1M (+ warning suffix);
 	// the exact save size beside it always stays normal text.
 	est := app.est_text if app.est_text != "" else "Est: --"
@@ -899,6 +903,20 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 		rl.DrawModel(app.pv_model_raw, rl.Vector3{0, 0, 0}, 1, col_white)
 	} else if app.pv_has_model {
 		rl.DrawModel(app.pv_model, rl.Vector3{0, 0, 0}, 1, col_white)
+	}
+	// Water plane toggle (view-only): translucent surface at the resolved
+	// water level, using the same voxel_y exaggeration as the terrain so the
+	// plane sits exactly where the height grid meets the setting. A quarter
+	// plate lift keeps a sea-level plane visible over coplanar seafloor cells
+	// without reaching the next land plate.
+	if app.pv_show_water && app.pv.water_valid && app.pv_has_model {
+		is_mod := hm.preset_is_modter(app.preset)
+		wy := voxel_y(app.pv.water_plate, app.step, is_mod)
+		wy += voxel_y(1, app.step, is_mod) * 0.25
+		size := rl.Vector2{f32(app.pv.w) * app.pv.pitch, f32(app.pv.h) * app.pv.pitch}
+		rl.BeginBlendMode(rl.BlendMode.ALPHA)
+		rl.DrawPlane(rl.Vector3{0, wy, 0}, size, rl.Color{56, 152, 224, 96})
+		rl.EndBlendMode()
 	}
 	rl.EndMode3D()
 	rlgl.SetMatrixProjection(old_proj)
