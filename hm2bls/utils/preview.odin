@@ -120,11 +120,16 @@ preview_compute :: proc(
 	cm_override := ImageRGBA{},
 	use_cm_override := false,
 	cancel: ^bool = nil,
+	perceptual_colour := false,
+	colour_dither := false,
+	hillshade := false,
+	slope_tint := false,
 	allocator := context.allocator,
 ) -> (
 	pv: Preview,
 	ok: bool,
 ) {
+	cm_opts := Color_Map_Opts{perceptual = perceptual_colour, dither = colour_dither}
 	is_modter := preset_is_modter(preset)
 	is_full := preset == .ModTerFull
 	full_gran := modter_gran_valid(modter_gran)
@@ -148,6 +153,11 @@ preview_compute :: proc(
 		pieces := modter_pieces(full_gran)
 		small = pieces.cube[MT_HFULL]
 		brick_h = small.shape_z
+	}
+	// World pitch of one preview cell, matching the pipeline.
+	pitch_world := f32(small.shape_x) * 0.5
+	if is_full {
+		pitch_world = modter_step_px(full_gran)
 	}
 
 	// Preview dims: follow the generation aspect, capped by cell budget.
@@ -328,9 +338,23 @@ preview_compute :: proc(
 		cm_img = loaded
 	}
 	defer delete(cm_img.rgba)
-	indices, map_ok := map_colors(cm_img, cs, context.temp_allocator)
+	indices, map_ok := map_colors_opts(cm_img, cs, cm_opts, context.temp_allocator)
 	if !map_ok || len(indices) != pw * ph {
 		return {}, false
+	}
+	if hillshade || slope_tint {
+		postprocess_colours(
+			indices,
+			heights,
+			pw,
+			ph,
+			pitch_world,
+			cs,
+			cm_opts,
+			hillshade,
+			slope_tint,
+			context.temp_allocator,
+		)
 	}
 	// Full runs the REAL tiler on the preview cell grid (the same procedure
 	// generate calls), so the brick estimate and the parts breakdown are the
@@ -498,7 +522,7 @@ preview_compute :: proc(
 			}
 			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
 			full_heights = modter_prepare_heights(hf_cell, cwf, chf, max_z, full_gran, modter_smooth, context.temp_allocator)
-			mirror_columns(full_heights, cwf, chf)
+			mirrored := false
 			// Colours exactly like generate: map the FULL-RES pixels, then
 			// take each cell's mode (a colour difference changes which blocks
 			// merge, so this has to match or the estimate drifts).
@@ -511,15 +535,34 @@ preview_compute :: proc(
 				cmf, cmf_ok = load_image_rgba(cm_path, i32(fw), i32(fh))
 			}
 			if cmf_ok && cmf.width == fw && cmf.height == fh {
-				px_cols, cok := map_colors(cmf, cs, context.temp_allocator)
+				px_cols, cok := map_colors_opts(cmf, cs, cm_opts, context.temp_allocator)
 				if cok && len(px_cols) == fw * fh {
 					cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
+					if hillshade || slope_tint {
+						postprocess_colours(
+							cols,
+							full_heights,
+							cwf,
+							chf,
+							modter_step_px(full_gran),
+							cs,
+							cm_opts,
+							hillshade,
+							slope_tint,
+							context.temp_allocator,
+						)
+					}
+					mirror_columns(full_heights, cwf, chf)
 					mirror_columns(cols, cwf, chf)
+					mirrored = true
 					fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel)
 					full_plan = fp
 					full_w, full_h = cwf, chf
 					full_cancelled = fp_cancelled
 				}
+			}
+			if !mirrored && full_heights != nil {
+				mirror_columns(full_heights, cwf, chf)
 			}
 			if cmf.rgba != nil {
 				delete(cmf.rgba)

@@ -52,6 +52,12 @@ Settings :: struct {
 	// output across restarts, so reopening the app and pressing Generate
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
+	// Optional colour features (appended at the end; old presets load as
+	// false = legacy byte-identical output).
+	perceptual_colour: bool,
+	colour_dither:     bool,
+	hillshade:         bool,
+	slope_tint:        bool,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
