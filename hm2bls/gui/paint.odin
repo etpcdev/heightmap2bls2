@@ -415,6 +415,10 @@ biome_solid_dab :: proc(app: ^App, cx, cy: int) {
 }
 
 biome_stamp :: proc(app: ^App, px, py: int) {
+	if img_brush_active(app) {
+		img_brush_stamp(app, px, py)
+		return
+	}
 	if app.mirror_on {
 		biome_stamp_mirror(app, px, py)
 		return
@@ -431,8 +435,15 @@ biome_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
+	first := 0
+	if img_brush_active(app) {
+		step = max(1, app.paint_size / 2)
+		if dist > 0 {
+			first = 1 // click already stamped the start cell
+		}
+	}
 	n := max(1, int(dist / f64(step)))
-	for i in 0 ..= n {
+	for i in first ..= n {
 		t := f64(i) / f64(n)
 		biome_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
@@ -1573,6 +1584,10 @@ flat_dab :: proc(app: ^App, cx, cy: int) {
 // paint_stamp applies one dab of the active tool; paint_stamp_segment
 // interpolates along a drag vector for solid lines at speed.
 paint_stamp :: proc(app: ^App, px, py: int) {
+	if img_brush_active(app) && app.paint_target == .Height {
+		img_brush_stamp(app, px, py)
+		return
+	}
 	if app.mirror_on {
 		paint_stamp_mirror(app, px, py)
 		return
@@ -1593,8 +1608,15 @@ paint_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
+	first := 0
+	if img_brush_active(app) && app.paint_target == .Height {
+		step = max(1, app.paint_size / 2)
+		if dist > 0 {
+			first = 1 // click already stamped the start cell
+		}
+	}
 	n := max(1, int(dist / f64(step)))
-	for i in 0 ..= n {
+	for i in first ..= n {
 		t := f64(i) / f64(n)
 		paint_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
@@ -1858,6 +1880,10 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
+	if img_brush_active(app) && app.paint_target == .Height {
+		draw_image_brush_overlay(&app.hm_img, r, app.cv_hm, &app.img_brush_img, px, py, app.paint_size, app.mirror_on, app.mirror_axis)
+		return
+	}
 	cx := ox + (f32(px) + 0.5) * scale
 	cy := oy + (f32(py) + 0.5) * scale
 	rad := f32(max(1, app.paint_size)) * scale
@@ -1928,6 +1954,10 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	scale, ox, oy := canvas_fit(&app.cm_img, r, app.cv_cm)
 	px, py, valid := canvas_px_at(&app.cm_img, r, app.cv_cm, ui.mouse_pos.x, ui.mouse_pos.y)
 	if !valid || !point_in(ui.mouse_pos, inner) {
+		return
+	}
+	if img_brush_active(app) {
+		draw_image_brush_overlay(&app.cm_img, r, app.cv_cm, &app.img_brush_img, px, py, app.paint_size, app.mirror_on, app.mirror_axis)
 		return
 	}
 	cx := ox + (f32(px) + 0.5) * scale
@@ -2859,6 +2889,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			y += 30
 		}
 		y = draw_mirror_row(ui, app, r, y)
+		y = draw_image_brush_row(ui, app, r, y)
 
 		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 			if !paint_undo_op(app) {
@@ -2881,7 +2912,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			draw_label("*edited", r.x + 126, y + 4, col_warn)
 		}
 		y += 30
-		if app.paint_mode == .Flat {
+		if img_brush_active(app) {
+			draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+		} else if app.paint_mode == .Flat {
 			draw_label("drag to paint - wheel: size, alt+wheel: alt", r.x + 8, y, col_text_dim)
 		} else {
 			draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
@@ -3010,6 +3043,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 
 	// --- File view: Scatter/Solid brush on the loaded colormap --------
 	y = draw_mirror_row(ui, app, r, y)
+	y = draw_image_brush_row(ui, app, r, y)
 	bmode_names := [2]string{"Scatter", "Solid"}
 	for i in 0 ..< 2 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
@@ -3052,7 +3086,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		draw_label("*edited", r.x + 298, y + 4, col_warn)
 	}
 	y += 30
-	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	if img_brush_active(app) {
+		draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+	} else {
+		draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	}
 	y += 20
 	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
 	y += 20

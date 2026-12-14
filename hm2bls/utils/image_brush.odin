@@ -24,9 +24,17 @@ image_brush_footprint :: proc(src_w, src_h, r: int) -> (fw, fh: int) {
 	if src_w >= src_h {
 		fw = span
 		fh = max(1, int(math.round(f32(src_h) * f32(span) / f32(src_w))))
+		if fh % 2 == 0 {
+			fh += 1
+		}
+		fh = min(fh, span)
 	} else {
 		fh = span
 		fw = max(1, int(math.round(f32(src_w) * f32(span) / f32(src_h))))
+		if fw % 2 == 0 {
+			fw += 1
+		}
+		fw = min(fw, span)
 	}
 	return
 }

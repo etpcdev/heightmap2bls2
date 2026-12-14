@@ -196,6 +196,20 @@ proof_mirror_math :: proc() {
 	ec_check(fw == 9 && fh == 9, "image footprint square uses 2r+1")
 	fw, fh = hm.image_brush_footprint(8, 4, 4)
 	ec_check(fw == 9 && fh == 5, "image footprint preserves aspect inside ring")
+	// Both dimensions stay odd so the footprint centre matches the cursor
+	// pixel centre and the ring exactly.
+	odd_ok := true
+	for r in 1 ..= 6 {
+		for sw in 1 ..= 5 {
+			for sh in 1 ..= 5 {
+				a, b := hm.image_brush_footprint(sw, sh, r)
+				if a <= 0 || b <= 0 || a % 2 == 0 || b % 2 == 0 || a > 2*r+1 || b > 2*r+1 {
+					odd_ok = false
+				}
+			}
+		}
+	}
+	ec_check(odd_ok, "image footprint is always odd and fits inside 2r+1 ring")
 }
 
 proof_mirror_stamp :: proc() {
@@ -239,7 +253,7 @@ proof_image_stamp :: proc() {
 	defer ec_free(&src)
 
 	fw, fh := hm.image_brush_footprint(3, 2, 4)
-	ec_check(fw == 9 && fh == 6, "image footprint for 3x2 source at r=4 is 9x6")
+	ec_check(fw == 9 && fh == 7, "image footprint for 3x2 source at r=4 is 9x7 (odd, centred)")
 	cx, cy := 12, 11
 	x0 := cx - fw / 2
 	y0 := cy - fh / 2
