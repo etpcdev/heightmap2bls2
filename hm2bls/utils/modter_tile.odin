@@ -849,6 +849,129 @@ modter_tile :: proc(
 		}
 	}
 
+	// --- pass 5b: merge uniform DIAGONAL planes into one large CornerA. A 2 x 2
+	// cell block whose four cells are the same diagonal plane — the high cell,
+	// its two orthogonal neighbours one drop below, and the diagonally
+	// opposite cell two drops below — is exactly what a size-2*gran CornerA
+	// spans: rise 2*drop across the block diagonal, its flat open half sitting
+	// on the toe plane (the low cell's height) over a backing cube. This is the
+	// only shipped piece that can express a diagonal plane steeper than the
+	// base size's classes: at gran 4 a 10-plate/cell diagonal is a 4x "no
+	// class" pattern (four cubes), while an 8x CornerA 1/2h (rise 20) covers it.
+	// Larger blocks are NOT valid: the corner's flat half would drop below the
+	// mid cells' surfaces (which are above the toe when k > 2), so the merge is
+	// fixed at span 2.
+	// The piece is open-bottom, so it needs solid below: `pbot >= step` is a
+	// claim-time condition (pass 6.5 would otherwise replace it with a cube),
+	// and the filler/backing census seals it exactly like a base CornerA.
+	if 2 * g <= MODTER_MAX_SIZE {
+		size := 2 * g
+		step := modter_step(size)
+		u := modter_unit(size)
+		for row := 0; row + 2 <= h; row += 2 {
+			if modter_tile_cancelled(cancel, row) {
+				return plan, true
+			}
+			for col := 0; col + 2 <= w; col += 2 {
+				first := row*w + col
+				if owner[first] != 0 {
+					continue
+				}
+				// The four cells must be unclaimed and one colour. Their base
+				// kinds may differ (in a diagonal plane the high cell is a
+				// cube/no-class ramp, the orthogonal neighbours are ramps, the
+				// low cell is a pit/bevel): the plane fit below defines the
+				// surface, and the one CornerA replaces all four pieces.
+				ok := true
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						i := (row+dr)*w + (col+dc)
+						if owner[i] != 0 || colours[i] != colours[first] {
+							ok = false
+						}
+					}
+				}
+				if !ok {
+					continue
+				}
+				// unique highest cell; the two mid cells one common drop below
+				// it; the diagonal cell two drops below.
+				hi_r, hi_c, hi_n := 0, 0, 0
+				h_hi := heights[first]
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						hv := heights[(row+dr)*w+(col+dc)]
+						if hv > h_hi {
+							h_hi, hi_r, hi_c, hi_n = hv, dr, dc, 1
+						} else if hv == h_hi {
+							hi_n += 1
+						}
+					}
+				}
+				if hi_n != 1 {
+					continue
+				}
+				drop := 0
+				valid := true
+				low_dr, low_dc := 1 - hi_r, 1 - hi_c
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						di := dr - hi_r
+						dj := dc - hi_c
+						if di < 0 { di = -di }
+						if dj < 0 { dj = -dj }
+						dist := di + dj
+						diff := h_hi - heights[(row+dr)*w+(col+dc)]
+						if dist == 0 {
+							continue
+						}
+						if dist == 1 {
+							if drop == 0 {
+								drop = diff
+							}
+							if diff != drop || drop <= 0 {
+								valid = false
+							}
+						} else if diff != 2*drop {
+							valid = false
+						}
+					}
+				}
+				if !valid || drop <= 0 {
+					continue
+				}
+				rise := 2 * drop
+				c := modter_class_for_units(size, rise / u)
+				if c < 0 || modter_corner_rise(size, c) != rise ||
+					!modter_corner_avail(size, MT_CA, c) {
+					continue
+				}
+				pbot := h_hi - rise
+				if pbot < step {
+					continue // open bottom would need backing below plate 0
+				}
+				claim(&pieces, owner, w, Modter_Piece{
+					col = col,
+					row = row,
+					span = 2,
+					size = size,
+					kind = MT_CORNER,
+					variant = MT_CA,
+					class = c,
+					angle = modter_wedge_angle(low_dc - hi_c, low_dr - hi_r),
+					rise = rise,
+					pbot = pbot,
+					color = colours[first],
+				})
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						kind[(row+dr)*w+(col+dc)] = MT_CORNER
+					}
+				}
+			}
+		}
+	}
+
 	// --- pass 6: every still-unclaimed cell keeps its base-size piece.
 	for row in 0 ..< h {
 		if modter_tile_cancelled(cancel, row) {
