@@ -1588,6 +1588,10 @@ paint_stamp :: proc(app: ^App, px, py: int) {
 		img_brush_stamp(app, px, py)
 		return
 	}
+	if app.stamp_on {
+		height_stamp_at(app, px, py)
+		return
+	}
 	if app.mirror_on {
 		paint_stamp_mirror(app, px, py)
 		return
@@ -1609,7 +1613,7 @@ paint_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
 	first := 0
-	if img_brush_active(app) && app.paint_target == .Height {
+	if app.stamp_on || (img_brush_active(app) && app.paint_target == .Height) {
 		step = max(1, app.paint_size / 2)
 		if dist > 0 {
 			first = 1 // click already stamped the start cell
@@ -1742,7 +1746,11 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.paint_size < PAINT_SIZE_MIN {
 		return
 	}
-	if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
+	if app.stamp_on {
+		if app.paint_strength < PAINT_STR_MIN {
+			return
+		}
+	} else if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
 		return
 	}
 	inner := paint_canvas_inner(r)
@@ -2883,6 +2891,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			}
 		}
 		y += 30
+		y = draw_stamp_row(ui, app, r, y)
 
 		if app.paint_mode == .Flat {
 			paint_slider_row(ui, "Altitude", &app.paint_flat, ID_PAINT_FLAT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_FLAT_MIN, PAINT_FLAT_MAX, 84)
@@ -2914,6 +2923,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		y += 30
 		if img_brush_active(app) {
 			draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+		} else if app.stamp_on {
+			draw_label("stamp: Size=radius, Str=height, drag places", r.x + 8, y, col_text_dim)
 		} else if app.paint_mode == .Flat {
 			draw_label("drag to paint - wheel: size, alt+wheel: alt", r.x + 8, y, col_text_dim)
 		} else {

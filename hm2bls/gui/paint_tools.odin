@@ -265,3 +265,51 @@ draw_image_brush_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 	return y + 30
 }
 
+// --- Terrain brush stamps -------------------------------------------------
+
+// draw_stamp_row draws the stamp shape picker for the Height tab:
+// Off / Crater / Ridge / Cliff / Plateau / Arch. Selecting a shape arms
+// stamp mode and turns the image brush off (one active shape tool).
+draw_stamp_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
+	names := [6]string{"Off", "Crater", "Ridge", "Cliff", "Plateau", "Arch"}
+	bw := (r.w - 16 - 20) / 6
+	for i in 0 ..< 6 {
+		b := Rect{x = r.x + 8 + i * (bw + 4), y = y, w = bw, h = 24}
+		on := false
+		if i == 0 {
+			on = !app.stamp_on
+		} else {
+			on = app.stamp_on && app.stamp_shape == hm.Stamp_Shape(i - 1)
+		}
+		bg := col_accent if on else col_field_bg
+		fg := col_white if on else col_text_dim
+		if button(ui, b, names[i], bg, fg) {
+			if i == 0 {
+				app.stamp_on = false
+			} else {
+				app.stamp_on = true
+				app.stamp_shape = hm.Stamp_Shape(i - 1)
+				app.img_brush_on = false
+			}
+		}
+	}
+	return y + 30
+}
+
+// height_stamp_at applies the active terrain stamp once at (px, py).
+// Deterministic formula from utils/stamp_shapes.odin; mirror-aware;
+// stroke undo/seq/status are handled by paint_handle.
+height_stamp_at :: proc(app: ^App, px, py: int) {
+	if app.hm_img.rgba == nil {
+		return
+	}
+	r := clamp(app.paint_size, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	str := clamp(app.paint_strength, PAINT_STR_MIN, PAINT_STR_MAX)
+	hm.stamp_apply_height(
+		&app.hm_img,
+		app.stamp_shape,
+		px, py, r, str,
+		app.mirror_on,
+		app.mirror_axis,
+	)
+}
