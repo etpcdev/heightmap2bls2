@@ -20,7 +20,7 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
   synchronous biome paint + generate via the override seam (no worker, fixed
   seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
-  `--size` (512), `--seed` (1234), `--scale` (3), `--octaves` (4),
+  `--size` (512), `--seed` (1234), `--scale` (1), `--octaves` (4),
   `--erosion` (12), `--sea` (50), `--hm-out/--cm-out PNG` grid exports.
 - `colorset --out TXT [--cm C] [--theme NAME] [make opts]` — write a
   64-colour Blockland colourset: 55 curated base colours + 9 slots sampled

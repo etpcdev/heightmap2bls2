@@ -87,7 +87,7 @@ default_opts :: proc() -> Gen_Opts {
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
-		proc_scale = 3,
+		proc_scale = 1,
 		proc_octaves = 4,
 		proc_erosion = 12,
 		proc_sea = 50,
@@ -273,7 +273,7 @@ usage :: proc() {
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
 	fmt.println("floracheck options: --size N (160)  --seed N (1234)  --z N (300)  --cs S (shipped default)")
 	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
-	fmt.println("  --scale 1..8 (3)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
+	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
