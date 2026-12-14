@@ -270,6 +270,7 @@ curve_modal_commit :: proc(app: ^App) -> bool {
 		paint_reupload(app)
 		app.paint_seq += 1
 		app.edited = true
+		history_record(app, "Height curve", {.Height})
 		app.height_curve = norm
 		app.status = "applied height curve (Ctrl+Z to undo)"
 		app.status_ok = true

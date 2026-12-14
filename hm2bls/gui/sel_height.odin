@@ -244,6 +244,7 @@ sel_h_capture :: proc(app: ^App, cut: bool) -> bool {
 		}
 		sel_reupload_rect(app, .Height, x0, y0, x1, y1)
 		sel_bump_seq(app, .Height)
+		history_record(app, fmt.tprintf("Cut height %dx%d", x1 - x0 + 1, y1 - y0 + 1), {.Height})
 	}
 	s.fw = fw
 	s.fh = fh
@@ -346,6 +347,7 @@ sel_h_stamp :: proc(app: ^App) -> bool {
 	}
 	sel_reupload_rect(app, .Height, cx0, cy0, cx1, cy1)
 	sel_bump_seq(app, .Height)
+	history_record(app, fmt.tprintf("Stamp float %dx%d at %d,%d", cx1 - cx0 + 1, cy1 - cy0 + 1, s.fx, s.fy), {.Height})
 	app.status = strings.clone(fmt.tprintf("stamped %dx%d at %d,%d", cx1 - cx0 + 1, cy1 - cy0 + 1, s.fx, s.fy))
 	app.status_ok = true
 	return true
@@ -416,6 +418,7 @@ sel_h_delete :: proc(app: ^App) -> bool {
 	}
 	sel_reupload_rect(app, .Height, x0, y0, x1, y1)
 	sel_bump_seq(app, .Height)
+	history_record(app, fmt.tprintf("Delete height %dx%d", x1 - x0 + 1, y1 - y0 + 1), {.Height})
 	app.status = strings.clone(fmt.tprintf("deleted %dx%d", x1 - x0 + 1, y1 - y0 + 1))
 	app.status_ok = true
 	return true

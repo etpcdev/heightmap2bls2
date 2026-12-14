@@ -95,6 +95,7 @@ Paint_Target :: enum {
 	Colour,
 	Make,
 	Flora,
+	History,
 }
 
 // Biome_Mode selects the colour dab behaviour: Scatter replaces pixels
@@ -120,28 +121,17 @@ Colour_Source :: enum {
 paint_clear :: proc(app: ^App) {
 	biome_cancel(app)
 	for s in app.paint_undo {
-		delete(s)
+		history_snap_release(s)
 	}
 	clear(&app.paint_undo)
 	for s in app.paint_redo {
-		delete(s)
+		history_snap_release(s)
 	}
 	clear(&app.paint_redo)
-	for s in app.paint_undo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	clear(&app.paint_undo_h)
-	for s in app.paint_redo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	clear(&app.paint_redo_h)
 	app.paint_seq = 0
 	app.edited = false
 	app.painting = false
+	history_clear(app)
 	biome_clear(app)
 	bm_clear(app)
 	sel_reset(&app.sel_h)
@@ -152,16 +142,20 @@ paint_clear :: proc(app: ^App) {
 // when a new colormap loads (stale colour undo must never resurrect).
 biome_clear :: proc(app: ^App) {
 	for s in app.cm_undo {
-		delete(s)
+		history_snap_release(s)
 	}
 	clear(&app.cm_undo)
 	for s in app.cm_redo {
-		delete(s)
+		history_snap_release(s)
 	}
 	clear(&app.cm_redo)
 	app.cm_seq = 0
 	app.cm_edited = false
 	app.cm_painting = false
+	// A new colormap replaces the colour grid: old timeline states would
+	// restore pixels belonging to the previous file, so drop the timeline
+	// with the colour undo stacks (the height stacks stay as before).
+	history_clear(app)
 }
 
 // biome_undo_depth caps colour undo memory with the same 64MB budget rule
@@ -208,10 +202,9 @@ bm_clear :: proc(app: ^App) {
 		}
 		app.bm_tex = {}
 	}
-	if app.bm_has_backup {
-		delete(app.bm_backup)
+	if app.bm_backup != nil {
+		history_snap_release(app.bm_backup)
 		app.bm_backup = nil
-		app.bm_has_backup = false
 	}
 	if len(app.bm_loaded) > 0 {
 		delete(app.bm_loaded)
@@ -221,36 +214,46 @@ bm_clear :: proc(app: ^App) {
 	app.bm_edited = false
 }
 
+// bm_clear_recorded is the UI "Clear biome layer" action: snapshot the
+// pre-clear state in the timeline, clear, then record the nil-biome state.
+bm_clear_recorded :: proc(app: ^App) {
+	history_ensure_config(&app.history)
+	history_ensure_initial(app)
+	history_clear_jump_stacks(app)
+	bm_clear(app)
+	history_record(app, "Clear biome layer", {.Biome})
+}
+
 // bm_begin_gen snapshots the current biome grid (single-level undo:
 // generations, not strokes).
 bm_begin_gen :: proc(app: ^App) {
 	if app.bm_img.rgba == nil {
 		return
 	}
-	if app.bm_has_backup {
-		delete(app.bm_backup)
+	history_ensure_config(&app.history)
+	history_ensure_initial(app)
+	history_clear_jump_stacks(app)
+	snap := history_retain_current_layer(app, .Biome)
+	if app.bm_backup != nil {
+		history_snap_release(app.bm_backup)
 	}
-	snap := make([]u8, len(app.bm_img.rgba))
-	copy(snap, app.bm_img.rgba)
 	app.bm_backup = snap
-	app.bm_has_backup = true
 }
 
 // bm_undo_op restores the previous generation. Single level by design.
 bm_undo_op :: proc(app: ^App) -> bool {
-	if !app.bm_has_backup || app.bm_img.rgba == nil {
+	if app.bm_backup == nil {
 		return false
 	}
-	if len(app.bm_backup) == len(app.bm_img.rgba) {
-		copy(app.bm_img.rgba, app.bm_backup)
-		delete(app.bm_backup)
-	} else {
-		delete(app.bm_img.rgba)
-		app.bm_img.rgba = app.bm_backup
-	}
+	snap := app.bm_backup
 	app.bm_backup = nil
-	app.bm_has_backup = false
-	bm_reload_texture(app)
+	history_ensure_config(&app.history)
+	if !app.history.has_current {
+		history_ensure_initial(app)
+	}
+	history_apply_biome_snap(app, snap)
+	history_set_current_layer(app, .Biome, snap)
+	history_snap_release(snap)
 	app.bm_seq += 1
 	app.bm_edited = true
 	return true
@@ -332,16 +335,18 @@ biome_begin_stroke :: proc(app: ^App) {
 	if app.cm_img.rgba == nil {
 		return
 	}
+	history_ensure_config(&app.history)
+	history_ensure_initial(app)
+	history_clear_jump_stacks(app)
+	snap := history_retain_current_layer(app, .Colour)
 	if len(app.cm_undo) >= biome_undo_depth(&app.cm_img) {
 		old := app.cm_undo[0]
 		ordered_remove(&app.cm_undo, 0)
-		delete(old)
+		history_snap_release(old)
 	}
-	snap := make([]u8, len(app.cm_img.rgba))
-	copy(snap, app.cm_img.rgba)
 	append(&app.cm_undo, snap)
 	for s in app.cm_redo {
-		delete(s)
+		history_snap_release(s)
 	}
 	clear(&app.cm_redo)
 	// Mirror colour scatter/noise needs a per-stroke seed; only drawn while
@@ -459,18 +464,16 @@ biome_undo_op :: proc(app: ^App) -> bool {
 	if len(app.cm_undo) == 0 || app.cm_img.rgba == nil {
 		return false
 	}
-	cur := make([]u8, len(app.cm_img.rgba))
-	copy(cur, app.cm_img.rgba)
+	history_ensure_config(&app.history)
+	if !app.history.has_current {
+		history_ensure_initial(app)
+	}
+	cur := history_retain_current_layer(app, .Colour)
 	append(&app.cm_redo, cur)
 	snap := pop(&app.cm_undo)
-	if len(snap) == len(app.cm_img.rgba) {
-		copy(app.cm_img.rgba, snap)
-		delete(snap)
-	} else {
-		delete(app.cm_img.rgba)
-		app.cm_img.rgba = snap
-	}
-	biome_reload_texture(app)
+	history_apply_colour_snap(app, snap)
+	history_set_current_layer(app, .Colour, snap)
+	history_snap_release(snap)
 	app.cm_seq += 1
 	app.cm_edited = true
 	return true
@@ -480,18 +483,16 @@ biome_redo_op :: proc(app: ^App) -> bool {
 	if len(app.cm_redo) == 0 || app.cm_img.rgba == nil {
 		return false
 	}
-	cur := make([]u8, len(app.cm_img.rgba))
-	copy(cur, app.cm_img.rgba)
+	history_ensure_config(&app.history)
+	if !app.history.has_current {
+		history_ensure_initial(app)
+	}
+	cur := history_retain_current_layer(app, .Colour)
 	append(&app.cm_undo, cur)
 	snap := pop(&app.cm_redo)
-	if len(snap) == len(app.cm_img.rgba) {
-		copy(app.cm_img.rgba, snap)
-		delete(snap)
-	} else {
-		delete(app.cm_img.rgba)
-		app.cm_img.rgba = snap
-	}
-	biome_reload_texture(app)
+	history_apply_colour_snap(app, snap)
+	history_set_current_layer(app, .Colour, snap)
+	history_snap_release(snap)
 	app.cm_seq += 1
 	app.cm_edited = true
 	return true
@@ -551,6 +552,7 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			return
 		}
 		biome_begin_stroke(app)
+		history_set_pending(app, history_colour_stroke_label(app))
 		app.cm_painting = true
 		app.cm_last_x = px
 		app.cm_last_y = py
@@ -583,6 +585,7 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.cm_painting = false
 		app.cm_seq += 1
 		app.cm_edited = true
+		history_commit_pending(app, {.Colour})
 		app.status = "painted - Generate uses edited colours"
 		app.status_ok = true
 	}
@@ -647,6 +650,11 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 	if w <= 0 || h <= 0 {
 		return
 	}
+	// Capture the pre-action timeline state before the worker starts; the
+	// timeline entry for the committed paint is appended on biome_finish.
+	history_ensure_config(&app.history)
+	history_ensure_initial(app)
+	history_clear_jump_stacks(app)
 	// Undo snapshot now (single-level, generations not strokes): the
 	// backup belongs to the pre-launch grid whatever commits later.
 	if app.bm_img.rgba != nil && app.bm_img.width == w && app.bm_img.height == h {
@@ -656,10 +664,9 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 			delete(app.bm_img.rgba)
 			app.bm_img = {}
 		}
-		if app.bm_has_backup {
-			delete(app.bm_backup)
+		if app.bm_backup != nil {
+			history_snap_release(app.bm_backup)
 			app.bm_backup = nil
-			app.bm_has_backup = false
 		}
 	}
 	job := new(Biome_Job)
@@ -783,6 +790,7 @@ biome_finish :: proc(app: ^App) {
 				app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", job.theme))
 				app.status = strings.clone(fmt.tprintf("auto-biome painted (%s)%s", job.theme, suffix))
 			}
+			history_record(app, history_auto_biome_label(job.base, job.blend, job.second), {.Biome})
 		} else {
 			if blended {
 				app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d, %s + %s %d%%)", job.seed, job.theme, sec_name, job.blend))
@@ -790,6 +798,14 @@ biome_finish :: proc(app: ^App) {
 			} else {
 				app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", job.seed))
 				app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d)%s", job.seed, suffix))
+			}
+			idx := app.history.pending_make_idx
+			if idx >= 0 && idx == len(app.history.entries) - 1 {
+				history_amend_entry_layer(app, idx, .Biome)
+				app.history.pending_make_idx = -1
+			} else {
+				history_record(app, history_make_label(job.base, job.seed, job.blend, job.second), {.Biome})
+				app.history.pending_make_idx = -1
 			}
 		}
 		app.status_ok = true
@@ -869,6 +885,9 @@ procgen_apply :: proc(app: ^App) {
 		return
 	}
 	size := clamp(app.proc_size, PROC_SIZE_MIN, PROC_SIZE_MAX)
+	history_ensure_config(&app.history)
+	history_ensure_initial(app)
+	history_clear_jump_stacks(app)
 	recipe := hm.PROC_RECIPES[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)]
 	sea_user := (50 - f32(clamp(app.proc_sea, PROC_SEA_MIN, PROC_SEA_MAX))) / 50 * 0.2
 	hs := hm.procgen_heights2(size, app.proc_seed, recipe, app.proc_octaves,
@@ -901,6 +920,8 @@ procgen_apply :: proc(app: ^App) {
 	paint_reload_texture(app)
 	app.paint_seq += 1
 	app.edited = true
+	history_record(app, history_make_label(app.biome_idx, app.proc_seed, app.biome_blend, app.biome_sec), {.Height})
+	app.history.pending_make_idx = len(app.history.entries) - 1
 
 	// Colours: zoned biome paint over the new heights into the SEPARATE
 	// biome layer (loaded colormap untouched), seeded from the proc seed.
@@ -1235,38 +1256,12 @@ paint_begin_stroke :: proc(app: ^App) {
 	if app.hm_img.rgba == nil {
 		return
 	}
-	if len(app.paint_undo) >= paint_undo_depth(app) {
-		old := app.paint_undo[0]
-		ordered_remove(&app.paint_undo, 0)
-		delete(old)
-		oldh := app.paint_undo_h[0]
-		ordered_remove(&app.paint_undo_h, 0)
-		if oldh != nil {
-			delete(oldh)
-		}
-	}
-	snap := make([]u8, len(app.hm_img.rgba))
-	copy(snap, app.hm_img.rgba)
-	append(&app.paint_undo, snap)
-	// Paired h16 snapshot (nil entry = the grid had no h16). Selection
-	// height ops route through here too (sel_push_undo), so the two
-	// stacks stay in lockstep without touching sel files.
-	snaph: []u16 = nil
-	if app.hm_img.h16 != nil && len(app.hm_img.h16) == len(app.hm_img.rgba) / 4 {
-		snaph = make([]u16, len(app.hm_img.h16))
-		copy(snaph, app.hm_img.h16)
-	}
-	append(&app.paint_undo_h, snaph)
-	for s in app.paint_redo {
-		delete(s)
-	}
-	clear(&app.paint_redo)
-	for s in app.paint_redo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	clear(&app.paint_redo_h)
+	history_ensure_config(&app.history)
+	history_ensure_initial(app)
+	history_clear_jump_stacks(app)
+	snap := history_retain_current_layer(app, .Height)
+	history_legacy_push_height(app, snap)
+	history_snap_release(snap)
 	app.paint_stroke_seed = rand.int_range(0, 1 << 30)
 	app.paint_ridge_ang = rand.float32() * math.PI
 	for k in 0 ..< 4 {
@@ -1721,29 +1716,16 @@ paint_undo_op :: proc(app: ^App) -> bool {
 	if len(app.paint_undo) == 0 || app.hm_img.rgba == nil {
 		return false
 	}
-	cur := make([]u8, len(app.hm_img.rgba))
-	copy(cur, app.hm_img.rgba)
+	history_ensure_config(&app.history)
+	if !app.history.has_current {
+		history_ensure_initial(app)
+	}
+	cur := history_retain_current_layer(app, .Height)
 	append(&app.paint_redo, cur)
-	curh: []u16 = nil
-	if app.hm_img.h16 != nil && len(app.hm_img.h16) == len(app.hm_img.rgba) / 4 {
-		curh = make([]u16, len(app.hm_img.h16))
-		copy(curh, app.hm_img.h16)
-	}
-	append(&app.paint_redo_h, curh)
 	snap := pop(&app.paint_undo)
-	snaph := pop(&app.paint_undo_h)
-	if len(snap) == len(app.hm_img.rgba) {
-		copy(app.hm_img.rgba, snap)
-		delete(snap)
-	} else {
-		delete(app.hm_img.rgba)
-		app.hm_img.rgba = snap
-	}
-	if app.hm_img.h16 != nil {
-		delete(app.hm_img.h16)
-	}
-	app.hm_img.h16 = snaph
-	paint_reupload(app)
+	history_apply_height_snap(app, snap)
+	history_set_current_layer(app, .Height, snap)
+	history_snap_release(snap)
 	app.paint_seq += 1
 	app.edited = true
 	return true
@@ -1753,29 +1735,16 @@ paint_redo_op :: proc(app: ^App) -> bool {
 	if len(app.paint_redo) == 0 || app.hm_img.rgba == nil {
 		return false
 	}
-	cur := make([]u8, len(app.hm_img.rgba))
-	copy(cur, app.hm_img.rgba)
+	history_ensure_config(&app.history)
+	if !app.history.has_current {
+		history_ensure_initial(app)
+	}
+	cur := history_retain_current_layer(app, .Height)
 	append(&app.paint_undo, cur)
-	curh: []u16 = nil
-	if app.hm_img.h16 != nil && len(app.hm_img.h16) == len(app.hm_img.rgba) / 4 {
-		curh = make([]u16, len(app.hm_img.h16))
-		copy(curh, app.hm_img.h16)
-	}
-	append(&app.paint_undo_h, curh)
 	snap := pop(&app.paint_redo)
-	snaph := pop(&app.paint_redo_h)
-	if len(snap) == len(app.hm_img.rgba) {
-		copy(app.hm_img.rgba, snap)
-		delete(snap)
-	} else {
-		delete(app.hm_img.rgba)
-		app.hm_img.rgba = snap
-	}
-	if app.hm_img.h16 != nil {
-		delete(app.hm_img.h16)
-	}
-	app.hm_img.h16 = snaph
-	paint_reupload(app)
+	history_apply_height_snap(app, snap)
+	history_set_current_layer(app, .Height, snap)
+	history_snap_release(snap)
 	app.paint_seq += 1
 	app.edited = true
 	return true
@@ -1857,6 +1826,7 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			return
 		}
 		paint_begin_stroke(app)
+		history_set_pending(app, history_height_stroke_label(app))
 		app.painting = true
 		app.paint_last_x = px
 		app.paint_last_y = py
@@ -1889,6 +1859,7 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.painting = false
 		app.paint_seq += 1
 		app.edited = true
+		history_commit_pending(app, {.Height})
 		app.status = "painted - Generate uses edited heights"
 		app.status_ok = true
 	}
@@ -2797,7 +2768,7 @@ sel_shortcuts :: proc(ui: ^UI, app: ^App) {
 	if ui.focus != 0 || ui.modal {
 		return
 	}
-	if app.paint_target == .Make {
+	if app.paint_target == .Make || app.paint_target == .History {
 		return
 	}
 	t := Sel_Target.Height if app.paint_target == .Height else .Colour
@@ -2955,11 +2926,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 
 	y := r.y + 34
-	// Height | Colour | Make | Flora tabs (Height/Colour share Size/Str
-	// rows; Make/Flora draw their own content below).
-	tab_names := [4]string{"Height", "Colour", "Make", "Flora"}
-	for i in 0 ..< 4 {
-		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
+	// Height | Colour | Make | Flora | History tabs (Height/Colour share
+	// Size/Str rows; Make/Flora/History draw their own content below).
+	tab_names := [5]string{"Height", "Colour", "Make", "Flora", "History"}
+	tw := (r.w - 16 - 4 * 4) / 5
+	for i in 0 ..< 5 {
+		b := Rect{x = r.x + 8 + i * (tw + 4), y = y, w = tw, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
 		if app.paint_target == Paint_Target(i) {
@@ -2972,7 +2944,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	y += 30
 	// Selection shortcuts for the visible tab (Ctrl+X/C/V/D/A, Enter,
-	// arrows; no-op on Make, silent while a text box is focused).
+	// arrows; no-op on Make/History, silent while a text box is focused).
 	sel_shortcuts(ui, app)
 	if app.paint_target == .Make {
 		make_tab(ui, app, r, y)
@@ -2980,6 +2952,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 	if app.paint_target == .Flora {
 		flora_tab(ui, app, r, y)
+		return
+	}
+	if app.paint_target == .History {
+		history_tab(ui, app, r, y)
 		return
 	}
 	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
@@ -3139,8 +3115,9 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
 			} else {
-				bm_clear(app)
+				history_ensure_initial(app)
 				app.colour_source = .File
+				bm_clear_recorded(app)
 				app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 				app.status_ok = true
 			}
