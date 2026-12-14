@@ -232,7 +232,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
 		mirror_columns(cc, cw, ch)
-		plan = modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill)
+		tiled, tiled_cancelled := modter_tile(surf, cc, cw, ch, full_gran, p.do_gapfill, p.cancel)
+		plan = tiled
+		if tiled_cancelled {
+			// The tiler polled the same flag: drop its partial plan (the
+			// function-scope defer destroys it) and write nothing.
+			return "cancelled", false
+		}
 		heights = plan.heights
 		plan.heights = nil
 		indices = plan.colours
@@ -486,7 +492,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		// cubes that seals the drop down to the lowest surface around the
 		// footprint, plus one backing cube behind an open-bottom piece.
 		// Every cell is covered by exactly one piece (see modter_tile).
-		for pc in plan.pieces {
+		for pi in 0 ..< len(plan.pieces) {
+			// Cancel poll inside the dominant loop (every 4096 bricks keeps
+			// the abort responsive without a branch per brick).
+			if pi % 4096 == 0 && gen_cancelled(p) {
+				return "cancelled", false
+			}
+			pc := plan.pieces[pi]
 			bx := cell_center(pc.col, pitch_x, pc.span)
 			by := cell_center(pc.row, pitch_y, pc.span)
 			ci := int(pc.color)

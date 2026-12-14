@@ -231,6 +231,7 @@ modter_full_topkinds :: proc(
 	full_size: int,
 	pieces: ^ModTer_Pieces,
 	allocator := context.allocator,
+	cancel: ^bool = nil,
 ) -> (
 	kind: []u8,
 	cls: []int,
@@ -245,6 +246,9 @@ modter_full_topkinds :: proc(
 	angle = make([]int, w*h, allocator)
 	variant = make([]u8, w*h, allocator)
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			hv := heights[idx]
@@ -389,6 +393,9 @@ modter_full_topkinds :: proc(
 	// cascade-free: CA cells are terminal and downgrades only produce
 	// cubes.
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			if kind[idx] != MT_CUBE {

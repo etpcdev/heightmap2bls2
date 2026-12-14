@@ -1,6 +1,7 @@
 package utils
 
 import "core:math"
+import "core:sync"
 
 // ModTer "Full" tiler: ONE source of truth for the smooth modTer terrain.
 //
@@ -288,6 +289,7 @@ modter_base_kinds :: proc(
 	heights: []int, w, h, size: int,
 	kind: []u8, cls: []int, angle: []int, variant: []u8,
 	pieces: ^ModTer_Pieces,
+	cancel: ^bool = nil,
 ) {
 	step := modter_step(size)
 	unit := modter_unit(size)
@@ -300,6 +302,9 @@ modter_base_kinds :: proc(
 
 	// --- pass 2: ramp landing + flank compatibility (unchanged).
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			if kind[idx] != MT_RAMP {
@@ -386,6 +391,9 @@ modter_base_kinds :: proc(
 		return false
 	}
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			k := kind[idx]
@@ -422,10 +430,28 @@ modter_base_kinds :: proc(
 // the tiler
 // ---------------------------------------------------------------------------
 
+// modter_tile_cancelled polls an optional cooperative cancel flag from inside
+// the tiler's row loops (every MODTER_CANCEL_ROWS rows, so the branch costs
+// nothing per brick and an abort lands within milliseconds). Nil never
+// cancels, so CLI runs, tests and the census are unaffected.
+MODTER_CANCEL_ROWS :: 16
+
+modter_tile_cancelled :: proc(cancel: ^bool, row: int) -> bool {
+	if cancel == nil || row % MODTER_CANCEL_ROWS != 0 {
+		return false
+	}
+	return sync.atomic_load(cancel)
+}
+
 // modter_tile builds the whole plan from a prepared surface grid (see
 // modter_prepare_heights) and a per-cell colorset index. `do_gapfill` enables
 // the filler bricks that seal steep drops; without it every piece is a single
 // brick (matching the classic presets' gapfill toggle).
+//
+// `cancel` is the GUI's cooperative abort (nil = run to completion): the
+// tiler polls it every MODTER_CANCEL_ROWS rows in its heavy loops and returns
+// `cancelled = true` with a partial plan, which the caller destroys. Without
+// it, one long tiling call made Cancel look dead on big maps.
 //
 // Determinism: every pass walks the grid in row-major order and the merge sizes
 // descend, so the same inputs always give the same bricks in the same order.
@@ -437,11 +463,15 @@ modter_tile :: proc(
 	colours_in: []u8,
 	w, h, gran: int,
 	do_gapfill: bool,
-) -> Modter_Plan {
+	cancel: ^bool = nil,
+) -> (
+	plan: Modter_Plan,
+	cancelled: bool,
+) {
 	g := modter_gran_valid(gran)
-	plan := Modter_Plan{gran = g, q = MODTER_QUANTUM, w = w, h = h}
+	plan = Modter_Plan{gran = g, q = MODTER_QUANTUM, w = w, h = h}
 	if w <= 0 || h <= 0 || len(heights_in) != w * h || len(colours_in) != w * h {
-		return plan
+		return plan, false
 	}
 	plan.heights = make([]int, w * h)
 	copy(plan.heights, heights_in)
@@ -463,7 +493,7 @@ modter_tile :: proc(
 	// --- pass 1-3: base-size per-cell autotile.
 	base := modter_pieces(g)
 	modter_pieces_corners(g, &base)
-	k1, c1, a1, v1 := modter_full_topkinds(heights, w, h, g, &base)
+	k1, c1, a1, v1 := modter_full_topkinds(heights, w, h, g, &base, cancel = cancel)
 	copy(cls, c1)
 	copy(angle, a1)
 	copy(variant, v1)
@@ -472,7 +502,15 @@ modter_tile :: proc(
 	delete(c1)
 	delete(a1)
 	delete(v1)
-	modter_base_kinds(heights, w, h, g, kind, cls, angle, variant, &base)
+	// The candidate pass stops early on cancel; the shared flag (not a
+	// result field) is what both sides read, so one poll covers it.
+	if modter_tile_cancelled(cancel, 0) {
+		return plan, true
+	}
+	modter_base_kinds(heights, w, h, g, kind, cls, angle, variant, &base, cancel)
+	if modter_tile_cancelled(cancel, 0) {
+		return plan, true
+	}
 
 	// --- merge setup: sizes above the base (2x, 4x, 8x, 16x the base cell),
 	// capped at 64 studs. k is the span in cells.
@@ -484,6 +522,7 @@ modter_tile :: proc(
 	// Growable: one piece per cell at worst, but reserve only a modest
 	// amount so a 1M-cell map does not allocate a 70 MB scratch buffer.
 	pieces := make([dynamic]Modter_Piece, 0, min(w*h, 4096))
+	defer delete(pieces) // also covers the cancel returns below
 
 	base_flat_class :: proc(size, hv: int) -> (cls: int, rise: int) {
 		c := modter_flat_class_of(size, modter_step(size), modter_unit(size), hv)
@@ -516,6 +555,9 @@ modter_tile :: proc(
 			continue
 		}
 		for row := 0; row + k <= h; row += k {
+			if modter_tile_cancelled(cancel, row) {
+				return plan, true
+			}
 			for col := 0; col + k <= w; col += k {
 				hv := heights[row*w+col]
 				ci := colours[row*w+col]
@@ -568,6 +610,9 @@ modter_tile :: proc(
 			continue
 		}
 		for row := 0; row + k <= h; row += k {
+			if modter_tile_cancelled(cancel, row) {
+				return plan, true
+			}
 			for col := 0; col + k <= w; col += k {
 				first := row*w + col
 				if owner[first] != 0 || kind[first] != MT_RAMP {
@@ -682,6 +727,9 @@ modter_tile :: proc(
 
 	// --- pass 6: every still-unclaimed cell keeps its base-size piece.
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return plan, true
+		}
 		for col in 0 ..< w {
 			idx := row*w + col
 			if owner[idx] != 0 {
@@ -752,7 +800,11 @@ modter_tile :: proc(
 		}
 	}
 	bricks := 0
-	for &pc in pieces {
+	for pi in 0 ..< len(pieces) {
+		if pi % 4096 == 0 && modter_tile_cancelled(cancel, 0) {
+			return plan, true
+		}
+		pc := &pieces[pi]
 		step := modter_step(pc.size)
 		if do_gapfill {
 			nh := max(int)
@@ -804,9 +856,8 @@ modter_tile :: proc(
 
 	plan.pieces = make([]Modter_Piece, len(pieces))
 	copy(plan.pieces, pieces[:])
-	delete(pieces)
 	plan.bricks = bricks
-	return plan
+	return plan, false
 }
 
 // modter_plan_sloped fills `dst` (len w*h) with true where the cell is not a
