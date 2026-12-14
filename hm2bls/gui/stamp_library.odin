@@ -340,7 +340,7 @@ stamp_save_clicked :: proc(app: ^App) {
 		t = .Height
 	case .Colour:
 		t = .Colour
-	case .Make, .Flora, .Caves:
+	case .Make, .Flora, .Caves, .History:
 		app.status = "save a stamp from the Height or Colour tab selection"
 		app.status_ok = false
 		return
@@ -501,6 +501,10 @@ stamp_place_apply :: proc(app: ^App, t: Sel_Target, ax, ay: int) -> bool {
 	sel_reupload_rect(app, t, res.x0, res.y0, res.x1, res.y1)
 	sel_bump_seq(app, t)
 	name := app.stamp_place_name if len(app.stamp_place_name) > 0 else "stamp"
+	layer := History_Layer.Height if t == .Height else sel_colour_history_layer(app)
+	noun := "height" if t == .Height else sel_colour_history_noun(app)
+	history_record(app, fmt.tprintf("Stamp library '%s' %s %dx%d at %d,%d", name, noun,
+		res.x1 - res.x0 + 1, res.y1 - res.y0 + 1, ax, ay), {layer})
 	if res.clipped > 0 {
 		app.status = strings.clone(fmt.tprintf("stamp '%s' placed at %d,%d (%d px clipped)", name, ax, ay, res.clipped))
 	} else {
