@@ -47,6 +47,8 @@ Gen_Opts :: struct {
 	modter_smooth: int, // ModTer Full smoothing passes (0..20)
 	print_name:    string,
 	times:         bool,
+	lod:           bool, // adaptive multi-size LOD (classic presets)
+	budget:        int, // brick-budget autopilot target (0 = off)
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	proc_size:     int,
@@ -84,6 +86,8 @@ default_opts :: proc() -> Gen_Opts {
 		modter_smooth = 0,
 		print_name = "Letters/-space",
 		times = false,
+		lod = false,
+		budget = 0,
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
@@ -181,6 +185,8 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	o.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	o.print_name = s.print_name
+	o.lod = s.lod
+	o.budget = s.budget
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -208,6 +214,8 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		modter_smooth = o.modter_smooth,
 		print_name = o.print_name,
 		pv_shade = true,
+		lod = o.lod,
+		budget = o.budget,
 	}
 }
 
@@ -266,6 +274,8 @@ usage :: proc() {
 	fmt.println("  --owner/--no-owner  --wedges/--no-wedges (on)  --cell 4|8|16|32|64 (8; Layered cell)")
 	fmt.println("  --gran 4|8|16|32|64 (4; Full base cell + min brick footprint, --cell is an alias)")
 	fmt.println("  --smooth N (0; Full smoothing passes 0..20 over the cell surface)")
+	fmt.println("  --lod/--no-lod (off; adaptive multi-size LOD for classic presets)")
+	fmt.println("  --budget N (0 = off; brick-budget autopilot: lowers effective resolution to fit N)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --times (stage breakdown)")
@@ -337,7 +347,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
-			a == "--settings" || a == "--save-settings"
+			a == "--budget" || a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
 			if i + 1 >= len(args) {
@@ -475,6 +485,21 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.flora_density = n
+		case "--lod":
+			o.lod = true
+		case "--no-lod":
+			o.lod = false
+		case "--budget":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --budget needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 0 {
+				fmt.printf("error: --budget needs >= 0 (got '%s')\n", val)
+				return false
+			}
+			o.budget = n
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
@@ -535,6 +560,8 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.FLORA_SEED_GEN,
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		lod = o.lod,
+		budget = o.budget,
 	}
 	if o.times {
 		p.times = &t
@@ -656,6 +683,8 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.flora_seed(o.proc_seed),
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		lod = o.lod,
+		budget = o.budget,
 	}
 	if o.times {
 		p.times = &t

@@ -52,6 +52,14 @@ Settings :: struct {
 	// output across restarts, so reopening the app and pressing Generate
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
+	// Adaptive multi-size LOD for classic presets (large bricks on uniform
+	// footprints, small on detail, chosen per region). Appended without a
+	// SETTINGS_VERSION bump: old files load with LOD off (byte-identical
+	// output). See utils/lod.odin.
+	lod:           bool,
+	// Brick-budget autopilot target brick count (0 = off). Appended the same
+	// way: old files load 0 = off. See utils/budget.odin.
+	budget:        int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

@@ -97,6 +97,8 @@ Voxel_Job :: struct {
 	ground:      bool,
 	gapfill:     bool,
 	optimize:    bool,
+	lod:         bool, // adaptive multi-size LOD (classic presets)
+	budget:      int, // brick-budget autopilot target (0 = off)
 	write_owner: bool,
 	modter_wedges: bool, // Layered wedge census for the backing estimate
 	flora:         bool, // flora post-process estimate (trees & rocks)
@@ -355,6 +357,8 @@ voxel_worker :: proc(data: rawptr) {
 		ov, job.use_hm_override,
 		cmov, job.use_cm_override,
 		&job.cancel,
+		context.allocator,
+		job.lod, job.budget,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -435,6 +439,8 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.ground = app.ground
 	job.gapfill = app.gapfill
 	job.optimize = app.optimize
+	job.lod = app.lod
+	job.budget = app.budget
 	job.write_owner = app.write_owner
 	job.modter_wedges = app.modter_wedges
 	job.flora = app.flora
@@ -524,13 +530,23 @@ voxel_finish :: proc(app: ^App) {
 			delete(app.est_text)
 			app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
 				total, hm.format_bytes(est_bytes, context.temp_allocator)))
+			// LOD / budget extras: appended only when active, so the line
+			// reads exactly as before for default settings.
+			lod_extra := ""
+			if app.pv.lod_pct > 0 {
+				lod_extra = fmt.tprintf(" · LOD %.0f%% cells", app.pv.lod_pct)
+			}
+			res_extra := ""
+			if app.pv.eff_w > 0 && (app.pv.eff_w != app.pv.full_w || app.pv.eff_h != app.pv.full_h) {
+				res_extra = fmt.tprintf(" · eff %dx%d", app.pv.eff_w, app.pv.eff_h)
+			}
 			delete(app.est_break)
 			if job.flora {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d · flora %d",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back, app.pv.est_flora))
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d · flora %d%s%s",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, app.pv.est_flora, res_extra, lod_extra))
 			} else {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back))
+				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s%s",
+					app.pv.est_top, app.pv.est_fill, app.pv.est_back, res_extra, lod_extra))
 			}
 			delete(app.stat_text)
 			app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",

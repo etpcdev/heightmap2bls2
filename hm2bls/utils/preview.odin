@@ -37,6 +37,12 @@ Preview :: struct {
 	header_bytes: int,
 	full_w:       int,
 	full_h:       int,
+	// Effective generation dims (budget may downscale the requested grid;
+	// equal to full_w/full_h when no budget is set) and the share of cells
+	// the LOD planner merged into multi-cell bricks (0 when LOD is off).
+	eff_w:        int,
+	eff_h:        int,
+	lod_pct:      f32,
 }
 
 preview_free :: proc(p: ^Preview) {
@@ -121,6 +127,12 @@ preview_compute :: proc(
 	use_cm_override := false,
 	cancel: ^bool = nil,
 	allocator := context.allocator,
+	// Adaptive multi-size LOD + brick-budget autopilot (both off by default:
+	// the estimate math below is then untouched). When either is on, the
+	// classic/Layered path gets an exact rebuild like ModTer Full: same
+	// budget search, same prepare, same merge count as generate.
+	lod := false,
+	budget := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
@@ -166,9 +178,9 @@ preview_compute :: proc(
 	// covers `scale` pixels per axis, so the load budget grows with
 	// scale^2 — still bounded so a coarse granularity never loads a huge
 	// image just to average it.
-	budget := min(PREVIEW_MAX_CELLS * scale * scale, 1024 * 1024)
-	if pw * ph > budget {
-		s := math.sqrt(f64(budget) / f64(pw * ph))
+	cell_budget := min(PREVIEW_MAX_CELLS * scale * scale, 1024 * 1024)
+	if pw * ph > cell_budget {
+		s := math.sqrt(f64(cell_budget) / f64(pw * ph))
 		pw = max(1, int(f64(pw) * s))
 		ph = max(1, int(f64(ph) * s))
 	}
@@ -603,6 +615,61 @@ preview_compute :: proc(
 		fill = max(0, est_classic - top)
 		est = top + fill + back
 	}
+	// --- classic LOD / brick-budget: exact mirror of generate --------------
+	// Same idea as Full's exact rebuild above: run the real prepare + merge
+	// count at the effective grid so the estimate equals the save exactly.
+	// Budget picks the effective dims with the same search generate uses;
+	// LOD then counts with the real planner. Off = nothing below changes.
+	eff_w, eff_h := fw, fh
+	lod_pct := f32(0)
+	if !is_full && (lod || budget > 0) && (fw * fh <= MAX_PIXELS || budget > 0) {
+		bp := Generate_Params{
+			hm_path       = hm_path,
+			cm_path       = cm_path,
+			cs_path       = cs_path,
+			target_w      = target_w,
+			target_l      = target_l,
+			max_z         = max_z,
+			step          = step,
+			bl_id         = bl_id,
+			do_ground     = do_ground,
+			do_gapfill    = do_gapfill,
+			do_optimize   = do_optimize,
+			preset        = preset,
+			write_owner   = write_owner,
+			modter_wedges = modter_wedges,
+			modter_size   = modter_size,
+			modter_gran   = modter_gran,
+			modter_smooth = modter_smooth,
+			print_name    = print_name,
+			hm_override   = hm_override,
+			use_hm_override = use_hm_override,
+			cm_override   = cm_override,
+			use_cm_override = use_cm_override,
+			lod           = lod,
+			budget        = budget,
+		}
+		if budget > 0 {
+			if choice, berr := budget_choose(bp, &cs, fw, fh); berr == "" {
+				eff_w, eff_h = choice.w, choice.h
+			}
+		}
+		if preview_cancelled(cancel) {
+			return {}, false
+		}
+		ec, ep, cerr, eok := classic_exact_count(bp, &cs, eff_w, eff_h, cancel)
+		if !eok && cerr == "cancelled" {
+			return {}, false
+		}
+		if eok {
+			est = ec.total
+			top = ec.columns
+			back = ec.back
+			fill = max(0, est - top - back)
+			lod_pct = ep
+		}
+	}
+
 	// Flora estimate (live preview): real biome_scatter over exact
 	// full-res heights, whole map when small else sampled windows
 	// extrapolated by area. Skipped entirely when flora is off (est_flora
@@ -692,5 +759,6 @@ preview_compute :: proc(
 		steep_drop = brick_h,
 		line_bytes = lb, header_bytes = hb,
 		full_w = fw, full_h = fh,
+		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
 	}, true
 }
