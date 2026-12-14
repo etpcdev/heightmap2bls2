@@ -267,6 +267,21 @@ App :: struct {
 	sel_h:          Selection, // Height-tab selection + float state
 	sel_c:          Selection, // Colour-tab selection (active source grid)
 
+	// stamp library (utils/stamp_library.odin; gui/stamp_library.odin)
+	stamp_open:        bool, // library modal visible
+	stamp_names:       [dynamic]string, // cached stamp stems (owned)
+	stamp_sel:         int, // selected list row
+	stamp_list_scroll: f32, // list scroll offset (px)
+	stamp_sel_stamp:   hm.Stamp, // loaded selected stamp (preview/details)
+	stamp_has_sel:     bool,
+	stamp_name_buf:    string, // shared name box (save + rename, owned)
+	stamp_name_cursor: int,
+	stamp_preview_tex: rl.Texture2D,
+	stamp_preview_key: string, // stamp name the preview texture belongs to (owned)
+	stamp_place_on:    bool, // anchor-placement mode active
+	stamp_place:       hm.Stamp, // loaded stamp armed for placement (owned)
+	stamp_place_name:  string, // name of the armed stamp (owned)
+
 	// canvas view state (session-local zoom/pan + height overlay; see
 	// canvas.odin). Deliberately never persisted: zoom is a per-session
 	// inspection aid, not a generation setting.
@@ -450,6 +465,8 @@ new_app :: proc() -> App {
 		app.update_open = true
 	}
 	preset_refresh_list(&app)
+	app.stamp_name_buf = strings.clone("stamp")
+	app.stamp_name_cursor = len(app.stamp_name_buf)
 	return app
 }
 
@@ -971,6 +988,8 @@ app_free :: proc(app: ^App) {
 		delete(app.img_brush_path)
 		app.img_brush_path = ""
 	}
+	// stamp library state + texture (gui/stamp_library.odin).
+	stamp_app_free(app)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -1151,6 +1170,11 @@ frame :: proc(app: ^App) {
 	if curve_pass {
 		curve_modal_capture(&ui)
 	}
+	// Stamp library modal (gui/stamp_library.odin): same capture contract.
+	stamp_pass := app.stamp_open
+	if stamp_pass {
+		stamp_modal_capture(&ui)
+	}
 
 	// First-boot update consent modal: same two-pass contract as Help and
 	// the highest priority input owner (it only exists before any answer).
@@ -1164,7 +1188,7 @@ frame :: proc(app: ^App) {
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open {
 		app.help_open = !app.help_open
 	}
 	if app.help_open {
@@ -1174,7 +1198,7 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.update_open
+	ui.modal = app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.stamp_open || app.update_open
 
 	// Esc closes the topmost thing: update consent, Help, the colourset /
 	// ramp / curve editors, a focused text/number box, dropdown, else editor.
@@ -1202,6 +1226,10 @@ frame :: proc(app: ^App) {
 				app.ui_focus = 0
 				num_cancel_session()
 			}
+		} else if app.stamp_open {
+			if app.ui_focus == 0 {
+				stamp_modal_close(app, &ui)
+			}
 		} else if app.ui_focus != 0 {
 			// consumed by the focused box
 		} else if app.preset_menu_open {
@@ -1217,7 +1245,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -1231,7 +1259,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -1817,6 +1845,18 @@ frame :: proc(app: ^App) {
 		curve_modal_panel(&eui, app)
 		ui.focus = eui.focus
 	}
+	// Stamp library modal: deferred pass with captured mouse edges.
+	if app.stamp_open && stamp_pass {
+		eui := ui
+		eui.mouse_pos = _stamp_mouse
+		eui.mouse_clicked = _stamp_clicked
+		eui.mouse_released = _stamp_released
+		eui.mouse_down = _stamp_down
+		eui.modal = false
+		eui.clip_on = false
+		stamp_modal_panel(&eui, app)
+		ui.focus = eui.focus
+	}
 	// Consent modal draws above everything (it only exists until answered).
 	if app.update_open {
 		hui := ui
@@ -1843,7 +1883,7 @@ tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.update_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.stamp_open || app.update_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)

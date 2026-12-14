@@ -314,6 +314,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
 	fmt.println("  hm2bls-cli addoncheck [--root DIR] [--cs FILE --out FILE] [--preset NAME] [--selftest]")
+	fmt.println("  hm2bls-cli stampcheck (named stamp library round-trip/paste proofs)")
 	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
 	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
 	fmt.println("  hm2bls-cli --version")
@@ -1183,6 +1184,10 @@ main :: proc() {
 	case "addoncheck":
 		// P3 add-on dependency check + fake-root selftest (see addoncheck.odin).
 		os.exit(run_addoncheck(rest))
+	case "stampcheck":
+		// P3 stamp library proofs: persistence round-trip, paste bounds,
+		// determinism, cross-map reuse.
+		os.exit(run_stampcheck())
 	case "materialcheck":
 		// Auto-material rule table + synthetic-field proofs (see
 		// materialcheck.odin). Optional --cs colorset, --out showcase PNG.

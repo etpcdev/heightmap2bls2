@@ -34,6 +34,15 @@ presets_dir :: proc(allocator := context.allocator) -> string {
 	return p
 }
 
+// stamps_dir is the named-stamp library folder inside the presets folder
+// (see utils/stamp_library.odin). Respects $HM2BLS_PRESETS_DIR through
+// presets_dir, so headless tests and portable installs stay isolated.
+stamps_dir :: proc(allocator := context.allocator) -> string {
+	base := presets_dir(context.temp_allocator)
+	p, _ := filepath.join({base, "stamps"}, allocator)
+	return p
+}
+
 // default_out_path is the GUI's factory output: <Documents>/hm2bls2/map.bls.
 // The output field stays fully editable; this is only the starting value.
 default_out_path :: proc(allocator := context.allocator) -> string {

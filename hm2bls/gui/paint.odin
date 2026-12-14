@@ -525,6 +525,12 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 	sel_track_cursor(ui, r, &app.cm_img, .Colour, app.cv_cm)
+	// Stamp placement armed: canvas clicks paste the armed stamp at the
+	// anchor instead of painting/selecting.
+	if app.stamp_place_on {
+		stamp_canvas_handle(ui, app, r, .Colour)
+		return
+	}
 	// Selection tool armed: canvas drags select/move instead of painting.
 	// First (brush Size/Str boxes must not gate selection).
 	if app.sel_c.armed {
@@ -1815,6 +1821,12 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 	sel_track_cursor(ui, r, &app.hm_img, .Height, app.cv_hm)
+	// Stamp placement armed: canvas clicks paste the armed stamp at the
+	// anchor instead of painting/selecting.
+	if app.stamp_place_on {
+		stamp_canvas_handle(ui, app, r, .Height)
+		return
+	}
 	// Selection tool armed: canvas drags select/move instead of brush
 	// stamps. First (brush Size/Str boxes must not gate selection).
 	if app.sel_h.armed {
@@ -1948,6 +1960,9 @@ paint_canvas :: proc(app: ^App, r: Rect) {
 	fh := int(math.floor(f32(app.hm_img.height) * scale))
 	rl.DrawRectangleLines(c.int(ox), c.int(oy), c.int(fw), c.int(fh), col_border)
 	sel_overlay(app, &app.hm_img, r, &app.sel_h, sel_h_drag, app.cv_hm)
+	if app.stamp_place_on {
+		stamp_place_overlay(&app.hm_img, r, app.cv_hm, &app.stamp_place, true)
+	}
 	canvas_clip_end()
 }
 
@@ -1955,6 +1970,10 @@ paint_canvas :: proc(app: ^App, r: Rect) {
 // the canvas (radius = brush size in image px, scaled to screen).
 paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.hm_img.rgba == nil {
+		return
+	}
+	// Stamp placement armed: footprint overlay is drawn by paint_canvas.
+	if app.stamp_place_on {
 		return
 	}
 	// Selection tool armed: no brush ring (drags select, not paint).
@@ -2004,6 +2023,9 @@ bm_canvas :: proc(app: ^App, r: Rect) {
 	if app.colour_source == .Biome {
 		sel_overlay(app, &app.bm_img, r, &app.sel_c, sel_c_drag, app.cv_bm)
 	}
+	if app.stamp_place_on {
+		stamp_place_overlay(&app.bm_img, r, app.cv_bm, &app.stamp_place, false)
+	}
 	canvas_clip_end()
 }
 
@@ -2025,12 +2047,18 @@ biome_canvas :: proc(app: ^App, r: Rect) {
 	if app.colour_source == .File {
 		sel_overlay(app, &app.cm_img, r, &app.sel_c, sel_c_drag, app.cv_cm)
 	}
+	if app.stamp_place_on {
+		stamp_place_overlay(&app.cm_img, r, app.cv_cm, &app.stamp_place, false)
+	}
 	canvas_clip_end()
 }
 
 // biome_cursor_overlay draws the brush ring for the colour canvas.
 biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.cm_img.rgba == nil {
+		return
+	}
+	if app.stamp_place_on {
 		return
 	}
 	// Selection tool armed: no brush ring (drags select, not paint).
@@ -2487,6 +2515,16 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 	}
 	yy += 30
 
+	// Stamp library row: capture the active selection or open the library.
+	stamp_w := (r.w - 16 - 8) / 2
+	if button(ui, Rect{x = r.x + 8, y = yy, w = stamp_w, h = 24}, "Save as stamp...", col_field_bg, col_text) {
+		stamp_modal_open(app, ui, true)
+	}
+	if button(ui, Rect{x = r.x + 8 + stamp_w + 8, y = yy, w = stamp_w, h = 24}, "Stamps...", col_field_bg, col_text) {
+		stamp_modal_open(app, ui, false)
+	}
+	yy += 30
+
 	// Status line: selection WxH + float size/offset.
 	found, x0, y0, x1, y1 := sel_mask_bbox(s)
 	if s.floating {
@@ -2503,7 +2541,11 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		draw_label("no selection", r.x + 8, yy, col_text_dim)
 	}
 	yy += 20
-	draw_label("V move - M box - L lasso - Enter stamp - arrows nudge", r.x + 8, yy, col_text_dim)
+	if app.stamp_place_on {
+		draw_label_fit(fmt.tprintf("placing '%s' - click canvas anchor, Esc cancels", app.stamp_place_name), r.x + 8, yy, r.w - 16, col_warn)
+	} else {
+		draw_label_fit("V move - M box - L lasso - Enter stamp - arrows nudge", r.x + 8, yy, r.w - 16, col_text_dim)
+	}
 	yy += 16
 	return yy
 }
@@ -2848,6 +2890,12 @@ sel_esc_handle :: proc(app: ^App) {
 	if !was_open || app.paint_open {
 		return
 	}
+	if app.stamp_place_on {
+		stamp_cancel_place(app)
+		paint_set_open(app, true)
+		sel_prev_open = true
+		return
+	}
 	tt := [2]Sel_Target{.Height, .Colour}
 	if app.paint_target != .Height {
 		tt[0], tt[1] = tt[1], tt[0]
@@ -3139,8 +3187,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		// and canvas are static below with exact reserves, so nothing
 		// moves and the canvas can never leave the window.
 		bavail := r.y + r.h - 8 - y
-		// Static stack below folders: select 236 + armed line 20.
-		y = biome_folders(ui, app, r, y, max(100, bavail - 256 - SEL_CANVAS_RESERVE))
+		// Static stack below folders: select 266 + armed line 20.
+		y = biome_folders(ui, app, r, y, max(100, bavail - 286 - SEL_CANVAS_RESERVE))
 		y += 5 // breathing room between the folder scroll and the tools
 		y = sel_tool_block(ui, app, r, y, .Colour)
 		draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
@@ -3152,8 +3200,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		canvas_nav_handle(ui, app, .Colour_Biome, canvas)
 		bm_canvas(app, canvas)
-		// Armed: drags on the Biome layer select/move instead of painting.
-		if app.sel_c.armed {
+		// Armed: drags on the Biome layer select/move instead of painting;
+		// stamp placement takes precedence and pastes on click.
+		if app.stamp_place_on {
+			stamp_canvas_handle(ui, app, canvas, .Colour)
+		} else if app.sel_c.armed {
 			sel_canvas_handle(ui, app, canvas, .Colour, app.cv_bm)
 		}
 		return
@@ -3181,8 +3232,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	// block and canvas are static below with exact reserves, so nothing
 	// moves and the canvas can never leave the window.
 	favail := r.y + r.h - 8 - y
-	// Static stack below folders: undo 30 + hint 20 + armed 20 + select 252.
-	y = biome_folders(ui, app, r, y, max(100, favail - 322 - SEL_CANVAS_RESERVE))
+	// Static stack below folders: undo 30 + hint 20 + armed 20 + select 282.
+	y = biome_folders(ui, app, r, y, max(100, favail - 352 - SEL_CANVAS_RESERVE))
 	y += 5 // breathing room between the folder scroll and Undo row
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
