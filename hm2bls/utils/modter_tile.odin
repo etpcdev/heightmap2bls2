@@ -273,7 +273,7 @@ modter_smooth_valid :: proc(passes: int) -> int {
 // the field came from: `delete` always frees through the default allocator,
 // so pairing it with a temp-allocated field crashed (preview parity harness,
 // first non-zero pass).
-modter_smooth_heights :: proc(hf: []f32, w, h, passes: int) {
+modter_smooth_heights :: proc(hf: []f32, w, h, passes: int, cancel: ^bool = nil) {
 	if passes <= 0 || w <= 0 || h <= 0 || len(hf) != w * h {
 		return
 	}
@@ -281,6 +281,9 @@ modter_smooth_heights :: proc(hf: []f32, w, h, passes: int) {
 	defer delete(tmp)
 	for _ in 0 ..< passes {
 		for row in 0 ..< h {
+			if cancel != nil && row % 64 == 0 && sync.atomic_load(cancel) {
+				return
+			}
 			y0 := max(0, row - 1)
 			y1 := min(h - 1, row + 1)
 			for col in 0 ..< w {
@@ -320,11 +323,15 @@ modter_prepare_heights :: proc(
 	gran: int,
 	smooth: int = 0,
 	allocator := context.allocator,
+	cancel: ^bool = nil,
 ) -> []int {
 	if max_z > 0 {
 		resize_z_f32(hf, max_z)
 	}
-	modter_smooth_heights(hf, w, h, modter_smooth_valid(smooth))
+	modter_smooth_heights(hf, w, h, modter_smooth_valid(smooth), cancel)
+	if cancel != nil && sync.atomic_load(cancel) {
+		return nil
+	}
 	clamp_step_f32(hf, f32(MODTER_QUANTUM))
 	ground_heights_f32(hf)
 	lift := f32(modter_gran_lift(gran))

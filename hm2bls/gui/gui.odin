@@ -46,6 +46,11 @@ ID_RAMP_R   :: 50 // colour-ramp editor channel boxes
 ID_RAMP_G   :: 51
 ID_RAMP_B   :: 52
 ID_PRESET   :: 22
+// Precise-crop region fields in the 3D pane header (x/y/w/h, game cells).
+ID_CROP_X   :: 50
+ID_CROP_Y   :: 51
+ID_CROP_W   :: 52
+ID_CROP_H   :: 53
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
 ID_ARM_PRESET_DEL :: 30
@@ -189,6 +194,13 @@ App :: struct {
 	pv_span:      f32, // max horizontal world extent (drives custom far plane)
 	pv_cam_set:   bool,
 	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
+	// Precise crop preview (session-local view mode; see utils/crop.odin):
+	// region coords are generation-grid cells (game orientation).
+	pv_crop:      bool,
+	pv_crop_x:    int,
+	pv_crop_y:    int,
+	pv_crop_w:    int,
+	pv_crop_h:    int,
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	font:         rl.Font, // system monospace (see font.odin; ok=false = default)
 	font_ok:      bool,
@@ -413,6 +425,8 @@ new_app :: proc() -> App {
 		proc_mask = .None,
 		folio_open = {true, true, true},
 		pv_shade = true,
+		pv_crop_w = 64,
+		pv_crop_h = 64,
 		pv_show_pal = true,
 		pal_dom = {-1, -1, -1},
 		pv_yaw = -0.8,
@@ -1896,7 +1910,7 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
+	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -1905,6 +1919,11 @@ preview_key :: proc(app: ^App) -> string {
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint,
 		int(app.gen_colour), app.lod, app.budget)
+	if app.pv_crop {
+		return fmt.tprintf("%s|crop:%d|%d,%d,%d,%d",
+			base, int(app.preset), app.pv_crop_x, app.pv_crop_y, app.pv_crop_w, app.pv_crop_h)
+	}
+	return base
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -2210,7 +2229,7 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	}
 	// Fresh preview estimate only (stale/absent skips: the pipeline
 	// guard still refuses mid-run, same as before).
-	if !app.pv_busy && app.pv_built_key == app.pv_key && app.pv.est_bricks > hm.MAX_BRICKS {
+	if !app.pv_busy && app.pv_built_key == app.pv_key && !app.pv.precise && app.pv.est_bricks > hm.MAX_BRICKS {
 		return strings.clone(fmt.tprintf("too many bricks (est. %d, limit %d): shrink Width/Height",
 			app.pv.est_bricks, hm.MAX_BRICKS)), false
 	}
