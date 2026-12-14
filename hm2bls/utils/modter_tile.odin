@@ -663,12 +663,62 @@ modter_tile :: proc(
 		}
 	}
 
-	// --- pass 5: merge uniform SLOPE planes. A k x k block where every cell
-	// is a ramp of the same direction and the surface is a single plane (equal
-	// heights along the slope, one drop per cell across it) becomes one ramp of
-	// size k*gran, when that size ships a class with the block's total rise.
+	// --- pass 5: merge uniform SLOPE planes. A k x k block of unclaimed cells
+	// whose surface is one axis-aligned plane (heights[i] == heights[first] -
+	// drop*u, a constant `drop` per cell) becomes one ramp of size k*gran,
+	// when that size ships a class whose rise equals the block's total drop
+	// k*drop. The fit is by HEIGHTS, so it merges both cells the base pass
+	// already turned into ramps and cube cells whose base-size drop has no
+	// class at the base size: at gran 4 a 20-plate drop is a 4x "no class"
+	// cube, while a 2-cell block of it is an 8x Ramp Steep (rise 40) — the
+	// steep hillside read that used to be cube stair-steps. A mixed block
+	// (cube and ramp cells on one plane) merges too; a block with any corner
+	// or wedge cell keeps the base pieces.
 	// The landing ring must sit at or above the toe plane: a lower landing
-	// would open a slit under the toe edge.
+	// would open a slit under the toe edge; the flank ring must reach the toe
+	// as well (the ramp's flank faces span toe..top).
+	//
+	// fit_plane derives the fall direction and the per-cell drop from the k x k
+	// block itself, accepting a direction only when every cell is exactly on
+	// that plane with a strictly positive drop. A non-planar block (a real
+	// corner, a ridge, lateral noise) is rejected, so the emitted ramp's
+	// surface is the block's surface by construction.
+	fit_plane :: proc(heights: []int, w, k, col, row: int) -> (a, drop: int, ok: bool) {
+		h0 := heights[row*w+col]
+		for dir in 0 ..< 4 {
+			dx, dy := modter_ramp_dir(dir)
+			d, found, valid := 0, false, true
+			for dr in 0 ..< k {
+				if !valid {
+					break
+				}
+				for dc in 0 ..< k {
+					u := dr*dy + dc*dx
+					if u == 0 {
+						continue
+					}
+					diff := h0 - heights[(row+dr)*w+(col+dc)]
+					if diff % u != 0 {
+						valid = false
+						break
+					}
+					di := diff / u
+					if found {
+						if di != d {
+							valid = false
+							break
+						}
+					} else {
+						d, found = di, true
+					}
+				}
+			}
+			if valid && found && d > 0 {
+				return dir, d, true
+			}
+		}
+		return 0, 0, false
+	}
 	for k := 16; k >= 2; k >>= 1 {
 		size := k * g
 		if size > MODTER_MAX_SIZE {
@@ -680,18 +730,20 @@ modter_tile :: proc(
 			}
 			for col := 0; col + k <= w; col += k {
 				first := row*w + col
-				if owner[first] != 0 || kind[first] != MT_RAMP {
+				if owner[first] != 0 {
 					continue
 				}
-				a := angle[first]
+				if kind[first] != MT_RAMP && kind[first] != MT_CUBE {
+					continue
+				}
+				a, drop, plane_ok := fit_plane(heights, w, k, col, row)
+				if !plane_ok {
+					continue
+				}
 				dx, dy := modter_ramp_dir(a)
-				drop := modter_corner_rise(g, cls[first])
-				if drop <= 0 {
-					continue
-				}
-				// Every cell must be the same ramp (kind, direction, class,
-				// colour) and the heights must form a single plane along the
-				// fall direction with one `drop` per cell.
+				// Every cell must be unclaimed, a cube or ramp, the same
+				// colour, and on the plane. The height test is the fit's,
+				// restated here so a later pass cannot desync it.
 				ok := true
 				for dr in 0 ..< k {
 					if !ok {
@@ -699,8 +751,8 @@ modter_tile :: proc(
 					}
 					for dc in 0 ..< k {
 						i := (row+dr)*w + (col+dc)
-						if owner[i] != 0 || kind[i] != MT_RAMP || angle[i] != a ||
-							cls[i] != cls[first] || colours[i] != colours[first] {
+						if owner[i] != 0 || colours[i] != colours[first] ||
+							(kind[i] != MT_RAMP && kind[i] != MT_CUBE) {
 							ok = false
 							break
 						}
@@ -786,6 +838,13 @@ modter_tile :: proc(
 					pbot = toe,
 					color = colours[first],
 				})
+				// The whole block is sloped now: keep the per-cell kind (the
+				// flora slope mask) truthful for cells that came in as cubes.
+				for dr in 0 ..< k {
+					for dc in 0 ..< k {
+						kind[(row+dr)*w+(col+dc)] = MT_RAMP
+					}
+				}
 			}
 		}
 	}
