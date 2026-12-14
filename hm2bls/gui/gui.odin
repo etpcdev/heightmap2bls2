@@ -117,6 +117,10 @@ App :: struct {
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
+	perceptual_colour: bool, // CIELAB nearest colour mapping
+	colour_dither:     bool, // ordered Bayer dither
+	hillshade:         bool, // baked hillshade
+	slope_tint:        bool, // altitude/slope tint
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
@@ -385,6 +389,10 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
+	app.perceptual_colour = false
+	app.colour_dither = false
+	app.hillshade = false
+	app.slope_tint = false
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -453,6 +461,10 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		pv_shade = app.pv_shade,
 		flora = app.flora,
 		flora_density = app.flora_density,
+		perceptual_colour = app.perceptual_colour,
+		colour_dither = app.colour_dither,
+		hillshade = app.hillshade,
+		slope_tint = app.slope_tint,
 		last_out_ns = app.gen_wrote_ns,
 	}
 }
@@ -500,6 +512,10 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.optimize = s.optimize
 	app.write_owner = s.write_owner
 	app.flora = s.flora
+	app.perceptual_colour = s.perceptual_colour
+	app.colour_dither = s.colour_dither
+	app.hillshade = s.hillshade
+	app.slope_tint = s.slope_tint
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		app.flora_density = s.flora_density
 	} else {
@@ -1224,6 +1240,14 @@ frame :: proc(app: ^App) {
 	}
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Perceptual colour (CIELAB nearest)", &app.perceptual_colour)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (ordered Bayer 8x8)", &app.colour_dither)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Baked hillshade (NW light + AO)", &app.hillshade)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slope tint (green/rock/snow)", &app.slope_tint)
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
@@ -1627,13 +1651,14 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
-		app.flora, app.flora_density, app.biome_idx, app.proc_seed)
+		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
+		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at

@@ -103,6 +103,10 @@ Voxel_Job :: struct {
 	flora_density: int, // flora thinning percent 1..100
 	flora_biome:   int, // theme index, same IDs as the scatter biomes
 	flora_seed:    u64, // scatter seed derived from the proc seed
+	perceptual_colour: bool, // colour feature toggles (mirror App)
+	colour_dither:     bool,
+	hillshade:         bool,
+	slope_tint:        bool,
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -355,6 +359,7 @@ voxel_worker :: proc(data: rawptr) {
 		ov, job.use_hm_override,
 		cmov, job.use_cm_override,
 		&job.cancel,
+		job.perceptual_colour, job.colour_dither, job.hillshade, job.slope_tint,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -441,6 +446,10 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.flora_density = app.flora_density
 	job.flora_biome = app.biome_idx
 	job.flora_seed = hm.flora_seed(app.proc_seed)
+	job.perceptual_colour = app.perceptual_colour
+	job.colour_dither = app.colour_dither
+	job.hillshade = app.hillshade
+	job.slope_tint = app.slope_tint
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade
