@@ -47,8 +47,6 @@ ID_RAMP_R   :: 50 // colour-ramp editor channel boxes
 ID_RAMP_G   :: 51
 ID_RAMP_B   :: 52
 ID_PRESET   :: 22
-ID_SIGN_PRINT :: 23
-ID_SIGN_COUNT :: 24
 ID_REPORT_PATH :: 25
 ID_WATER_MAIN :: 60 // water level slider/number on the main panel
 ID_WATER_MAKE :: 61 // ... and on the Make tab (same App state)
@@ -143,13 +141,9 @@ App :: struct {
 	lod:         bool, // adaptive multi-size LOD (classic presets)
 	budget:      int, // brick-budget autopilot target (0 = off)
 	no_collide_flora: bool, // flora/decor bricks emit collision 0
-	signs:      bool, // print-text signposts
-	sign_print: string, // sign print texture token
-	sign_cursor: int,
-	sign_count: int, // landmark sign count
-	report_json: bool, // report card JSON next to save
-	report_html: bool, // report card HTML next to save
-	report_path: string, // report base path ("" = next to save)
+	report_json: bool, // report card JSON next to save (Help > Debug)
+	report_html: bool, // report card HTML next to save (Help > Debug)
+	report_path: string, // report base path ("" = next to save; Help > Debug)
 	report_cursor: int,
 	thumbnail: bool, // auto thumbnail PNG next to save
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
@@ -558,8 +552,6 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.lod = false
 	app.budget = 0
 	app.no_collide_flora = false
-	app.signs = false
-	app.sign_count = hm.SIGN_COUNT_DEF
 	app.report_json = false
 	app.report_html = false
 	app.thumbnail = false
@@ -600,9 +592,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
-	app.sign_print = strings.clone(hm.SIGN_PRINT_DEF)
-	app.sign_cursor = len(app.sign_print)
 	app.report_path = "" // blank = derive next to the save
+	app.report_cursor = 0
 	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
 	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
@@ -627,9 +618,6 @@ settings_free_strings :: proc(app: ^App) {
 	if len(app.print_name) > 0 {
 		delete(app.print_name)
 	}
-	if len(app.sign_print) > 0 {
-		delete(app.sign_print)
-	}
 	if len(app.report_path) > 0 {
 		delete(app.report_path)
 	}
@@ -638,7 +626,6 @@ settings_free_strings :: proc(app: ^App) {
 	app.cs_path = ""
 	app.out_path = ""
 	app.print_name = ""
-	app.sign_print = ""
 	app.report_path = ""
 }
 
@@ -662,9 +649,6 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		lod = app.lod,
 		budget = app.budget,
 		no_collide_flora = app.no_collide_flora,
-		signs = app.signs,
-		sign_print = app.sign_print,
-		sign_count = app.sign_count,
 		report_json = app.report_json,
 		report_html = app.report_html,
 		report_path = app.report_path,
@@ -745,18 +729,6 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.lod = s.lod
 	app.budget = max(s.budget, 0)
 	app.no_collide_flora = s.no_collide_flora
-	app.signs = s.signs
-	if len(s.sign_print) > 0 {
-		app.sign_print = strings.clone(s.sign_print)
-	} else {
-		app.sign_print = strings.clone(hm.SIGN_PRINT_DEF)
-	}
-	app.sign_cursor = len(app.sign_print)
-	if s.sign_count > 0 {
-		app.sign_count = clamp(s.sign_count, 1, hm.SIGN_COUNT_MAX)
-	} else {
-		app.sign_count = hm.SIGN_COUNT_DEF
-	}
 	app.report_json = s.report_json
 	app.report_html = s.report_html
 	app.report_path = strings.clone(s.report_path)
@@ -1338,7 +1310,12 @@ frame :: proc(app: ^App) {
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
 	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open {
+		was_open := app.help_open
 		app.help_open = !app.help_open
+		if was_open && app.ui_focus == ID_REPORT_PATH {
+			ui.focus = 0
+			app.ui_focus = 0
+		}
 	}
 	if app.help_open {
 		help_panel(&ui, app, true)
@@ -1383,7 +1360,19 @@ frame :: proc(app: ^App) {
 			// The modal's input pass already turned this into "No thanks";
 			// never fall through to closing the paint editor as well.
 		} else if app.help_open {
-			app.help_open = false
+			// A focused Debug report-path box eats the first Esc (the Help
+			// interactive pass already unfocused it); with nothing focused
+			// the modal closes.
+			if app.help_sel == int(Help_Section.Debug) && app.ui_focus == ID_REPORT_PATH {
+				ui.focus = 0
+				app.ui_focus = 0
+			} else {
+				app.help_open = false
+				if app.ui_focus == ID_REPORT_PATH {
+					ui.focus = 0
+					app.ui_focus = 0
+				}
+			}
 		} else if app.cs_edit_open {
 			// A focused box eats the first Esc (restores its value);
 			// with nothing focused the modal closes.
@@ -1719,48 +1708,9 @@ frame :: proc(app: ^App) {
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (blue-noise threshold)", &app.colour_dither,
 		tip = "Blue-noise threshold dither between the two nearest palette slots to soften colour banding.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Signs (print signposts at peaks)", &app.signs,
-		tip = "Place brick-built print-text signposts on terrain peaks/landmarks.")
-	row.y += ROW_CHECK
-	if app.signs {
-		draw_label("Sign print (e.g. Letters/A)", row.x, row.y, col_text_dim)
-		tip_rect(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 16},
-			"Print texture used for generated signposts (e.g. Letters/A).")
-		row.y += 18
-		sign_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-		_ = text_box(&ui, ID_SIGN_PRINT, sign_box, &app.sign_print, &app.sign_cursor,
-			tip = "Print texture used for generated signposts (e.g. Letters/A).")
-		row.y += ROW_BOX_NEXT
-		row.y += 18
-		num_row(&ui, "Sign count (landmarks)", &app.sign_count, ID_SIGN_COUNT, row,
-			tip = "Maximum number of signpost landmarks to place at peaks.")
-		if app.sign_count < 1 {
-			app.sign_count = 1
-		}
-		if app.sign_count > hm.SIGN_COUNT_MAX {
-			app.sign_count = hm.SIGN_COUNT_MAX
-		}
-		row.y += ROW_BOX_NEXT
-	}
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (JSON next to save)", &app.report_json,
-		tip = "Write a JSON generation report card next to the save (settings, stats, timings).")
-	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (HTML)", &app.report_html,
-		tip = "Write a viewable HTML generation report card next to the save.")
-	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Auto thumbnail (.png next to save)", &app.thumbnail,
 		tip = "Write a deterministic PNG thumbnail of the generated map next to the save.")
 	row.y += ROW_CHECK
-	if app.report_json || app.report_html {
-		draw_label("Report path (blank = next to save)", row.x, row.y, col_text_dim)
-		tip_rect(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 16},
-			"Base path for report card files; blank derives it next to the save.")
-		row.y += 18
-		rep_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-		_ = text_box(&ui, ID_REPORT_PATH, rep_box, &app.report_path, &app.report_cursor,
-			tip = "Base path for report card files; blank derives it next to the save.")
-		row.y += ROW_BOX_NEXT
-	}
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Playability (carve stair route + cliff report)", &app.playable,
 		tip = "Playability pass: carve a walkable stair/ramp route to peaks and report cliffs.")
 	row.y += ROW_CHECK

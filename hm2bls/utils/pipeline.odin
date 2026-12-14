@@ -153,15 +153,6 @@ Generate_Params :: struct {
 	// collision 0 so players walk through them; terrain bricks stay solid.
 	// Off = legacy output byte-identical.
 	no_collide_flora: bool,
-	// Print-text signs (utils/signs.odin): place brick-built signposts with
-	// the chosen print texture token at terrain peaks, or at one chosen
-	// source-image location. Off = no sign bricks (byte-identical output).
-	signs:         bool,
-	sign_print:    string, // print texture token (default "Letters/A")
-	sign_count:    int, // landmark sign count (default 3; clamped 1..64)
-	sign_at_set:   bool, // chosen location mode (exactly one sign)
-	sign_at_x:     int, // source-image column
-	sign_at_y:     int, // source-image row
 	// Generation report card (utils/report.odin): optional JSON/HTML report
 	// derived from the emitted brick lines, written after the save. Off =
 	// no extra files, save bytes unchanged.
@@ -757,23 +748,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			p.print_name,
 		), false
 	}
-	if p.signs {
-		if len(p.sign_print) == 0 || !print_name_valid(p.sign_print) {
-			return fmt.tprintf(
-				"invalid sign print name '%s': must be one word without quotes or control characters",
-				p.sign_print,
-			), false
-		}
-		if p.sign_at_set && (p.sign_at_x < 0 || p.sign_at_y < 0 || p.sign_at_x >= w || p.sign_at_y >= h) {
-			return fmt.tprintf(
-				"invalid sign location (%d,%d): outside the %dx%d grid",
-				p.sign_at_x,
-				p.sign_at_y,
-				w,
-				h,
-			), false
-		}
-	}
 	// --- generation grid ---
 	// Ownership: `indices`/`heights`/`stacks` are always the generation grid
 	// and are freed by the function-scope defer below. The Full tiler
@@ -1227,12 +1201,12 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// Full scatters over the tiler's CELL grid (shape_x = granularity), so the
 	// world rectangle stays pixel-count * 4 studs at every granularity; the
 	// slope mask is the plan's per-cell kind (non-cube = sloped).
-	// Shared by flora, river reeds and print signs (signs skip sloped cells).
+	// Shared by flora and river reeds.
 	reeds_n := 0
 	reeds_viol := 0
 	need_reeds := p.rivers && river_bank != nil && hydro_rivers > 0
 	sloped: []bool
-	if p.flora || p.signs || need_reeds {
+	if p.flora || need_reeds {
 		if is_full {
 			sloped = make([]bool, gw * gh)
 			modter_plan_sloped(&plan, sloped)
@@ -1246,82 +1220,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	defer if sloped != nil {
 		delete(sloped)
 	}
-	// Sign placements are planned before flora/reeds so their brick footprints
-	// can be reserved in the shared occupancy (no plant or reed grows through
-	// a signpost).
-	sign_ctx: Sign_Ctx
-	sign_placements: [dynamic]Sign_Placement
-	defer delete(sign_placements)
-	if p.signs {
-		scale := 1
-		if is_full {
-			scale = modter_gran_scale(full_gran)
-		}
-		scell := p.modter_size
-		if is_full {
-			scell = full_gran
-		}
-		sshape_x, sshape_z, sis_full := flora_shapes(p.preset, scell)
-		sign_ctx = Sign_Ctx{
-			heights = heights,
-			indices = indices,
-			w = gw,
-			h = gh,
-			src_w = w,
-			src_h = h,
-			cell_scale = scale,
-			shape_x = sshape_x,
-			shape_z = sshape_z,
-			is_full = sis_full,
-			sloped = sloped,
-			cs = &cs,
-			bl_id = p.bl_id,
-			write_owner = p.write_owner,
-			print_name = p.sign_print,
-			count = p.sign_count,
-			at_set = p.sign_at_set,
-			at_x = p.sign_at_x,
-			at_y = p.sign_at_y,
-			no_collide = p.no_collide_flora,
-		}
-		sign_placements = signs_plan(sign_ctx)
-	}
-	sign_blocks: [dynamic]Flora_Block
-	defer delete(sign_blocks)
-	if (p.flora || need_reeds) && len(sign_placements) > 0 {
-		for pl in sign_placements {
-			append(&sign_blocks, Flora_Block{x = i32(pl.px), y = i32(pl.py), z = i32(pl.top), sx = 1, sy = 1, sz = SIGN_POST_Z})
-			append(
-				&sign_blocks,
-				Flora_Block{
-					x = i32(pl.px),
-					y = i32(pl.py),
-					z = i32(pl.top + SIGN_POST_Z),
-					sx = 1,
-					sy = 1,
-					sz = SIGN_PRINT_Z,
-				},
-			)
-		}
-	}
 	flora_n := 0
 	flora_viol := 0
 	flora_note := ""
 	if p.flora || need_reeds {
-		// Shared occupancy: sign footprints first, then river reeds, then the
-		// biome scatter reads the same occupancy so none of them overlap.
+		// Shared occupancy: river reeds first, then the biome scatter reads the
+		// same occupancy so none of them overlap.
 		occ: a2b.Occupancy
 		a2b.occupancy_init(&occ)
 		defer a2b.occupancy_destroy(&occ)
-		for bl in sign_blocks {
-			for z in 0 ..< bl.sz {
-				for y in 0 ..< bl.sy {
-					for x in 0 ..< bl.sx {
-						occ.cells[a2b.Cell{bl.x + x, bl.y + y, bl.z + z}] = {}
-					}
-				}
-			}
-		}
 		fcell := p.modter_size
 		if is_full {
 			fcell = full_gran
@@ -1367,7 +1274,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				seed = p.flora_seed,
 				density = clamp(p.flora_density, 0.01, 1),
 				no_collide = p.no_collide_flora,
-				blocked = sign_blocks[:],
 				water_level = p.water_level,
 				surface_violations = &violations,
 				occupied = &occ,
@@ -1385,13 +1291,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				)
 			}
 		}
-	}
-
-	// --- print-text signs (optional; after flora so the save order is stable) ---
-	sign_n := 0
-	if p.signs {
-		sign_n = signs_emit_placed(&bb, sign_ctx, sign_placements[:])
-		brick_count += sign_n
 	}
 
 	if gen_cancelled(p) {
@@ -1439,9 +1338,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			biomes,
 			pitch_x,
 			pitch_y,
-			brick_count - flora_n - reeds_n - sign_n,
+			brick_count - flora_n - reeds_n,
 			flora_n + reeds_n,
-			sign_n,
 			times,
 			context.temp_allocator,
 		)
@@ -1501,10 +1399,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			reeds_viol,
 		)
 	}
-	sign_note := ""
-	if p.signs {
-		sign_note = fmt.tprintf(" (signs %d)", sign_n)
-	}
 	lod_note := ""
 	if lod_on && p.budget <= 0 {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
@@ -1517,7 +1411,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		p.play_out^ = play_report
 	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1525,7 +1419,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		budget_note,
 		lod_note,
 		flora_note,
-		sign_note,
 		report_note,
 		thumb_note,
 		play_note,

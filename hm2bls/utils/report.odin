@@ -35,7 +35,6 @@ Report_Stats :: struct {
 	biome_counts: [BIOME_COUNT]int,
 	terrain_bricks: int,
 	flora_bricks: int, // includes river reeds (see reeds_bricks)
-	sign_bricks:  int,
 	reeds_bricks: int, // subset of flora_bricks from river banks
 	river_cells:  int,
 	flooded_cells: int,
@@ -144,7 +143,7 @@ report_analyze :: proc(
 	w, h, base_theme: int,
 	biomes: []u8,
 	pitch_x, pitch_y: f32,
-	terrain_bricks, flora_bricks, sign_bricks: int,
+	terrain_bricks, flora_bricks: int,
 	times: Gen_Times,
 	allocator := context.allocator,
 ) -> Report_Stats {
@@ -155,7 +154,6 @@ report_analyze :: proc(
 		biome_theme = clamp(base_theme, 0, BIOME_COUNT - 1),
 		terrain_bricks = terrain_bricks,
 		flora_bricks = flora_bricks,
-		sign_bricks = sign_bricks,
 		grid_w = w,
 		grid_h = h,
 		times = times,
@@ -298,8 +296,6 @@ report_write_json :: proc(path: string, st: ^Report_Stats) -> bool {
 	fmt.sbprintf(&b, "%d", st.terrain_bricks)
 	strings.write_string(&b, ", \"flora\": ")
 	fmt.sbprintf(&b, "%d", st.flora_bricks)
-	strings.write_string(&b, ", \"signs\": ")
-	fmt.sbprintf(&b, "%d", st.sign_bricks)
 	strings.write_string(&b, "},\n")
 	if st.reeds_bricks > 0 || st.river_cells > 0 || st.flooded_cells > 0 {
 		strings.write_string(&b, "  \"bricks_hydro\": {\"reeds\": ")
@@ -396,11 +392,10 @@ report_write_html :: proc(path: string, st: ^Report_Stats) -> bool {
 	fmt.sbprintf(&b, "File size: %d bytes<br>\n", st.file_size)
 	fmt.sbprintf(
 		&b,
-		"Bricks: %d (terrain %d, flora %d, signs %d)<br>\n",
+		"Bricks: %d (terrain %d, flora %d)<br>\n",
 		st.bricks_total,
 		st.terrain_bricks,
 		st.flora_bricks,
-		st.sign_bricks,
 	)
 	if st.reeds_bricks > 0 || st.river_cells > 0 || st.flooded_cells > 0 {
 		fmt.sbprintf(

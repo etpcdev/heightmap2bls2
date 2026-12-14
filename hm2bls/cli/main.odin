@@ -55,12 +55,6 @@ Gen_Opts :: struct {
 	lod:           bool, // adaptive multi-size LOD (classic presets)
 	budget:        int, // brick-budget autopilot target (0 = off)
 	no_collide_flora: bool, // flora/decor bricks emit collision 0
-	signs:         bool, // print-text signposts
-	sign_print:    string, // sign print texture token
-	sign_count:    int, // landmark sign count
-	sign_at_set:   bool, // --sign-at chosen location
-	sign_at_x:     int,
-	sign_at_y:     int,
 	report_json:   bool, // generation report card (JSON)
 	report_html:   bool, // generation report card (HTML)
 	report_path:   string, // report base path ("" = next to save)
@@ -141,12 +135,6 @@ default_opts :: proc() -> Gen_Opts {
 		lod = false,
 		budget = 0,
 		no_collide_flora = false,
-		signs = false,
-		sign_print = "Letters/A",
-		sign_count = 3,
-		sign_at_set = false,
-		sign_at_x = 0,
-		sign_at_y = 0,
 		report_json = false,
 		report_html = false,
 		report_path = "",
@@ -282,13 +270,6 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	}
 	o.blend_width = clamp(s.biome_blend, 0, 100)
 	o.no_collide_flora = s.no_collide_flora
-	o.signs = s.signs
-	if len(s.sign_print) > 0 {
-		o.sign_print = s.sign_print
-	}
-	if s.sign_count > 0 {
-		o.sign_count = clamp(s.sign_count, 1, hm.SIGN_COUNT_MAX)
-	}
 	o.report_json = s.report_json
 	o.report_html = s.report_html
 	o.report_path = s.report_path
@@ -340,9 +321,6 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		biome_sec = o.theme2,
 		biome_blend = o.blend_width,
 		no_collide_flora = o.no_collide_flora,
-		signs = o.signs,
-		sign_print = o.sign_print,
-		sign_count = o.sign_count,
 		report_json = o.report_json,
 		report_html = o.report_html,
 		report_path = o.report_path,
@@ -435,10 +413,6 @@ usage :: proc() {
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --no-collide-flora/--collide-flora (off; flora/decor bricks emit collision 0)")
-	fmt.println("  --signs/--no-signs (off; print-text signposts at terrain peaks)")
-	fmt.println("  --sign-print NAME (Letters/A; print token on the 1x1 Print sign board)")
-	fmt.println("  --sign-count N (3; landmark signs, 1..64)")
-	fmt.println("  --sign-at X,Y (optional chosen source-image pixel location; one sign)")
 	fmt.println("  --report/--no-report (off; write <save>.report.json next to the save)")
 	fmt.println("  --report-html/--no-report-html (off; also write <save>.report.html)")
 	fmt.println("  --report-path PATH (report base path; .json/.html suffix picks that file)")
@@ -592,7 +566,6 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
-			a == "--sign-print" || a == "--sign-count" || a == "--sign-at" ||
 			a == "--report-path" ||
 			a == "--theme" || a == "--theme2" || a == "--blend" ||
 			a == "--size" || a == "--seed" || a == "--scale" ||
@@ -678,36 +651,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.modter_smooth = n
 		case "--print":
 			o.print_name = val
-		case "--sign-print":
-			o.sign_print = val
 		case "--report-path":
 			o.report_path = val
-		case "--sign-count":
-			n, ok := strconv.parse_int(val)
-			if !ok {
-				fmt.printf("error: --sign-count needs an integer (got '%s')\n", val)
-				return false
-			}
-			if n < 1 || n > hm.SIGN_COUNT_MAX {
-				fmt.printf("error: --sign-count needs 1..%d (got '%s')\n", hm.SIGN_COUNT_MAX, val)
-				return false
-			}
-			o.sign_count = n
-		case "--sign-at":
-			comma := strings.index_byte(val, ',')
-			if comma <= 0 || comma >= len(val) - 1 {
-				fmt.printf("error: --sign-at needs X,Y (got '%s')\n", val)
-				return false
-			}
-			xv, xok := strconv.parse_int(val[:comma])
-			yv, yok := strconv.parse_int(val[comma+1:])
-			if !xok || !yok {
-				fmt.printf("error: --sign-at needs X,Y integers (got '%s')\n", val)
-				return false
-			}
-			o.sign_at_set = true
-			o.sign_at_x = xv
-			o.sign_at_y = yv
 		case "--theme":
 			t, ok := parse_theme(val)
 			if !ok {
@@ -828,10 +773,6 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.no_collide_flora = true
 		case "--collide-flora":
 			o.no_collide_flora = false
-		case "--signs":
-			o.signs = true
-		case "--no-signs":
-			o.signs = false
 		case "--report":
 			o.report_json = true
 		case "--no-report":
@@ -1018,12 +959,6 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		lod = o.lod,
 		budget = o.budget,
 		no_collide_flora = o.no_collide_flora,
-		signs = o.signs,
-		sign_print = o.sign_print,
-		sign_count = o.sign_count,
-		sign_at_set = o.sign_at_set,
-		sign_at_x = o.sign_at_x,
-		sign_at_y = o.sign_at_y,
 		report_json = o.report_json,
 		report_html = o.report_html,
 		report_path = o.report_path,
@@ -1253,12 +1188,6 @@ run_make :: proc(o: Gen_Opts) -> int {
 		lod = o.lod,
 		budget = o.budget,
 		no_collide_flora = o.no_collide_flora,
-		signs = o.signs,
-		sign_print = o.sign_print,
-		sign_count = o.sign_count,
-		sign_at_set = o.sign_at_set,
-		sign_at_x = o.sign_at_x,
-		sign_at_y = o.sign_at_y,
 		report_json = o.report_json,
 		report_html = o.report_html,
 		report_path = o.report_path,
