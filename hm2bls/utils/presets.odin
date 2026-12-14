@@ -59,11 +59,11 @@ Settings :: struct {
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
 	// Optional colour features (appended at the end; old presets load as
-	// false = legacy byte-identical output).
+	// false = legacy byte-identical output). Retired hillshade/slope_tint
+	// keys in old files are ignored by json.unmarshal (unknown fields are
+	// skipped without error) and are no longer written.
 	perceptual_colour: bool,
 	colour_dither:     bool,
-	hillshade:         bool,
-	slope_tint:        bool,
 	// Height curve control points (append-only field; added without bumping
 	// SETTINGS_VERSION). Old files lack it and load as the zero curve, which
 	// height_curve_normalized turns into the identity (off). Applying the

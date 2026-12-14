@@ -128,8 +128,6 @@ preview_compute :: proc(
 	cancel: ^bool = nil,
 	perceptual_colour := false,
 	colour_dither := false,
-	hillshade := false,
-	slope_tint := false,
 	// Auto colour sources (see Generate_Params.colour_source): the preview
 	// synthesises its colour grid through the same synth_colours path as
 	// generate, so the estimate never needs a colormap file when an auto mode
@@ -172,12 +170,6 @@ preview_compute :: proc(
 		small = pieces.cube[MT_HFULL]
 		brick_h = small.shape_z
 	}
-	// World pitch of one preview cell, matching the pipeline.
-	pitch_world := f32(small.shape_x) * 0.5
-	if is_full {
-		pitch_world = modter_step_px(full_gran)
-	}
-
 	// Preview dims: follow the generation aspect, capped by cell budget.
 	fw, fh := full_w, full_h
 	if target_w > 0 {
@@ -411,20 +403,6 @@ preview_compute :: proc(
 	if !map_ok || len(indices) != pw * ph {
 		return {}, false
 	}
-	if hillshade || slope_tint {
-		postprocess_colours(
-			indices,
-			heights,
-			pw,
-			ph,
-			pitch_world,
-			cs,
-			cm_opts,
-			hillshade,
-			slope_tint,
-			context.temp_allocator,
-		)
-	}
 	// Full runs the REAL tiler on the preview cell grid (the same procedure
 	// generate calls), so the brick estimate and the parts breakdown are the
 	// tiler's own counts scaled by area. The destroy must stay at function
@@ -652,20 +630,6 @@ preview_compute :: proc(
 			}
 			if px_cols != nil {
 				cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
-				if hillshade || slope_tint {
-					postprocess_colours(
-						cols,
-						full_heights,
-						cwf,
-						chf,
-						modter_step_px(full_gran),
-						cs,
-						cm_opts,
-						hillshade,
-						slope_tint,
-						context.temp_allocator,
-					)
-				}
 				mirror_columns(full_heights, cwf, chf)
 				mirror_columns(cols, cwf, chf)
 				fp, fp_cancelled := modter_tile(full_heights, cols, cwf, chf, full_gran, do_gapfill, cancel)
@@ -785,8 +749,6 @@ preview_compute :: proc(
 			use_cm_override = use_cm_override,
 			perceptual_colour = perceptual_colour,
 			colour_dither = colour_dither,
-			hillshade     = hillshade,
-			slope_tint    = slope_tint,
 			colour_source = colour_source,
 			colour_theme  = colour_theme,
 			lod           = lod,

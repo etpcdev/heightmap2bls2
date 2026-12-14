@@ -107,8 +107,6 @@ Voxel_Job :: struct {
 	flora_seed:    u64, // scatter seed derived from the proc seed
 	perceptual_colour: bool, // colour feature toggles (mirror App)
 	colour_dither:     bool,
-	hillshade:         bool,
-	slope_tint:        bool,
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -366,7 +364,7 @@ voxel_worker :: proc(data: rawptr) {
 		ov, job.use_hm_override,
 		cmov, job.use_cm_override,
 		&job.cancel,
-		job.perceptual_colour, job.colour_dither, job.hillshade, job.slope_tint,
+		job.perceptual_colour, job.colour_dither,
 		job.colour_source, job.colour_theme,
 		context.allocator,
 		job.lod, job.budget,
@@ -460,8 +458,6 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.flora_seed = hm.flora_seed(app.proc_seed)
 	job.perceptual_colour = app.perceptual_colour
 	job.colour_dither = app.colour_dither
-	job.hillshade = app.hillshade
-	job.slope_tint = app.slope_tint
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade

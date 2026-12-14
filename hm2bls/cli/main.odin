@@ -42,9 +42,7 @@ Gen_Opts :: struct {
 	flora:         bool, // flora post-process (trees & rocks)
 	flora_density: int, // flora density percent 1..100
 	perceptual_colour: bool, // nearest colour in CIELAB
-	colour_dither:     bool, // ordered Bayer dither
-	hillshade:         bool, // baked hillshade
-	slope_tint:        bool, // altitude/slope tint
+	colour_dither:     bool, // blue-noise threshold dither
 	preset:        hm.Brick_Preset,
 	modter_wedges: bool,
 	modter_size:   int,
@@ -96,8 +94,6 @@ default_opts :: proc() -> Gen_Opts {
 		flora_density = 100,
 		perceptual_colour = false,
 		colour_dither = false,
-		hillshade = false,
-		slope_tint = false,
 		preset = .Default,
 		modter_wedges = true,
 		modter_size = 8,
@@ -199,8 +195,6 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.flora = s.flora
 	o.perceptual_colour = s.perceptual_colour
 	o.colour_dither = s.colour_dither
-	o.hillshade = s.hillshade
-	o.slope_tint = s.slope_tint
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		o.flora_density = s.flora_density
 	} else {
@@ -242,8 +236,6 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		flora_density = o.flora_density,
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
-		hillshade = o.hillshade,
-		slope_tint = o.slope_tint,
 		preset = int(o.preset),
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
@@ -328,9 +320,7 @@ usage :: proc() {
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
-	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
-	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
-	fmt.println("  --slope-tint/--no-slope-tint (off; altitude/slope tint: green low/rock/snow)")
+	fmt.println("  --dither/--no-dither (off; blue-noise threshold dither between two nearest slots)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
@@ -598,14 +588,6 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.colour_dither = true
 		case "--no-dither":
 			o.colour_dither = false
-		case "--hillshade":
-			o.hillshade = true
-		case "--no-hillshade":
-			o.hillshade = false
-		case "--slope-tint":
-			o.slope_tint = true
-		case "--no-slope-tint":
-			o.slope_tint = false
 		case "--flora-density":
 			n, ok := strconv.parse_int(val)
 			if !ok {
@@ -691,8 +673,6 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
-		hillshade = o.hillshade,
-		slope_tint = o.slope_tint,
 		colour_source = o.colour_source,
 		colour_theme = o.theme,
 		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
@@ -839,8 +819,6 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
-		hillshade = o.hillshade,
-		slope_tint = o.slope_tint,
 		lod = o.lod,
 		budget = o.budget,
 	}
