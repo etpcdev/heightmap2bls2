@@ -140,16 +140,18 @@ can_generate :: proc(app: ^App) -> bool {
 	if app.hm_path == "" || !os.exists(app.hm_path) {
 		return false
 	}
-	if app.colour_source == .Biome {
-		if app.bm_img.rgba == nil {
-			return false
-		}
-	} else {
-		if app.cm_path == "" && app.cm_seq == 0 {
-			return false
-		}
-		if app.cm_path != "" && !os.exists(app.cm_path) {
-			return false
+	if app.gen_colour == .File {
+		if app.colour_source == .Biome {
+			if app.bm_img.rgba == nil {
+				return false
+			}
+		} else {
+			if app.cm_path == "" && app.cm_seq == 0 {
+				return false
+			}
+			if app.cm_path != "" && !os.exists(app.cm_path) {
+				return false
+			}
 		}
 	}
 	if app.cs_path == "" || !os.exists(app.cs_path) {
@@ -187,7 +189,7 @@ first_run_hint :: proc(app: ^App, allocator := context.allocator) -> string {
 	if len(app.hm_path) > 0 && !os.exists(app.hm_path) {
 		return strings.clone("heightmap missing - pick it again in the Heightmap row", allocator)
 	}
-	if app.colour_source != .Biome && len(app.cm_path) > 0 && !os.exists(app.cm_path) {
+	if app.gen_colour == .File && app.colour_source != .Biome && len(app.cm_path) > 0 && !os.exists(app.cm_path) {
 		return strings.clone("colormap missing - pick it again in the Colormap row", allocator)
 	}
 	if len(app.out_path) == 0 {
@@ -229,6 +231,9 @@ gen_launch :: proc(app: ^App) {
 		flora_biome   = app.biome_idx,
 		flora_seed    = hm.flora_seed(app.proc_seed),
 		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
+		colour_source = app.gen_colour,
+		colour_theme  = app.biome_idx,
+		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 	}
 	// Painted edits feed generation from copies: the worker must never read
 	// a grid the editor can mutate mid-run (that race is why this is a
@@ -244,19 +249,23 @@ gen_launch :: proc(app: ^App) {
 			copy(job.hm_h16, app.hm_img.h16)
 		}
 	}
-	if app.colour_source == .Biome && app.bm_img.rgba != nil {
-		job.use_cm = true
-		job.use_biome = true
-		job.cm_w = app.bm_img.width
-		job.cm_h = app.bm_img.height
-		job.cm_rgba = make([]u8, len(app.bm_img.rgba))
-		copy(job.cm_rgba, app.bm_img.rgba)
-	} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
-		job.use_cm = true
-		job.cm_w = app.cm_img.width
-		job.cm_h = app.cm_img.height
-		job.cm_rgba = make([]u8, len(app.cm_img.rgba))
-		copy(job.cm_rgba, app.cm_img.rgba)
+	// Colour snapshot only feeds Generate for the File source; the auto
+	// sources paint their own grid in the pipeline (no colormap input).
+	if app.gen_colour == .File {
+		if app.colour_source == .Biome && app.bm_img.rgba != nil {
+			job.use_cm = true
+			job.use_biome = true
+			job.cm_w = app.bm_img.width
+			job.cm_h = app.bm_img.height
+			job.cm_rgba = make([]u8, len(app.bm_img.rgba))
+			copy(job.cm_rgba, app.bm_img.rgba)
+		} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
+			job.use_cm = true
+			job.cm_w = app.cm_img.width
+			job.cm_h = app.cm_img.height
+			job.cm_rgba = make([]u8, len(app.cm_img.rgba))
+			copy(job.cm_rgba, app.cm_img.rgba)
+		}
 	}
 	app.gen_job = job
 	app.gen_thread = thread.create_and_start_with_data(job, gen_worker)
@@ -361,6 +370,10 @@ gen_finish :: proc(app: ^App) {
 	short, _ := strings.replace(job.status, job.out_path, filepath.base(job.out_path), 1, context.temp_allocator)
 	if job.cancelled {
 		short = "generation cancelled (nothing written)"
+	} else if job.params.colour_source == .Auto_Biome {
+		short = strings.concatenate({short, " (auto-biome)"}, context.temp_allocator)
+	} else if job.params.colour_source == .Auto_Material {
+		short = strings.concatenate({short, " (auto-material)"}, context.temp_allocator)
 	} else if job.use_biome {
 		short = strings.concatenate({short, " (biome)"}, context.temp_allocator)
 	} else if job.use_hm || job.use_cm {

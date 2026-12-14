@@ -204,7 +204,13 @@ App :: struct {
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
 	paint_target:   Paint_Target, // Height / Colour / Make / Flora tab in the editor
-	colour_source: Colour_Source, // File (loaded+painted grid) vs Biome (generated)
+	colour_source: Colour_Source, // Editor colour tab: File grid vs Biome layer
+	// Generate colour input (main panel "Colour source" control; persisted
+	// as Settings.colour_source): File = the colour grid the editor has
+	// selected (colormap or Biome layer), Auto_Biome / Auto_Material =
+	// synthesised from the loaded heights at Generate time (no colormap
+	// needed). Separate from colour_source, which only picks the editor canvas.
+	gen_colour:     hm.Colour_Source,
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
 	cm_painting:    bool, // colour stroke in progress
@@ -391,6 +397,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_gran = 4
 	app.modter_smooth = 0
 	app.pv_shade = true
+	app.gen_colour = .File
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
@@ -454,6 +461,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		flora = app.flora,
 		flora_density = app.flora_density,
 		last_out_ns = app.gen_wrote_ns,
+		colour_source = int(app.gen_colour),
 	}
 }
 
@@ -515,6 +523,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
+	app.gen_colour = hm.colour_source_from_int(s.colour_source)
 }
 
 // reset_settings_keep_images restores factory defaults for everything
@@ -1100,6 +1109,41 @@ frame :: proc(app: ^App) {
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
+	// Generate colour source: File keeps using the colour grid above (or the
+	// editor's Biome layer when that canvas is selected); the two auto modes
+	// paint the colours from the heightmap inside Generate, so no colormap
+	// file is needed. Persisted as Settings.colour_source.
+	draw_label("Colour source (Generate)", row.x, row.y - 18, col_text_dim)
+	cs_names := [3]string{"File", "Auto-biome", "Auto-material"}
+	cs_btn_w := (row.w - 8) / 3
+	for i in 0 ..< 3 {
+		b := Rect{x = row.x + i * (cs_btn_w + 4), y = row.y, w = cs_btn_w, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if int(app.gen_colour) == i {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(&ui, b, cs_names[i], bg, fg) {
+			app.gen_colour = hm.Colour_Source(i)
+		}
+	}
+	if app.gen_colour == .File {
+		row.y += ROW_LABEL_BOX
+	} else {
+		// Caption: which theme the auto-biome painter reads (the editor's
+		// Colour tab selects it), or that material mode is theme-free.
+		row.y += 30
+		caption := "from heights - material rules"
+		if app.gen_colour == .Auto_Biome {
+			caption = fmt.tprintf(
+				"from heights - theme %s",
+				hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name,
+			)
+		}
+		draw_label_fit(caption, row.x, row.y, row.w, col_text_dim)
+		row.y += 16 + 6 + 18
+	}
 	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset", true, .Colorset)
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
@@ -1627,13 +1671,13 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
-		app.flora, app.flora_density, app.biome_idx, app.proc_seed)
+		app.flora, app.flora_density, app.biome_idx, app.proc_seed, int(app.gen_colour))
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -1866,7 +1910,7 @@ draw_preview :: proc(
 		if reset_kind == .Biome {
 			bm_clear(app)
 			app.colour_source = .File
-			app.status = "biome layer cleared - File feeds Generate"
+			app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 			app.status_ok = true
 		} else {
 			delete(path^)
@@ -1905,16 +1949,18 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	if !os.exists(app.hm_path) {
 		return "heightmap file missing - pick it again with ... on the Heightmap row", false
 	}
-	if app.colour_source == .Biome {
-		if app.bm_img.rgba == nil {
-			return "biome layer is empty (Auto-biome first, or switch to File)", false
-		}
-	} else {
-		if app.cm_path == "" && app.cm_seq == 0 {
-			return "no colormap selected - pick one with ... on the Colormap row", false
-		}
-		if app.cm_path != "" && !os.exists(app.cm_path) {
-			return "colormap file missing - pick it again with ... on the Colormap row", false
+	if app.gen_colour == .File {
+		if app.colour_source == .Biome {
+			if app.bm_img.rgba == nil {
+				return "biome layer is empty (Auto-biome first, or switch to File)", false
+			}
+		} else {
+			if app.cm_path == "" && app.cm_seq == 0 {
+				return "no colormap selected - pick one with ... on the Colormap row (or pick an Auto colour source)", false
+			}
+			if app.cm_path != "" && !os.exists(app.cm_path) {
+				return "colormap file missing - pick it again with ... on the Colormap row", false
+			}
 		}
 	}
 	if app.cs_path == "" {
@@ -1965,7 +2011,7 @@ generate_bls :: proc(app: ^App) {
 	// ask for a second press before clobbering it.
 	out_exists := os.exists(app.out_path)
 	out_ns := output_mtime_ns(app.out_path)
-	in_ns := newest_input_ns(app, app.colour_source != .Biome)
+	in_ns := newest_input_ns(app, app.colour_source != .Biome && app.gen_colour == .File)
 	own_ns := app.gen_wrote_ns if app.gen_wrote_path == app.out_path else 0
 	if overwrite_needs_confirm(out_exists, out_ns, in_ns, own_ns) && !overwrite_armed(app) {
 		overwrite_arm(app)

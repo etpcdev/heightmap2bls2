@@ -101,3 +101,13 @@ resolution (colours painted on the capped grid), and for ModTer Full the
 capped preview paints its reduced cell grid (plates/255) rather than the
 full-res pixels; the Full exact full-res rebuild in the preview does paint the
 full-res source grid exactly like generate.
+
+Proof harness (temporary, removed after the run): on a 64x64 map the preview
+grid is not capped, so `preview_compute` must match the save exactly:
+`est_bricks == Linecount` and every column's `colorIndex` equals the preview
+cell colour (screen-mirrored) for Auto-material, Auto-biome and File (classic
+default preset). ModTer Full's exact rebuild also matches the save brick count
+for both auto sources. ModTer Layered's brick estimate stays approximate by
+design (pre-existing, unchanged by this feature: the base build reports 5467
+estimated vs 4333 saved on the same File input); its preview colour path is
+still the synthesised grid.
