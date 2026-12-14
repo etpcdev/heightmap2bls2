@@ -41,6 +41,7 @@ ID_PROC_SCALE :: 24
 ID_PROC_OCT   :: 25
 ID_PROC_ER    :: 26
 ID_PROC_SEA   :: 27
+ID_BIOME_BLEND :: 29
 
 PROC_SIZE_MIN :: 16
 PROC_SIZE_MAX :: 1024
@@ -589,6 +590,8 @@ Biome_Job :: struct {
 	w:         int,
 	h:         int,
 	base:      int,
+	second:    int, // secondary blend theme index
+	blend:     int, // blend band width percent (0 = off)
 	seed:      int,
 	theme:     string, // heap clone (Auto caption; Make ignores it)
 	hs:        []f32, // heap-cloned heights (worker frees after paint)
@@ -633,6 +636,8 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 	job.w = w
 	job.h = h
 	job.base = clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
+	job.second = clamp(app.biome_sec, 0, hm.BIOME_COUNT - 1)
+	job.blend = clamp(app.biome_blend, 0, hm.BIOME_BLEND_MAX)
 	job.seed = app.proc_seed if kind == .Make else hm.BIOME_PAINT_SEED
 	job.theme = strings.clone(hm.BIOME_TABLE[job.base].name)
 	job.paint_seq = app.paint_seq
@@ -654,7 +659,8 @@ biome_launch :: proc(app: ^App, kind: Biome_Kind) {
 // no GL calls; buffers are main-allocated and cross ownership on finish.
 biome_worker :: proc(data: rawptr) {
 	job := (^Biome_Job)(data)
-	hm.biome_paint(job.hs, job.w, job.h, job.base, job.seed, job.out, &job.cancel, nil, job.height_ref)
+	hm.biome_paint(job.hs, job.w, job.h, job.base, job.seed, job.out, &job.cancel, nil, job.height_ref,
+		hm.Biome_Blend{secondary = job.second, width = job.blend})
 	delete(job.hs)
 	job.hs = nil
 	if sync.atomic_load(&job.cancel) {
@@ -735,12 +741,24 @@ biome_finish :: proc(app: ^App) {
 		app.bm_edited = true
 		app.colour_source = .Biome
 		delete(app.bm_loaded)
+		blended := job.blend > 0 && job.second != job.base
+		sec_name := hm.BIOME_TABLE[clamp(job.second, 0, hm.BIOME_COUNT - 1)].name
 		if job.kind == .Auto {
-			app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", job.theme))
-			app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate", job.theme))
+			if blended {
+				app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s + %s, %d%%)", job.theme, sec_name, job.blend))
+				app.status = strings.clone(fmt.tprintf("auto-biome painted (%s + %s, %d%% band) - Biome layer feeds Generate", job.theme, sec_name, job.blend))
+			} else {
+				app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", job.theme))
+				app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate", job.theme))
+			}
 		} else {
-			app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", job.seed))
-			app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d) - Biome layer feeds Generate", job.seed))
+			if blended {
+				app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d, %s + %s %d%%)", job.seed, job.theme, sec_name, job.blend))
+				app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d; %s + %s, %d%% band) - Biome layer feeds Generate", job.seed, job.theme, sec_name, job.blend))
+			} else {
+				app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", job.seed))
+				app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d) - Biome layer feeds Generate", job.seed))
+			}
 		}
 		app.status_ok = true
 	}
@@ -888,6 +906,8 @@ biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 	draw_rect(r, col_panel)
 	draw_rect_outline(r, col_border)
 	sel := clamp(app.biome_sel, 0, hm.BIOME_COUNT - 1)
+	target_sec := app.biome_menu_sec
+	cur_target := clamp(app.biome_sec if target_sec else app.biome_idx, 0, hm.BIOME_COUNT - 1)
 	// 2-column grid: Up/Down move a row (±2), Left/Right a column (±1).
 	// Clamped, not wrapped: a wrap would jump half the list in one key.
 	if rl.IsKeyPressed(rl.KeyboardKey.DOWN) && sel + 2 < hm.BIOME_COUNT {
@@ -904,7 +924,11 @@ biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 	}
 	app.biome_sel = sel
 	if rl.IsKeyPressed(rl.KeyboardKey.ENTER) || rl.IsKeyPressed(rl.KeyboardKey.KP_ENTER) {
-		app.biome_idx = sel
+		if target_sec {
+			app.biome_sec = sel
+		} else {
+			app.biome_idx = sel
+		}
 		app.biome_menu_open = false
 		return
 	}
@@ -917,12 +941,16 @@ biome_menu_draw :: proc(ui: ^UI, app: ^App) {
 		}
 		bg := col_field_bg
 		fg := col_text_dim
-		if app.biome_idx == i {
+		if cur_target == i {
 			bg = col_accent
 			fg = col_white
 		}
 		if button(ui, b, hm.BIOME_TABLE[i].name, bg, fg) {
-			app.biome_idx = i
+			if target_sec {
+				app.biome_sec = i
+			} else {
+				app.biome_idx = i
+			}
 			app.biome_menu_open = false
 		}
 		if i == app.biome_sel {
@@ -945,6 +973,7 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 		col_accent if app.biome_menu_open else col_field_bg,
 		col_white if app.biome_menu_open else col_text) {
 		app.biome_menu_open = !app.biome_menu_open
+		app.biome_menu_sec = false
 		if app.biome_menu_open {
 			app.biome_sel = clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
 		}
@@ -1009,6 +1038,13 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	draw_label("replaces height + colour grids", r.x + 8, y, col_text_dim)
 	y += 20
 	draw_label("same seed + sliders = same map", r.x + 8, y, col_text_dim)
+	y += 20
+	if app.biome_blend > 0 {
+		sec := clamp(app.biome_sec, 0, hm.BIOME_COUNT - 1)
+		draw_label(fmt.tprintf("Blend: +%s (%d%%)", hm.BIOME_TABLE[sec].name, app.biome_blend), r.x + 8, y, col_text_dim)
+	} else {
+		draw_label("Blend: off (Colour tab)", r.x + 8, y, col_text_dim)
+	}
 }
 
 // flora_tab holds the flora post-process options (trees & rocks): enable
@@ -2959,6 +2995,27 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			draw_label("*edited", r.x + 126, y + 4, col_warn)
 		}
 		y += 30
+
+		// --- Biome transition blend (P3): primary theme paints the
+		// lowlands, secondary theme the highlands, mixed continuously
+		// across an altitude band (Band % = 0 keeps single-theme output).
+		draw_label("Blend", r.x + 8, y + 4, col_text_dim)
+		sec := clamp(app.biome_sec, 0, hm.BIOME_COUNT - 1)
+		app.biome_btn_rect = Rect{x = r.x + 72, y = y, w = r.w - 72 - 8, h = 24}
+		if button(ui, app.biome_btn_rect, hm.BIOME_TABLE[sec].name,
+			col_accent if app.biome_menu_open && app.biome_menu_sec else col_field_bg,
+			col_white if app.biome_menu_open && app.biome_menu_sec else col_text) {
+			app.biome_menu_open = !app.biome_menu_open
+			app.biome_menu_sec = true
+			if app.biome_menu_open {
+				app.biome_sel = sec
+			}
+		}
+		y += 30
+		paint_slider_row(ui, "Band %", &app.biome_blend, ID_BIOME_BLEND, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, 0, hm.BIOME_BLEND_MAX, 72)
+		y += 30
+		draw_label("band 0 = off; lowland primary -> highland secondary", r.x + 8, y, col_text_dim)
+		y += 20
 
 		// Theme folders in a small fixed scroll view; the select block
 		// and canvas are static below with exact reserves, so nothing
