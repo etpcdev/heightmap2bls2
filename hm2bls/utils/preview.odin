@@ -648,6 +648,7 @@ preview_compute :: proc(
 			use_cm_override = use_cm_override,
 			lod           = lod,
 			budget        = budget,
+			cancel        = cancel,
 		}
 		if budget > 0 {
 			if choice, berr := budget_choose(bp, &cs, fw, fh); berr == "" {

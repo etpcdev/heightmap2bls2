@@ -121,6 +121,9 @@ budget_count_at :: proc(
 	cs: ^Colorset,
 	w, h: int,
 ) -> (c: Classic_Counts, lod_pct: f32, err: string, ok: bool) {
+	if gen_cancelled(p) {
+		return {}, 0, "cancelled", false
+	}
 	hm_img, herr, hok := load_hm_at(p, w, h)
 	if !hok {
 		return {}, 0, herr, false
@@ -142,11 +145,17 @@ budget_count_at :: proc(
 	if cm_img.width != hm_img.width || cm_img.height != hm_img.height {
 		return {}, 0, "colormap size mismatch after resize", false
 	}
+	if gen_cancelled(p) {
+		return {}, 0, "cancelled", false
+	}
 	g, gerr, gok := classic_prepare(p, cs^, hm_img, cm_img)
 	if !gok {
 		return {}, 0, gerr, false
 	}
 	defer cp_grid_destroy(&g)
+	if gen_cancelled(p) {
+		return {}, 0, "cancelled", false
+	}
 	c = classic_count_grid(p, cs, &g)
 	return c, 100 * f32(c.merged_cells) / f32(g.w * g.h), "", true
 }
