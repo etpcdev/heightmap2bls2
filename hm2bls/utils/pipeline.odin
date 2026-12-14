@@ -24,6 +24,64 @@ Gen_Times :: struct {
 	write: f64, // .bls file write
 }
 
+// Colour_Source selects what feeds the bricks' colorIndex values.
+// File is the classic path: a loaded colormap image (or an in-memory override
+// grid painted in the editor). The two auto modes need no colour image: they
+// synthesise the colour grid from the loaded heights (synth_colours below).
+Colour_Source :: enum {
+	File, // loaded colormap / painted colour grid
+	Auto_Biome, // zoned biome painter (theme + fixed seed) over the heights
+	Auto_Material, // theme-independent material rules over the heights
+}
+
+// colour_source_from_int clamps a persisted Settings int to a valid source:
+// 1 = Auto-biome, 2 = Auto-material, anything else = File (the classic path,
+// which is also what old Settings files without the field load as).
+colour_source_from_int :: proc(v: int) -> Colour_Source {
+	switch v {
+	case 1:
+		return .Auto_Biome
+	case 2:
+		return .Auto_Material
+	}
+	return .File
+}
+
+// synth_colours paints a colour grid (RGBA, alpha 255) from normalised heights
+// (0..1, the same grid the editor's Auto-biome paints) for an auto source.
+// Returns nil for .File (nothing to synthesise) or when cancelled; the caller
+// owns the returned buffer. Deterministic: Auto_Biome uses the theme + a fixed
+// seed unless colour_seed says otherwise, Auto_Material carries no RNG at all.
+synth_colours :: proc(
+	heights: []f32,
+	w, h: int,
+	src: Colour_Source,
+	theme, seed: int,
+	cancel: ^bool = nil,
+) -> []u8 {
+	if src == .File || w <= 0 || h <= 0 || len(heights) < w * h {
+		return nil
+	}
+	out := make([]u8, w * h * 4)
+	switch src {
+	case .Auto_Biome:
+		sd := seed
+		if sd == 0 {
+			sd = BIOME_PAINT_SEED // the Auto-biome button's fixed seed
+		}
+		biome_paint(heights, w, h, clamp(theme, 0, BIOME_COUNT - 1), sd, out, cancel)
+	case .Auto_Material:
+		material_paint(heights, w, h, out, cancel)
+	case .File:
+	// unreachable (guarded above)
+	}
+	if cancel != nil && sync.atomic_load(cancel) {
+		delete(out)
+		return nil
+	}
+	return out
+}
+
 Generate_Params :: struct {
 	hm_path:       string,
 	cm_path:       string,
@@ -71,6 +129,14 @@ Generate_Params :: struct {
 	// nothing. Appended last on purpose: earlier fields keep their order so
 	// parallel edits to this struct stay merge-clean.
 	cancel:          ^bool,
+	// Colour source for this run (appended last for the same merge-clean
+	// reason). File = the loaded colormap or an in-memory colour override;
+	// that path's output is byte-identical to before this field existed.
+	// Auto_Biome / Auto_Material synthesise the colour grid from the loaded
+	// heights (synth_colours): no colormap file is needed at all.
+	colour_source:   Colour_Source,
+	colour_theme:    int, // Auto_Biome theme index (clamped; 0 = Grasslands)
+	colour_seed:     int, // Auto_Biome seed; 0 reads as the fixed BIOME_PAINT_SEED
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -128,30 +194,43 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		), false
 	}
 
-	// --- load colormap at heightmap size (or take the biome override) ---
-	if p.cm_path == "" && !(p.use_cm_override && p.cm_override.rgba != nil) {
+	// --- colours: a loaded/override grid (File), or synthesised from the
+	// heights (the auto modes). Only File needs a colormap input; the auto
+	// modes paint their grid right after the heights are read below.
+	needs_cm := p.colour_source == .File
+	if needs_cm && p.cm_path == "" && !(p.use_cm_override && p.cm_override.rgba != nil) {
 		return "no colormap selected", false
 	}
 	cm_img: ImageRGBA
-	if p.use_cm_override && p.cm_override.rgba != nil {
-		cm_img = resize_image_rgba(p.cm_override, w, h)
-	} else {
-		loaded, cm_ok := load_image_rgba(p.cm_path, i32(w), i32(h))
-		if !cm_ok {
-			return fmt.tprintf("cannot load colormap: %s", p.cm_path), false
+	// Function-scope cleanup: a defer inside the `if` below would run at the
+	// end of that block (Odin scopes defers), freeing the grid before use.
+	defer {
+		if cm_img.rgba != nil {
+			delete(cm_img.rgba)
 		}
-		cm_img = loaded
+		if cm_img.h16 != nil {
+			delete(cm_img.h16)
+		}
 	}
-	defer delete(cm_img.rgba)
-	defer delete(cm_img.h16)
-	if cm_img.width != w || cm_img.height != h {
-		return "colormap size mismatch after resize", false
-	}
-	// Colour grids never carry the height truth: drop any h16 a 16-bit
-	// colour file decoded with, so mapping stays on the 8-bit path.
-	if cm_img.h16 != nil {
-		delete(cm_img.h16)
-		cm_img.h16 = nil
+	if needs_cm {
+		if p.use_cm_override && p.cm_override.rgba != nil {
+			cm_img = resize_image_rgba(p.cm_override, w, h)
+		} else {
+			loaded, cm_ok := load_image_rgba(p.cm_path, i32(w), i32(h))
+			if !cm_ok {
+				return fmt.tprintf("cannot load colormap: %s", p.cm_path), false
+			}
+			cm_img = loaded
+		}
+		if cm_img.width != w || cm_img.height != h {
+			return "colormap size mismatch after resize", false
+		}
+		// Colour grids never carry the height truth: drop any h16 a 16-bit
+		// colour file decoded with, so mapping stays on the 8-bit path.
+		if cm_img.h16 != nil {
+			delete(cm_img.h16)
+			cm_img.h16 = nil
+		}
 	}
 
 	// --- load colorset ---
@@ -172,13 +251,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	t1 := time.now()
 
 	// --- map colours (per pixel; modTer samples the cell centre later) ---
-	indices_px, map_ok := map_colors(cm_img, cs)
-	if !map_ok {
-		return "colour mapping failed", false
-	}
-	if gen_cancelled(p) {
-		delete(indices_px)
-		return "cancelled", false
+	// File: straight from the loaded grid. Auto: after the heights are read
+	// below, so the painter sees exactly the grid the editor paints.
+	indices_px: []u8
+	map_ok: bool
+	if needs_cm {
+		indices_px, map_ok = map_colors(cm_img, cs)
+		if !map_ok {
+			return "colour mapping failed", false
+		}
+		if gen_cancelled(p) {
+			delete(indices_px)
+			return "cancelled", false
+		}
 	}
 	// NOTE: no defer here; ownership transfers to `indices` below, and the
 	// modTer branch frees the pixel arrays explicitly after resampling.
@@ -202,6 +287,33 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	} else {
 		for i in 0 ..< w*h {
 			plates[i] = math.round(hf[i] * 255.0)
+		}
+	}
+	if !needs_cm {
+		// Auto colour: paint the colour grid from the normalised heights
+		// (the same 0..1 grid the editor's Auto-biome / `paint` sees), then
+		// map it onto the loaded colourset like any other colour grid.
+		synth := synth_colours(hf, w, h, p.colour_source, p.colour_theme, p.colour_seed, p.cancel)
+		if synth == nil {
+			delete(hf)
+			return "cancelled", false
+		}
+		img := ImageRGBA {
+			width       = w,
+			height      = h,
+			pixel_bytes = 4,
+			rgba        = synth,
+		}
+		indices_px, map_ok = map_colors(img, cs)
+		delete(synth)
+		if !map_ok {
+			delete(hf)
+			return "colour mapping failed", false
+		}
+		if gen_cancelled(p) {
+			delete(hf)
+			delete(indices_px)
+			return "cancelled", false
 		}
 	}
 	delete(hf)

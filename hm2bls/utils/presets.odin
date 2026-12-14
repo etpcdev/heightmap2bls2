@@ -52,6 +52,11 @@ Settings :: struct {
 	// output across restarts, so reopening the app and pressing Generate
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
+	// Generate colour source (0 File, 1 Auto-biome, 2 Auto-material; see
+	// utils/pipeline.odin Colour_Source). Appended at the very end and added
+	// without bumping SETTINGS_VERSION: old files load as 0 = File, the
+	// classic behaviour. Out-of-range values are clamped to File on apply.
+	colour_source: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
