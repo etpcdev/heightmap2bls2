@@ -25,10 +25,30 @@ colorset_destroy :: proc(cs: ^Colorset) {
 	cs.count = 0
 }
 
-// load_colorset parses a Blockland colourset file (§6).
-// Skips blank lines and any line whose first token starts with "DIV".
-// Per-line: if any component > 1, all four are divided by 255.
+// path_is_bls reports whether path has a .bls extension (case-insensitive).
+// Used to route a save file's embedded palette through the bounded header
+// reader instead of parsing the whole (up to ~10 MB) save as a colourset.
+path_is_bls :: proc(path: string) -> bool {
+	if len(path) < 4 {
+		return false
+	}
+	ext := strings.to_lower(path[len(path) - 4:], context.temp_allocator)
+	return ext == ".bls"
+}
+
+// load_colorset parses a Blockland colourset file (§6), or extracts the
+// 64-colour palette embedded in a .bls save header (bounded read, see
+// bls_palette.odin). Skips blank lines and any line whose first token starts
+// with "DIV". Per-line: if any component > 1, all four are divided by 255.
 load_colorset :: proc(path: string, allocator := context.allocator) -> (cs: Colorset, ok: bool) {
+	if path_is_bls(path) {
+		scs, err := bls_extract_palette(path, allocator)
+		if len(err) > 0 {
+			fmt.println("cannot load save palette:", path, "-", err)
+			return {}, false
+		}
+		return scs, true
+	}
 	data, read_err := os.read_entire_file(path, allocator)
 	if read_err != nil {
 		fmt.println("cannot read colorset:", path)
@@ -110,6 +130,18 @@ colorset_grouped_destroy :: proc(g: ^Colorset_Grouped, allocator := context.allo
 // the DIV grouping. Same acceptance rules (per-line /255, <= 64 total,
 // non-empty) or it fails the same way.
 load_colorset_groups :: proc(path: string, allocator := context.allocator) -> (g: Colorset_Grouped, ok: bool) {
+	if path_is_bls(path) {
+		cs, err := bls_extract_palette(path, allocator)
+		if len(err) > 0 {
+			return {}, false
+		}
+		names := make([]string, 1, allocator)
+		names[0] = strings.clone("Save", allocator)
+		starts := make([]int, 1, allocator)
+		counts := make([]int, 1, allocator)
+		counts[0] = BLS_PALETTE_SLOTS
+		return Colorset_Grouped{names = names, starts = starts, counts = counts, colors = cs.colors}, true
+	}
 	data, read_err := os.read_entire_file(path, allocator)
 	if read_err != nil {
 		return {}, false

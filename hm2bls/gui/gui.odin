@@ -1100,7 +1100,7 @@ frame :: proc(app: ^App) {
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset", true, .Colorset)
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset or save (.bls)", true, .Colorset)
 	row.y += ROW_LABEL_BOX
 	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
 	// First-run / recovery hint: a fresh install with a moved binary or a

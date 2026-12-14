@@ -57,6 +57,7 @@ Gen_Opts :: struct {
 	proc_sea:      int,
 	hm_out:        string,
 	cm_out:        string,
+	from_save:     string, // colorset subcommand: extract palette from a .bls
 	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
 	// named-preset plumbing: --settings loads a GUI Settings JSON as the
 	// base (explicit flags win); --save-settings writes the final opts.
@@ -93,6 +94,7 @@ default_opts :: proc() -> Gen_Opts {
 		proc_sea = 50,
 		hm_out = "",
 		cm_out = "",
+		from_save = "",
 		paint_seed = hm.BIOME_PAINT_SEED,
 		load_settings = "",
 		save_settings = "",
@@ -253,7 +255,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
-	fmt.println("  hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]")
+	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
@@ -276,6 +278,7 @@ usage :: proc() {
 	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
+	fmt.println("  --from-save FILE.BLS (extract the save's embedded 64-colour palette)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
 	fmt.println("  make opts above synthesise a colour map when --cm is omitted")
 }
@@ -337,6 +340,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
+			a == "--from-save" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -355,6 +359,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.cs_path = val
 		case "--out":
 			o.out_path = val
+		case "--from-save":
+			o.from_save = val
 		case "--w":
 			if !parse_int_flag(&o.target_w, a, val) {
 				return false
@@ -785,6 +791,20 @@ run_colorset :: proc(o: Gen_Opts) -> int {
 	if o.out_path == "" {
 		fmt.println("error: colorset needs --out")
 		return 2
+	}
+	if o.from_save != "" {
+		cs, err := hm.bls_extract_palette(o.from_save)
+		if len(err) > 0 {
+			fmt.printf("error: %s: %s\n", o.from_save, err)
+			return 1
+		}
+		defer hm.colorset_destroy(&cs)
+		if !hm.colorset_write(o.out_path, cs.colors[:]) {
+			fmt.printf("error: cannot write %s\n", o.out_path)
+			return 1
+		}
+		fmt.printf("wrote %d colours -> %s (from save %s)\n", cs.count, o.out_path, o.from_save)
+		return 0
 	}
 	grid: hm.ImageRGBA
 	defer {
