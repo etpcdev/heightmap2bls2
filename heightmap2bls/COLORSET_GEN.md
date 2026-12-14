@@ -29,9 +29,16 @@ source (colormap alpha is usually 1.0).
 ## Writer + UI
 
 - 64 colour lines, 0–255 int format (matches most of the default file).
-- `Gen` button on the Colorset file row: Save-As dialog with a generated
-  default name, then auto-loads into the row. Status names the theme
-  that filled the 9.
+- `Gen` on the Colour tab fills an **in-app buffer** of the 64 generated
+  colours and opens the preview/editor modal — it writes nothing.
+- `Preview/Edit` beside it reopens the buffer (generating first when nothing
+  has been generated this session).
+- The modal shows all 64 slots grouped by the 5 DIV groups, with slot indices;
+  clicking a swatch edits that slot (R/G/B 0–255 sliders + number boxes, live
+  swatch, hex, Reset slot back to the generated colour, Prev/Next, ←/→ cycling).
+- `Save As` inside the modal is the only writer: native dialog (or the typed
+  path when the session has no picker), never a silent overwrite. Edits never
+  re-run the generator, so save is deterministic for a given buffer.
 - Button-only refresh (never auto on Generate — no surprise shifts).
 
 ## Proofs
@@ -78,3 +85,41 @@ halving the threshold down to a floor of 6, then a theme-palette top-up
 (ramp order, then the dominant colour) if fewer than 9 were found. Integer
 histogram sums only — the file is byte-identical across runs and platforms.
 
+
+## Preview + editor (2026-12-14)
+
+`Gen` no longer writes. It fills an in-app buffer and opens a preview/editor
+modal; the file only appears on an explicit **Save As** inside it.
+
+- Buffer: `Colorset_Edit` in `hm2bls/utils/colorset_edit.odin` — the 64 live
+  colours, a pristine copy of the generator output (`Reset slot` restores
+  from it exactly), and the generation report. Fixed arrays only: no heap, so
+  nothing new to free in `app_free`; the GUI keeps it in `App.cs_edit`
+  (`cs_edit_open`, `cs_edit_sel`, `cs_edit_rgb` alongside).
+- Serialising: `colorset_serialize` is the single layout source (5 DIV headers
+  + 64 colour lines, 4 floats in 0..1, 6 decimals = 69 lines); both
+  `colorset_write` (CLI) and the modal's save go through it, so the bytes are
+  identical for the same buffer and an edited slot changes exactly one line.
+- Modal (`hm2bls/gui/colorset_edit.odin`): the 64 swatches grouped by DIV
+  group with slot indices, a click selects; the right pane edits the selected
+  slot with the shared slider/int_box widgets (R/G/B 0..255), a large live
+  swatch, hex + generated-value readouts, Prev/Next, `←`/`→` cycling (when no
+  box is focused), Tab cycling the three channel boxes, Reset slot, and the
+  Save-As row. Esc / Close / an outside click close it.
+- Input/draw split: the frame's mouse edges are captured at the top and
+  swallowed for the panels behind, then handed to the modal's single widget
+  pass at the end of the frame (drawn on top). `widgets.odin` skips its slider
+  drag reset while `ui.modal` is set, so a slider drag started in the modal
+  survives the panels' pass. The pass is skipped on the frame that opens the
+  modal, so the opening click can never read as an outside click.
+- Save still never silently overwrites: the native dialog is seeded with the
+  box path, and with no picker the box path is used as-is (with the status
+  line saying so); the loaded Colorset row is left untouched.
+
+Proofs: `odin check`/GUI+CLI builds, a headless harness over the pure layer
+(54 checks: slot maths, set/reset, 69-line layout, 0..1 ranges, byte-identical
+re-saves, `load_colorset` + `load_colorset_groups` round-trip), and an Xvfb
+run of the GUI (modal open, slot selected, red slot 12, save, re-save hash
+equal, reset, arrow cycling, Esc/outside close). The GUI-saved buffer is
+byte-identical to `hm2bls-cli colorset` from the same grid + theme, and the
+saved file feeds `gen` (savecheck 7/7).

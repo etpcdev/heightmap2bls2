@@ -455,6 +455,15 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 // _slider_drag_id so no call site has to thread state through.
 _num: Num_Edit
 
+// num_cancel_session drops a numeric edit session without committing it.
+// The colourset editor calls it when its modal closes: its boxes stop being
+// drawn, so a stale draft must never commit under a later session (int_box
+// commits when a session loses focus and its box still draws).
+num_cancel_session :: proc() {
+	_num.active = false
+	_num.id = 0
+}
+
 // int_box: integer field with caret editing.
 //  - Clicking places the caret at the clicked character (fmeasure prefix
 //    widths), Tab focus lands with the caret at the end and types straight
@@ -670,7 +679,11 @@ _slider_drag_id: int
 // The int_box next to it stays authoritative: typed values (even out of range)
 // are kept, the thumb just clamps for display.
 slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabled: bool) -> bool {
-	if !ui.mouse_down {
+	// A modal (Help, the colourset editor) suppresses drag bookkeeping in the
+	// panels behind it: the modal's own pass restores the real mouse state and
+	// must keep its drag across frames (the panels would otherwise clear it
+	// every frame).
+	if !ui.mouse_down && !ui.modal {
 		_slider_drag_id = 0
 	}
 

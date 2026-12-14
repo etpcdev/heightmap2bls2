@@ -37,6 +37,10 @@ ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
 ID_SMOOTH   :: 18
+ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
+ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
+ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
+ID_CS_EDIT_B :: 42
 ID_PRESET   :: 22
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
@@ -93,6 +97,13 @@ App :: struct {
 	// colorset generation target (session state, see gui/colorset_gen.odin)
 	cs_gen_path:   string,
 	cs_gen_cursor: int,
+	// generated-colourset preview + editor (session state, no heap; see
+	// gui/colorset_edit.odin): the 64-colour buffer, its generator baseline,
+	// the modal flag and the selected slot's live channels.
+	cs_edit:      hm.Colorset_Edit,
+	cs_edit_open: bool,
+	cs_edit_sel:  int,
+	cs_edit_rgb:  [3]int,
 
 	// parameters
 	target_w:    int, // 0 = keep native size
@@ -947,10 +958,22 @@ frame :: proc(app: ^App) {
 	// Destructive buttons: a click anywhere else disarms the pending press.
 	arm_update(&ui, &app.arm)
 
+	// Generated-colourset preview/editor (gui/colorset_edit.odin): same modal
+	// contract as Help below — this frame's mouse edges are captured for the
+	// modal and swallowed for everything behind it; the modal's own widget
+	// pass runs at the END of the frame (drawn on top) with those edges.
+	// cs_edit_pass is "the modal was already up at the top of this frame":
+	// the pass is skipped on the frame that opens the modal, so the click
+	// that opened it can never read as an outside click and close it again.
+	cs_edit_pass := app.cs_edit_open
+	if cs_edit_pass {
+		colorset_edit_capture(&ui)
+	}
+
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open {
 		app.help_open = !app.help_open
 	}
 	if app.help_open {
@@ -960,13 +983,20 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open
+	ui.modal = app.help_open || app.cs_edit_open
 
-	// Esc closes the topmost thing: Help, a focused text/number box (the
-	// widget itself cancels + defocuses), a dropdown, else the paint editor.
+	// Esc closes the topmost thing: Help, the colourset editor, a focused
+	// text/number box (the widget itself cancels + defocuses), a dropdown,
+	// else the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
 		if app.help_open {
 			app.help_open = false
+		} else if app.cs_edit_open {
+			// A focused box eats the first Esc (restores its value);
+			// with nothing focused the modal closes.
+			if app.ui_focus == 0 {
+				cs_edit_close(app, &ui)
+			}
 		} else if app.ui_focus != 0 {
 			// consumed by the focused box
 		} else if app.preset_menu_open {
@@ -982,7 +1012,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -996,7 +1026,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && !app.cs_edit_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -1481,6 +1511,22 @@ frame :: proc(app: ^App) {
 		hui.mouse_down = false
 		help_panel(&hui, app, false)
 	}
+	// Generated-colourset preview/editor: its single widget pass, deferred
+	// from the top of the frame (colorset_edit_capture). Mouse edges come
+	// back for this pass only; modal = false so the panel's own boxes and
+	// sliders take input and the sliders' drag state survives the panels'
+	// reset above (widgets.odin: no drag reset while ui.modal is set).
+	if app.cs_edit_open && cs_edit_pass {
+		eui := ui
+		eui.mouse_pos = _cs_edit_mouse
+		eui.mouse_clicked = _cs_edit_clicked
+		eui.mouse_released = _cs_edit_released
+		eui.mouse_down = _cs_edit_down
+		eui.modal = false
+		eui.clip_on = false
+		colorset_edit_panel(&eui, app)
+		ui.focus = eui.focus // the modal's boxes own the focus id
+	}
 	// Tab / Shift+Tab walk the numeric fields in panel order (they register
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
@@ -1492,12 +1538,13 @@ frame :: proc(app: ^App) {
 // tab_nav cycles keyboard focus through the registered numeric fields:
 // Tab forward, Shift+Tab back, first field when nothing numeric is focused.
 // The box it lands on starts its edit session next frame, so typing goes
-// straight in — no second click (see int_box).
+// straight in — no second click (see int_box). The colourset editor modal
+// cycles its own three channel boxes instead (cs_edit_tab_next).
 tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
