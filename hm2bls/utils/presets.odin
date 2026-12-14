@@ -64,6 +64,11 @@ Settings :: struct {
 	colour_dither:     bool,
 	hillshade:         bool,
 	slope_tint:        bool,
+	// Height curve control points (append-only field; added without bumping
+	// SETTINGS_VERSION). Old files lack it and load as the zero curve, which
+	// height_curve_normalized turns into the identity (off). Applying the
+	// curve is an explicit height edit, never a pipeline step.
+	height_curve: Height_Curve,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

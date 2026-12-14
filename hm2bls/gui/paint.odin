@@ -2895,8 +2895,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
 			paint_export(app)
 		}
+		if button(ui, Rect{x = r.x + 126, y = y, w = 84, h = 24}, "Curve...", col_field_bg, col_text) {
+			curve_modal_open(app)
+		}
 		if app.edited {
-			draw_label("*edited", r.x + 126, y + 4, col_warn)
+			draw_label("*edited", r.x + 218, y + 4, col_warn)
 		}
 		y += 30
 		if app.paint_mode == .Flat {
