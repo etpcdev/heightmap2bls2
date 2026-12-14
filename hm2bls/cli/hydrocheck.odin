@@ -382,9 +382,9 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 			dx := f32(x) / f32(W) - 0.5
 			dy := f32(y) / f32(H) - 0.5
 			d := math.sqrt(dx * dx + dy * dy) * 2
-			base := f32(0.22) + f32(0.48) * (1 - d)
-			ridge := f32(0.18) * math.abs(math.sin(f32(x) * 0.23 + f32(y) * 0.11))
-			v := clamp(base + ridge + f32(y % 11) * f32(0.004), 0, 1)
+			base := f32(0.40) + f32(0.16) * (1 - d)
+			ridge := f32(0.04) * math.abs(math.sin(f32(x) * 0.23 + f32(y) * 0.11))
+			v := clamp(base + ridge + f32(y % 11) * f32(0.003), 0, 1)
 			g := u8(v * 255)
 			o := (y * W + x) * 4
 			hm_img.rgba[o+0] = g
@@ -437,6 +437,16 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 		fmt.printf("  generate failed: %s\n", status)
 		return false
 	}
+	reeds_n := 0
+	if ri := strings.index(status, "reeds "); ri >= 0 {
+		rest := status[ri+6:]
+		if ci := strings.index_byte(rest, ','); ci > 0 {
+			if n, nok := strconv.parse_int(rest[:ci]); nok {
+				reeds_n = n
+			}
+		}
+	}
+	reeds_ok := reeds_n > 0 && strings.contains(status, "surface violations 0")
 	v_ok, v_why := validate_bls(out_path, false)
 	if !v_ok {
 		fmt.printf("  preview save invalid: %s\n", v_why)
@@ -550,13 +560,131 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 		}
 	}
 	fmt.printf(
-		"  preview/save: %d brick lines, terrain columns matched %t, colours matched %t, duplicate positions %d\n",
+		"  preview/save: %d brick lines, terrain columns matched %t, colours matched %t, duplicate positions %d, reeds %d ok %t\n",
 		brick_lines,
 		all_found,
 		all_col,
 		dup,
+		reeds_n,
+		reeds_ok,
 	)
-	return all_found && all_col && dup == 0
+	return all_found && all_col && dup == 0 && reeds_ok
+}
+
+
+// hydrocheck_full_preview_save proves the ModTer Full preview exact rebuild
+// matches the saved brick count with rivers+lakes (the full-res tiler path
+// runs the same hydro_apply surface grid).
+hydrocheck_full_preview_save :: proc(cs_path: string, fail: ^int) -> bool {
+	W :: 32
+	H :: 32
+	hm_img := hm.ImageRGBA {
+		width       = W,
+		height      = H,
+		pixel_bytes = 4,
+		rgba        = make([]u8, W * H * 4),
+	}
+	defer delete(hm_img.rgba)
+	cm_img := hm.ImageRGBA {
+		width       = W,
+		height      = H,
+		pixel_bytes = 4,
+		rgba        = make([]u8, W * H * 4),
+	}
+	defer delete(cm_img.rgba)
+	for y in 0 ..< H {
+		for x in 0 ..< W {
+			v := f32(60 + 10 * ((x / 3 + y / 4 + (x * y) % 5) % 10))
+			o := (y * W + x) * 4
+			g := u8(v)
+			hm_img.rgba[o+0] = g
+			hm_img.rgba[o+1] = g
+			hm_img.rgba[o+2] = g
+			hm_img.rgba[o+3] = 255
+			cm_img.rgba[o+0] = u8(60 + x * 4)
+			cm_img.rgba[o+1] = u8(120 + y * 3)
+			cm_img.rgba[o+2] = 80
+			cm_img.rgba[o+3] = 255
+		}
+	}
+	tmp_dir := os.get_env("TMPDIR", context.temp_allocator)
+	if len(tmp_dir) == 0 {
+		tmp_dir = "/tmp/opencode"
+	}
+	out_path, _ := filepath.join({tmp_dir, "hydrocheck_preview_full.bls"}, context.temp_allocator)
+	p := hm.Generate_Params{
+		cs_path         = cs_path,
+		out_path        = out_path,
+		target_w        = 0,
+		target_l        = 0,
+		max_z           = 0,
+		step            = 1,
+		bl_id           = 999999,
+		do_gapfill      = true,
+		preset          = .ModTerFull,
+		modter_gran     = 4,
+		modter_smooth   = 0,
+		write_owner     = false,
+		hm_override     = hm_img,
+		use_hm_override = true,
+		cm_override     = cm_img,
+		use_cm_override = true,
+		rivers          = true,
+		river_strength  = 12,
+		river_width     = 2,
+		lakes           = true,
+		lake_level      = hm.HYDRO_LAKE_LEVEL_AUTO,
+		lake_level_pct  = 25,
+	}
+	status, gok := hm.generate(p)
+	if !gok {
+		fmt.printf("  full generate failed: %s\n", status)
+		return false
+	}
+	v_ok, v_why := validate_bls(out_path, false)
+	if !v_ok {
+		fmt.printf("  full preview save invalid: %s\n", v_why)
+		return false
+	}
+	data, rerr := os.read_entire_file(out_path, context.temp_allocator)
+	if rerr != nil {
+		return false
+	}
+	saved_bricks := -1
+	it := string(data)
+	for line in strings.split_lines_iterator(&it) {
+		t := strings.trim_space(line)
+		if strings.has_prefix(t, "Linecount ") {
+			if n, ok := strconv.parse_int(strings.trim_space(t[len("Linecount "):])); ok {
+				saved_bricks = n
+			}
+			break
+		}
+	}
+	pv, pok := hm.preview_compute(
+		"", "", cs_path,
+		0, 0, 0, 1,
+		.ModTerFull, 8, 4, 0, 999999,
+		false, true, false, false, true, "", false,
+		0, 0, f32(1),
+		W, H,
+		hm_img, true,
+		cm_img, true,
+		nil,
+		false, false, false, false,
+		.File, 0,
+		context.allocator,
+		false, 0,
+		p.rivers, p.river_strength, p.river_width,
+		p.lakes, p.lake_level, p.lake_level_pct,
+	)
+	if !pok {
+		fmt.println("  full preview_compute failed")
+		return false
+	}
+	defer hm.preview_free(&pv)
+	fmt.printf("  full preview/save: preview est %d, saved Linecount %d\n", pv.est_bricks, saved_bricks)
+	return saved_bricks > 0 && pv.est_bricks == saved_bricks
 }
 
 run_hydrocheck :: proc(o: Gen_Opts) -> int {
@@ -628,6 +756,80 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 	hydrocheck_check("synthetic lakes: flooded flat + dry unchanged", syn_lake.lakes_ok && syn_lake.dry_ok, &fail)
 	hydrocheck_check("synthetic rivers: no uphill + every river reaches sink", syn_riv.river_ok && syn_both.river_ok, &fail)
 	hydrocheck_check("synthetic lakes+rivers: lake cells stay flat at plane", syn_both.lakes_ok, &fail)
+
+	// Explicit water level snaps down to the height lattice (ModTer quantum
+	// / step): 117 with quantum 10 becomes 110, flooded cells == 110, dry cells
+	// untouched.
+	{
+		PW :: 11
+		PH :: 11
+		ph := make([]int, PW * PH)
+		defer delete(ph)
+		for y in 0 ..< PH {
+			for x in 0 ..< PW {
+				ph[y * PW + x] = 10 * (1 + (x + y) % 12)
+			}
+		}
+		ph[PH / 2 * PW + PW / 2] = 0 // a deep pit below the snapped plane
+		pidx := hydrocheck_synthetic_indices(ph, cs.count)
+		defer delete(pidx)
+		hp_lake := hm.Hydro_Params{
+			lakes          = true,
+			lake_level     = 117,
+			lake_level_pct = 0,
+			river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT,
+			river_width    = hm.HYDRO_RIVER_WIDTH_DEFAULT,
+		}
+		hres, hok := hm.hydro_apply(ph, pidx, PW, PH, hp_lake, roles, 0, 10)
+		snap_ok := hok && hres.plane == 110
+		if hok {
+			for i in 0 ..< PW * PH {
+				if hres.water[i] && ph[i] != 110 {
+					snap_ok = false
+				}
+				if !hres.water[i] && ph[i] % 10 != 0 {
+					snap_ok = false
+				}
+			}
+		}
+		hydrocheck_check("explicit lake level snaps to lattice plane (117 -> 110 @ quantum 10)", snap_ok, &fail)
+		hm.hydro_result_destroy(&hres)
+	}
+
+	// ModTer Full lattice: floor=lift, quantum=10; every output height stays
+	// on {floor + k*10} after lakes+rivers.
+	{
+		FW :: 27
+		FH :: 27
+		fh := make([]int, FW * FH)
+		defer delete(fh)
+		for y in 0 ..< FH {
+			for x in 0 ..< FW {
+				fh[y * FW + x] = 10 + 10 * ((x * 3 + y * 2 + (x * y) % 7) % 9)
+			}
+		}
+		fidx := hydrocheck_synthetic_indices(fh, cs.count)
+		defer delete(fidx)
+		hp_full := hm.Hydro_Params{
+			rivers         = true,
+			river_strength = 12,
+			river_width    = 2,
+			lakes          = true,
+			lake_level     = hm.HYDRO_LAKE_LEVEL_AUTO,
+			lake_level_pct = 25,
+		}
+		fres, fok := hm.hydro_apply(fh, fidx, FW, FH, hp_full, roles, 10, hm.MODTER_QUANTUM)
+		lat_ok := fok
+		if fok {
+			for v in fh {
+				if v < 10 || (v - 10) % hm.MODTER_QUANTUM != 0 {
+					lat_ok = false
+				}
+			}
+		}
+		hydrocheck_check("ModTer Full: hydro writes stay on floor+10k lattice", lat_ok, &fail)
+		hm.hydro_result_destroy(&fres)
+	}
 
 	// Swept Make-tab maps: several themes x seeds, rivers-only and both.
 	themes := [?]int{0, 2, 3, 6, 9, 13, 15} // Grasslands, Temperate, Pine, Beach, Snowfield, Canyon, Riverbank
@@ -708,6 +910,8 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 	// Preview == save + structural/duplicate proof.
 	pv_ok := hydrocheck_preview_save(cs_path, &cs, &fail)
 	hydrocheck_check("preview == save (height + colour on every column) and no duplicate bricks", pv_ok, &fail)
+	full_pv_ok := hydrocheck_full_preview_save(cs_path, &fail)
+	hydrocheck_check("ModTer Full preview == save brick count with rivers+lakes", full_pv_ok, &fail)
 
 	if fail > 0 {
 		fmt.printf("hydrocheck: %d check(s) FAILED\n", fail)

@@ -39,8 +39,8 @@ HYDRO_ROLE_COUNT :: 3
 // Canonical role colours (sRGB 0..255), mapped to the loaded colourset by
 // nearest RGBA Euclidean distance (the same metric as the classic mapper).
 // Picked far apart so ordinary palettes give three distinct slots: on the
-// shipped default colourset water -> slot 16 (27,117,196), soil -> slot 9
-// (100,50,0), sand -> slot 24 (255,224,156).
+// shipped default colourset water -> slot 14 (27,117,196), soil -> slot 8
+// (100,50,0), sand -> slot 20 (255,224,156).
 HYDRO_ROLE_RGB := [HYDRO_ROLE_COUNT][3]u8 {
 	{ 27, 117, 196}, // water: river bed / lake surface
 	{100,  50,   0}, // soil: outer bank
@@ -344,11 +344,11 @@ hydro_route_flow :: proc(
 }
 
 // river_stream_threshold picks the flow-accumulation cutoff for a w x h map.
-// Scale-aware: ~one stream per 64 cells of map (a visible dendritic network
-// without turning most of the map into channel), with a floor of 16 cells so
+// Scale-aware: ~one stream per 128 cells of map (a visible dendritic network
+// without turning most of the map into channel), with a floor of 12 cells so
 // a tiny map still needs a real tributary before carving.
 hydro_stream_threshold :: proc(w, h: int) -> int {
-	return max(16, (w * h) / 64)
+	return max(12, (w * h) / 128)
 }
 
 // hydro_apply_rivers carves and colours the river network in place. Returns
@@ -592,6 +592,11 @@ hydro_apply_rivers :: proc(
 			if indices != nil {
 				indices[i] = roles.soil
 			}
+			// Outer soil bank is also a valid reed anchor: the inner bank
+			// abuts the carved shoulder, while the flat outer ring lets
+			// asset2bls' reeds satisfy their strict flat-fit rule.
+			bank[i] = true
+			bank_n += 1
 		}
 	}
 	// Centre cells themselves get the water role.
