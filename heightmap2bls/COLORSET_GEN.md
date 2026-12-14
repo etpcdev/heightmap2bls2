@@ -123,3 +123,41 @@ run of the GUI (modal open, slot selected, red slot 12, save, re-save hash
 equal, reset, arrow cycling, Esc/outside close). The GUI-saved buffer is
 byte-identical to `hm2bls-cli colorset` from the same grid + theme, and the
 saved file feeds `gen` (savecheck 7/7).
+
+## Palette from a save (2026-12-14)
+
+`utils/bls_palette.odin` (`bls_extract_palette`) streams a `.bls` save in
+4 KB chunks and stops at the 64th palette line (bounded at 256 KB of header;
+the brick body is never read). Header line, description count/lines and the
+64 `r g b a` lines are validated; malformed/truncated files return a static
+error message. `path_is_bls` routes `.bls` paths through this reader in
+`load_colorset` and `load_colorset_groups` (single `Save` DIV group for the
+overlay), so the Colorset row, `gen --cs save.bls` and the preview worker all
+accept a save. CLI: `colorset --from-save FILE.bls --out TXT` writes the
+extracted palette through the shared 69-line serialiser. Proven on
+`testdata/brickparams.bls` and `testdata/Blockland Sign.bls` (all 64 lines
+byte-identical to the save header palette) plus empty/truncated/bad-header
+error cases.
+
+## Per-map colourset solver (2026-12-14)
+
+`utils/colorset_solve.odin` (`colorset_solve`, `colorset_total_error`).
+
+- Objective: squared Euclidean **RGB** distance in 0..255 units (opaque
+  output; alpha ignored during clustering). `colorset_total_error` reports
+  the pipeline's squared **RGBA** mapping error for benchmarking.
+- Sampling: same row-major pixel walk, transparent skip, 32^3 histogram bins
+  and power-of-two stride cap (`COLORSET_SAMPLE_CAP`) as the generator.
+- Deterministic, no floating point in the optimisation loop: bins in numeric
+  key order; k-means++ seeding with a fixed xorshift constant and integer
+  `D2 * count` weights (u128 sum); 10 Lloyd iterations assigning each bin with
+  exact rational centroid comparison (i128 cross-multiplication, ties keep
+  lower cluster index); integer centroid sums/counts; rounded 0..255 output
+  sorted by (luminance, r, g, b). Fewer than 64 distinct bins duplicates
+  deterministic bins so all 64 slots stay valid.
+- CLI: `colorset --solve [--cm C] [make opts] --out TXT`, also prints the
+  solved error, the generated 55+9 palette error and the shipped default
+  colourset error on the same grid. GUI: `Solve from map` in the colourset
+  editor modal fills the 64-slot buffer + Reset baseline; existing slot
+  editor + Save As unchanged. Normal `colorset` generation is untouched when
+  `--solve` is not passed / the button is not pressed.

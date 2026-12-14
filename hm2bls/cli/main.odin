@@ -58,6 +58,7 @@ Gen_Opts :: struct {
 	hm_out:        string,
 	cm_out:        string,
 	from_save:     string, // colorset subcommand: extract palette from a .bls
+	solve:         bool, // colorset subcommand: 64-colour per-map solver
 	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
 	// named-preset plumbing: --settings loads a GUI Settings JSON as the
 	// base (explicit flags win); --save-settings writes the final opts.
@@ -95,6 +96,7 @@ default_opts :: proc() -> Gen_Opts {
 		hm_out = "",
 		cm_out = "",
 		from_save = "",
+		solve = false,
 		paint_seed = hm.BIOME_PAINT_SEED,
 		load_settings = "",
 		save_settings = "",
@@ -255,7 +257,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
-	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--theme NAME] [make opts]")
+	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
@@ -279,6 +281,7 @@ usage :: proc() {
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
 	fmt.println("  --from-save FILE.BLS (extract the save's embedded 64-colour palette)")
+	fmt.println("  --solve (k-means 64-colour palette minimising mapping error on the grid)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
 	fmt.println("  make opts above synthesise a colour map when --cm is omitted")
 }
@@ -361,6 +364,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.out_path = val
 		case "--from-save":
 			o.from_save = val
+		case "--solve":
+			o.solve = true
 		case "--w":
 			if !parse_int_flag(&o.target_w, a, val) {
 				return false
@@ -829,6 +834,34 @@ run_colorset :: proc(o: Gen_Opts) -> int {
 			return 1
 		}
 		grid = img
+	}
+	if o.solve {
+		colours, solved_ok := hm.colorset_solve(grid)
+		if !solved_ok {
+			fmt.println("error: colourset solve needs a grid with opaque pixels")
+			return 1
+		}
+		if !hm.colorset_write(o.out_path, colours[:]) {
+			fmt.printf("error: cannot write %s\n", o.out_path)
+			return 1
+		}
+		fmt.printf("solved %d colours -> %s\n", hm.COLORSET_SLOTS, o.out_path)
+		serr, spx := hm.colorset_total_error(grid, colours[:])
+		fmt.printf("  mapping error: %.0f over %d px (squared RGB(A) 0..255 units)\n", serr, spx)
+		gen_colours, _ := hm.colorset_generate(grid, o.theme)
+		gerr, _ := hm.colorset_total_error(grid, gen_colours[:])
+		fmt.printf("  generated 55+9 palette error: %.0f (%.1f%% of solved)\n", gerr, gerr * 100 / serr if serr > 0 else 0)
+		base := cli_base_dir(context.temp_allocator)
+		jp, _ := filepath.join({base, "hm2bls", "resources", "colorset_default.txt"}, context.temp_allocator)
+		dp := jp
+		if !os.exists(dp) {
+			dp = "hm2bls/resources/colorset_default.txt"
+		}
+		if dcs, dok := hm.load_colorset(dp, context.temp_allocator); dok {
+			derr, _ := hm.colorset_total_error(grid, dcs.colors)
+			fmt.printf("  shipped default colourset error: %.0f (%.1f%% of solved)\n", derr, derr * 100 / serr if serr > 0 else 0)
+		}
+		return 0
 	}
 	colours, info := hm.colorset_generate(grid, o.theme)
 	if !hm.colorset_write(o.out_path, colours[:]) {
