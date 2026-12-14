@@ -79,6 +79,14 @@ Settings :: struct {
 	// (unasked) on purpose, so upgrading asks once for consent. The GUI
 	// maps anything else to Unasked (see utils/update.odin).
 	update_check: int,
+	// Adaptive multi-size LOD for classic presets (large bricks on uniform
+	// footprints, small on detail, chosen per region). Appended without a
+	// SETTINGS_VERSION bump: old files load with LOD off (byte-identical
+	// output). See utils/lod.odin.
+	lod:           bool,
+	// Brick-budget autopilot target brick count (0 = off). Appended the same
+	// way: old files load 0 = off. See utils/budget.odin.
+	budget:        int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

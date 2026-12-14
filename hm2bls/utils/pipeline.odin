@@ -142,6 +142,14 @@ Generate_Params :: struct {
 	colour_source:   Colour_Source,
 	colour_theme:    int, // Auto_Biome theme index (clamped; 0 = Grasslands)
 	colour_seed:     int, // Auto_Biome seed; 0 reads as the fixed BIOME_PAINT_SEED
+	// Adaptive multi-size LOD for the classic presets (Default/Mini/MiniTall):
+	// large bricks on uniform footprints, small bricks on detail, chosen per
+	// region (see utils/lod.odin). Off = output byte-identical to optimize.
+	lod:             bool,
+	// Brick-budget autopilot: target brick count (0 = off). When set, the
+	// pipeline lowers the effective resolution (and reports what it chose) so
+	// the exact brick count lands at or under the target; see utils/budget.odin.
+	budget:          int,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -167,6 +175,333 @@ mirror_columns :: proc(a: []$T, w, h: int) {
 	}
 }
 
+// load_hm_at loads the heightmap at (tw, th) (0 = native) or resamples the
+// paint-editor override to it. Caller owns rgba/h16.
+load_hm_at :: proc(p: Generate_Params, tw, th: int) -> (img: ImageRGBA, err: string, ok: bool) {
+	if p.use_hm_override && p.hm_override.rgba != nil {
+		w := tw if tw > 0 else p.hm_override.width
+		h := th if th > 0 else p.hm_override.height
+		return resize_image_rgba(p.hm_override, w, h), "", true
+	}
+	loaded, hm_ok := load_image_rgba(p.hm_path, i32(tw), i32(th))
+	if !hm_ok {
+		return {}, fmt.tprintf("cannot load heightmap: %s", p.hm_path), false
+	}
+	return loaded, "", true
+}
+
+// load_cm_at loads the colormap at the grid size (or resamples the biome
+// override). Colour grids never carry the height truth: any h16 a 16-bit
+// colour file decoded with is dropped so mapping stays on the 8-bit path.
+load_cm_at :: proc(p: Generate_Params, w, h: int) -> (img: ImageRGBA, err: string, ok: bool) {
+	if p.use_cm_override && p.cm_override.rgba != nil {
+		img = resize_image_rgba(p.cm_override, w, h)
+	} else {
+		loaded, cm_ok := load_image_rgba(p.cm_path, i32(w), i32(h))
+		if !cm_ok {
+			return {}, fmt.tprintf("cannot load colormap: %s", p.cm_path), false
+		}
+		img = loaded
+	}
+	if img.h16 != nil {
+		delete(img.h16)
+		img.h16 = nil
+	}
+	return img, "", true
+}
+
+// classic_stacks is the gapfill pass on the classic/Layered grid: a column
+// gets ceil(drop / brick_h) bricks when a neighbour is more than one brick
+// lower, so cliff walls stay solid. ModTer also compares the four diagonal
+// neighbours: at large cell sizes a diagonal drop leaves under-tower bands
+// visible at grazing angles (diagonal point-contacts are not faces, so
+// nothing else seals them). 1x1-scale presets keep cardinal-only behaviour.
+classic_stacks :: proc(
+	heights: []int,
+	w, h, brick_h: int,
+	do_gapfill, diag: bool,
+	allocator := context.allocator,
+) -> []int {
+	stacks := make([]int, w*h, allocator)
+	for i in 0 ..< len(stacks) {
+		stacks[i] = 1
+	}
+	if !do_gapfill {
+		return stacks
+	}
+	fill_from :: proc(hv, nh, brick_h: int) -> int {
+		gap := hv - nh
+		if gap > brick_h {
+			return int(math.ceil(f32(gap) / f32(brick_h)))
+		}
+		return 1
+	}
+	for row in 0 ..< h {
+		for col in 0 ..< w {
+			idx := row * w + col
+			hv := heights[idx]
+			best := 1
+			if row > 0 {
+				n := fill_from(hv, heights[(row-1)*w+col], brick_h)
+				if n > best {
+					best = n
+				}
+			}
+			if row < h - 1 {
+				n := fill_from(hv, heights[(row+1)*w+col], brick_h)
+				if n > best {
+					best = n
+				}
+			}
+			if col > 0 {
+				n := fill_from(hv, heights[row*w+col-1], brick_h)
+				if n > best {
+					best = n
+				}
+			}
+			if col < w - 1 {
+				n := fill_from(hv, heights[row*w+col+1], brick_h)
+				if n > best {
+					best = n
+				}
+			}
+			if diag {
+				if row > 0 && col > 0 {
+					n := fill_from(hv, heights[(row-1)*w+col-1], brick_h)
+					if n > best {
+						best = n
+					}
+				}
+				if row > 0 && col < w - 1 {
+					n := fill_from(hv, heights[(row-1)*w+col+1], brick_h)
+					if n > best {
+						best = n
+					}
+				}
+				if row < h - 1 && col > 0 {
+					n := fill_from(hv, heights[(row+1)*w+col-1], brick_h)
+					if n > best {
+						best = n
+					}
+				}
+				if row < h - 1 && col < w - 1 {
+					n := fill_from(hv, heights[(row+1)*w+col+1], brick_h)
+					if n > best {
+						best = n
+					}
+				}
+			}
+			stacks[idx] = best
+		}
+	}
+	return stacks
+}
+
+// Cp_Grid is the classic/Layered generation grid: one cell per pixel, heights
+// in plates (finalised + game-orientation X mirror), mapped colour slots,
+// gapfill tower counts and the world pitch of one cell.
+Cp_Grid :: struct {
+	w:       int,
+	h:       int,
+	heights: []int,
+	indices: []u8,
+	stacks:  []int,
+	pitch_x: f32,
+	pitch_y: f32,
+}
+
+cp_grid_destroy :: proc(g: ^Cp_Grid) {
+	if g.heights != nil {
+		delete(g.heights)
+	}
+	if g.indices != nil {
+		delete(g.indices)
+	}
+	if g.stacks != nil {
+		delete(g.stacks)
+	}
+	g^ = {}
+}
+
+// classic_prepare builds the classic/Layered generation grid from loaded
+// images: colour mapping (File grid or auto-synthesised from the source
+// heights, through the shared colour options), height finalisation
+// (resize_z/clamp/ground), colour post-processing (hillshade / slope tint,
+// BEFORE the X mirror so preview and save agree per source cell), the game
+// X-axis mirror and the gapfill tower counts.
+classic_prepare :: proc(
+	p: Generate_Params,
+	cs: Colorset,
+	hm_img, cm_img: ImageRGBA,
+) -> (g: Cp_Grid, err: string, ok: bool) {
+	w, h := hm_img.width, hm_img.height
+	needs_cm := p.colour_source == .File
+	cm_opts := Color_Map_Opts{perceptual = p.perceptual_colour, dither = p.colour_dither}
+	hf, hf_ok := heights_f32_from_image(hm_img)
+	if !hf_ok {
+		return {}, "height conversion failed", false
+	}
+	// THE height read path: 0..1 floats (h16/65535 when present, else
+	// R/255), scaled x255 to plate units so finalize mirrors the legacy int
+	// math exactly (8-bit reads round to exact integers here). One rounding
+	// to int plates below; everything downstream (stacks, optimize identity,
+	// emit, flora) uses those plates.
+	//
+	// Colours: File maps the loaded/override grid; auto sources paint a grid
+	// from the 0..1 source heights (the same grid the editor's Auto-biome sees)
+	// and map it through the same colour options. No colormap for auto.
+	indices: []u8
+	map_ok := false
+	if needs_cm {
+		indices, map_ok = map_colors_opts(cm_img, cs, cm_opts)
+		if !map_ok {
+			delete(hf)
+			return {}, "colour mapping failed", false
+		}
+	} else {
+		synth := synth_colours(hf, w, h, p.colour_source, p.colour_theme, p.colour_seed, p.cancel)
+		if synth == nil {
+			delete(hf)
+			return {}, "cancelled", false
+		}
+		img := ImageRGBA {
+			width       = w,
+			height      = h,
+			pixel_bytes = 4,
+			rgba        = synth,
+		}
+		indices, map_ok = map_colors_opts(img, cs, cm_opts)
+		delete(synth)
+		if !map_ok {
+			delete(hf)
+			return {}, "colour mapping failed", false
+		}
+	}
+	if gen_cancelled(p) {
+		delete(hf)
+		delete(indices)
+		return {}, "cancelled", false
+	}
+	plates := make([]f32, w*h)
+	have_h16 := hm_img.h16 != nil && len(hm_img.h16) == w*h
+	if have_h16 {
+		for i in 0 ..< w*h {
+			plates[i] = hf[i] * 255.0
+		}
+	} else {
+		for i in 0 ..< w*h {
+			plates[i] = math.round(hf[i] * 255.0)
+		}
+	}
+	delete(hf)
+	_, _ = finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
+	heights := make([]int, w*h)
+	for v, i in plates {
+		heights[i] = int(math.round(v))
+	}
+	delete(plates)
+	small, _ := preset_bricks(p.preset)
+	if preset_is_modter(p.preset) {
+		cube, _ := modter_set(modter_valid_size(p.modter_size))
+		small = cube
+	}
+	if p.hillshade || p.slope_tint {
+		// Baked colour post-processing on the final pixel grid, before the
+		// X mirror: preview keeps the unmirrored grid, so both agree per
+		// source cell. Heights are the finalized plate grid; pitch is the
+		// small brick's world footprint (Layered: its cell size).
+		postprocess_colours(
+			indices,
+			heights,
+			w,
+			h,
+			f32(small.shape_x) * 0.5,
+			cs,
+			cm_opts,
+			p.hillshade,
+			p.slope_tint,
+		)
+	}
+	// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
+	// camera looking along -Y, and in that view screen-right is -X while
+	// image columns increase to the right. Mirror the grid once here so
+	// every later pass — stacks, LOD/optimize, wedge census, flora, emit —
+	// sees the orientation the game actually shows. The paint editor and
+	// the 3D preview keep the unmirrored (screen-space) grid.
+	mirror_columns(heights, w, h)
+	mirror_columns(indices, w, h)
+	stacks := classic_stacks(heights, w, h, small.shape_z, p.do_gapfill, preset_is_modter(p.preset))
+	return Cp_Grid{
+		w = w,
+		h = h,
+		heights = heights,
+		indices = indices,
+		stacks = stacks,
+		pitch_x = f32(small.shape_x) * 0.5,
+		pitch_y = f32(small.shape_y) * 0.5,
+	}, "", true
+}
+
+// classic_optimize is the fixed-alignment optimize pass: uniform kx*ky blocks
+// (identical heights AND colours) collapse into the large brick. It bumps
+// every cell of a merged block to the block's max stack (safe: equal tops, the
+// extra bricks extend downward into the ground) and returns the per-cell
+// use_large / skip masks. ModTer has no large brick, so merge_ratio is 1x1 and
+// nothing merges.
+classic_optimize :: proc(
+	heights: []int,
+	indices: []u8,
+	stacks: []int,
+	w, h: int,
+	small, large: BrickDef,
+	allocator := context.allocator,
+) -> (use_large: []bool, skip: []bool) {
+	use_large = make([]bool, w * h, allocator)
+	skip = make([]bool, w * h, allocator)
+	kx, ky := merge_ratio(small, large)
+	if kx < 2 || ky < 2 {
+		return
+	}
+	for row := 0; row + ky <= h; row += ky {
+		for col := 0; col + kx <= w; col += kx {
+			base := row * w + col
+			bh0, bc0 := heights[base], indices[base]
+			uniform := true
+			max_stack := stacks[base]
+			for dr in 0 ..< ky {
+				for dc in 0 ..< kx {
+					i := (row+dr) * w + (col+dc)
+					if heights[i] != bh0 || indices[i] != bc0 {
+						uniform = false
+						break
+					}
+					if stacks[i] > max_stack {
+						max_stack = stacks[i]
+					}
+				}
+				if !uniform {
+					break
+				}
+			}
+			if !uniform {
+				continue
+			}
+			for dr in 0 ..< ky {
+				for dc in 0 ..< kx {
+					i := (row+dr) * w + (col+dc)
+					stacks[i] = max_stack
+					if dr == 0 && dc == 0 {
+						use_large[i] = true
+					} else {
+						skip[i] = true
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
@@ -186,18 +521,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			MAX_PIXELS,
 		), false
 	}
+	is_modter := preset_is_modter(p.preset)
+	is_full := p.preset == .ModTerFull
+	full_gran := modter_gran_valid(p.modter_gran)
+	small, large := preset_bricks(p.preset)
+	wedge: BrickDef
+	needs_cm := p.colour_source == .File
+	cm_opts := Color_Map_Opts{perceptual = p.perceptual_colour, dither = p.colour_dither}
+
 	// --- load heightmap (or take the paint-editor override) ---
-	hm_img: ImageRGBA
-	if p.use_hm_override && p.hm_override.rgba != nil {
-		tw := p.target_w if p.target_w > 0 else p.hm_override.width
-		th := p.target_l if p.target_l > 0 else p.hm_override.height
-		hm_img = resize_image_rgba(p.hm_override, tw, th)
-	} else {
-		loaded, hm_ok := load_image_rgba(p.hm_path, i32(p.target_w), i32(p.target_l))
-		if !hm_ok {
-			return fmt.tprintf("cannot load heightmap: %s", p.hm_path), false
-		}
-		hm_img = loaded
+	hm_img, hm_err, hm_ok := load_hm_at(p, p.target_w, p.target_l)
+	if !hm_ok {
+		return hm_err, false
 	}
 	defer delete(hm_img.rgba)
 	defer delete(hm_img.h16)
@@ -205,7 +540,10 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if w <= 0 || h <= 0 {
 		return "heightmap is empty", false
 	}
-	if w * h > MAX_PIXELS {
+	// The pixel guard: a brick-budget run may start above it and downscale
+	// itself below; everything else (and ModTer Full, which cannot resample)
+	// is refused as before.
+	if w * h > MAX_PIXELS && (p.budget <= 0 || is_full) {
 		return fmt.tprintf(
 			"too big: %dx%d = %d columns (limit %d), set Width/Height to downscale (try 256x256)",
 			w,
@@ -217,14 +555,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 
 	// --- colours: a loaded/override grid (File), or synthesised from the
 	// heights (the auto modes). Only File needs a colormap input; the auto
-	// modes paint their grid right after the heights are read below.
-	needs_cm := p.colour_source == .File
+	// modes paint their grid inside classic_prepare / the Full branch.
 	if needs_cm && p.cm_path == "" && !(p.use_cm_override && p.cm_override.rgba != nil) {
 		return "no colormap selected", false
 	}
 	cm_img: ImageRGBA
-	// Function-scope cleanup: a defer inside the `if` below would run at the
-	// end of that block (Odin scopes defers), freeing the grid before use.
+	// Function-scope cleanup: reassigned on a budget reload, so the current
+	// variables are read when the deferred statement runs at scope exit.
 	defer {
 		if cm_img.rgba != nil {
 			delete(cm_img.rgba)
@@ -234,23 +571,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 	if needs_cm {
-		if p.use_cm_override && p.cm_override.rgba != nil {
-			cm_img = resize_image_rgba(p.cm_override, w, h)
-		} else {
-			loaded, cm_ok := load_image_rgba(p.cm_path, i32(w), i32(h))
-			if !cm_ok {
-				return fmt.tprintf("cannot load colormap: %s", p.cm_path), false
-			}
-			cm_img = loaded
+		ci, cerr, cok := load_cm_at(p, w, h)
+		cm_img = ci
+		if !cok {
+			return cerr, false
 		}
 		if cm_img.width != w || cm_img.height != h {
 			return "colormap size mismatch after resize", false
-		}
-		// Colour grids never carry the height truth: drop any h16 a 16-bit
-		// colour file decoded with, so mapping stays on the 8-bit path.
-		if cm_img.h16 != nil {
-			delete(cm_img.h16)
-			cm_img.h16 = nil
 		}
 	}
 
@@ -271,77 +598,57 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 	t1 := time.now()
 
-	// --- map colours (per pixel; modTer samples the cell centre later) ---
-	// File: straight from the loaded grid. Auto: after the heights are read
-	// below, so the painter sees exactly the grid the editor paints.
-	cm_opts := Color_Map_Opts{perceptual = p.perceptual_colour, dither = p.colour_dither}
-	indices_px: []u8
-	map_ok: bool
-	if needs_cm {
-		indices_px, map_ok = map_colors_opts(cm_img, cs, cm_opts)
-		if !map_ok {
-			return "colour mapping failed", false
+	// --- brick-budget autopilot: pick the effective resolution -----------
+	// Runs before the grid is built: the candidate resolutions are evaluated
+	// with the same prepare + tile/merge count the real generation uses, so
+	// the reported estimate is the exact brick count of the chosen grid.
+	budget_note := ""
+	if !is_full && p.budget > 0 {
+		choice, cerr := budget_choose(p, &cs, w, h)
+		if cerr != "" {
+			return cerr, false
 		}
-		if gen_cancelled(p) {
-			delete(indices_px)
-			return "cancelled", false
+		if choice.w != w || choice.h != h {
+			// Reload the grids at the chosen size (the same stb resize path a
+			// Width/Height change takes). Free the probe images first; the
+			// function-scope defers free whatever hm_img/cm_img hold at exit.
+			delete(hm_img.rgba)
+			delete(hm_img.h16)
+			hm_img = {}
+			hi, herr, hok := load_hm_at(p, choice.w, choice.h)
+			hm_img = hi
+			if !hok {
+				return herr, false
+			}
+			w, h = hm_img.width, hm_img.height
+			if w * h > MAX_PIXELS {
+				return fmt.tprintf(
+					"too big: %dx%d = %d columns (limit %d), set Width/Height to downscale (try 256x256)",
+					w,
+					h,
+					w * h,
+					MAX_PIXELS,
+				), false
+			}
+			// Auto colour needs no colormap: it is synthesised at the chosen
+			// size from the reloaded heights inside classic_prepare.
+			if needs_cm {
+				delete(cm_img.rgba)
+				delete(cm_img.h16)
+				cm_img = {}
+				ci, cerr2, cok := load_cm_at(p, w, h)
+				cm_img = ci
+				if !cok {
+					return cerr2, false
+				}
+				if cm_img.width != w || cm_img.height != h {
+					return "colormap size mismatch after resize", false
+				}
+			}
 		}
+		budget_note = choice.note
 	}
-	// NOTE: no defer here; ownership transfers to `indices` below, and the
-	// modTer branch frees the pixel arrays explicitly after resampling.
 
-	// --- heights (per pixel, f32 plates) ---
-	// THE read path: 0..1 floats (h16/65535 when present, else R/255),
-	// scaled x255 to plate units so finalize mirrors the legacy int
-	// math exactly (8-bit reads round to exact integers here). One
-	// rounding to int plates below; everything downstream (stacks,
-	// gapfill, optimize identity, emit, flora) uses those plates.
-	hf, hf_ok := heights_f32_from_image(hm_img)
-	if !hf_ok {
-		return "height conversion failed", false
-	}
-	plates := make([]f32, w*h)
-	have_h16 := hm_img.h16 != nil && len(hm_img.h16) == w*h
-	if have_h16 {
-		for i in 0 ..< w*h {
-			plates[i] = hf[i] * 255.0
-		}
-	} else {
-		for i in 0 ..< w*h {
-			plates[i] = math.round(hf[i] * 255.0)
-		}
-	}
-	if !needs_cm {
-		// Auto colour: paint the colour grid from the normalised heights
-		// (the same 0..1 grid the editor's Auto-biome / `paint` sees), then
-		// map it onto the loaded colourset like any other colour grid.
-		synth := synth_colours(hf, w, h, p.colour_source, p.colour_theme, p.colour_seed, p.cancel)
-		if synth == nil {
-			delete(hf)
-			return "cancelled", false
-		}
-		img := ImageRGBA {
-			width       = w,
-			height      = h,
-			pixel_bytes = 4,
-			rgba        = synth,
-		}
-		indices_px, map_ok = map_colors_opts(img, cs, cm_opts)
-		delete(synth)
-		if !map_ok {
-			delete(hf)
-			return "colour mapping failed", false
-		}
-		if gen_cancelled(p) {
-			delete(hf)
-			delete(indices_px)
-			return "cancelled", false
-		}
-	}
-	delete(hf)
-
-	is_modter := preset_is_modter(p.preset)
-	is_full := p.preset == .ModTerFull
 	// The print name is emitted as a bare token in the brick line; whitespace
 	// or a quote would split/corrupt the line on load. Reject it cleanly.
 	if is_modter && !print_name_valid(p.print_name) {
@@ -350,30 +657,83 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			p.print_name,
 		), false
 	}
-	full_gran := modter_gran_valid(p.modter_gran)
-	full_step := modter_step(full_gran)
-	// Ownership: `indices`/`heights` are always the generation grid (pixels
-	// for every classic/Layered preset, base cells for Full) and are freed by
-	// the function-scope defer below. The tiler's plan transfers its own
-	// arrays into them, so nothing is freed twice.
-	indices := indices_px
+	// --- generation grid ---
+	// Ownership: `indices`/`heights`/`stacks` are always the generation grid
+	// and are freed by the function-scope defer below. The Full tiler
+	// transfers its own arrays into them, so nothing is freed twice.
+	indices: []u8
 	heights: []int
+	stacks: []int
+	pitch_x, pitch_y: f32
 	plan: Modter_Plan
 	defer modter_plan_destroy(&plan)
-	small, large := preset_bricks(p.preset)
-	wedge: BrickDef
-	// Grid dims follow the preset: W x H pixels for classic/Layered, the
-	// reduced cell grid for Full.
 	gw, gh := w, h
 	if is_full {
+		// --- map colours (per pixel; Full samples the cell centre later) ---
+		// File: the loaded/override colour grid. Auto: painted from the
+		// source heights read below (the same 0..1 grid the editor uses).
+		px: []u8
+		px_ok := false
+		hf, hf_ok := heights_f32_from_image(hm_img)
+		if !hf_ok {
+			return "height conversion failed", false
+		}
+		if needs_cm {
+			px, px_ok = map_colors_opts(cm_img, cs, cm_opts)
+			if !px_ok {
+				delete(hf)
+				return "colour mapping failed", false
+			}
+			if gen_cancelled(p) {
+				delete(hf)
+				delete(px)
+				return "cancelled", false
+			}
+		} else {
+			synth := synth_colours(hf, w, h, p.colour_source, p.colour_theme, p.colour_seed, p.cancel)
+			if synth == nil {
+				delete(hf)
+				return "cancelled", false
+			}
+			img := ImageRGBA {
+				width       = w,
+				height      = h,
+				pixel_bytes = 4,
+				rgba        = synth,
+			}
+			px, px_ok = map_colors_opts(img, cs, cm_opts)
+			delete(synth)
+			if !px_ok {
+				delete(hf)
+				return "colour mapping failed", false
+			}
+			if gen_cancelled(p) {
+				delete(hf)
+				delete(px)
+				return "cancelled", false
+			}
+		}
+		defer delete(px)
+		// --- heights (per pixel, f32 plates) ---
+		plates := make([]f32, w*h)
+		defer delete(plates)
+		have_h16 := hm_img.h16 != nil && len(hm_img.h16) == w*h
+		if have_h16 {
+			for i in 0 ..< w*h {
+				plates[i] = hf[i] * 255.0
+			}
+		} else {
+			for i in 0 ..< w*h {
+				plates[i] = math.round(hf[i] * 255.0)
+			}
+		}
+		delete(hf)
 		scale := modter_gran_scale(full_gran)
 		cw := (w + scale - 1) / scale
 		ch := (h + scale - 1) / scale
-		hf := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
-		cc := modter_reduce_colours(indices_px, w, h, cw, ch, scale, context.temp_allocator)
-		delete(indices)
-		indices = nil
-		surf := modter_prepare_heights(hf, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
+		hf_cell := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
+		cc := modter_reduce_colours(px, w, h, cw, ch, scale, context.temp_allocator)
+		surf := modter_prepare_heights(hf_cell, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
 		if p.hillshade || p.slope_tint {
 			// Colour post-processing runs before the X mirror so preview and
 			// save derive the same shade per source cell (see COLOR_FX.md).
@@ -405,19 +765,23 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		indices = plan.colours
 		plan.colours = nil
 		gw, gh = plan.w, plan.h
+		pitch_x = modter_step_px(full_gran)
+		pitch_y = pitch_x
 	} else {
-		_, _ = finalize_heights_f32(plates, p.max_z, f32(p.step), p.do_ground, p.preset, p.modter_size)
-		heights = make([]int, w*h)
-		for v, i in plates {
-			heights[i] = int(math.round(v))
+		g, gerr, gok := classic_prepare(p, cs, hm_img, cm_img)
+		if !gok {
+			return gerr, false
 		}
+		heights = g.heights
+		indices = g.indices
+		stacks = g.stacks
+		pitch_x, pitch_y = g.pitch_x, g.pitch_y
 		if is_modter {
 			cube, wdef := modter_set(modter_valid_size(p.modter_size))
 			small, large = cube, cube
 			wedge = wdef
 		}
 	}
-	delete(plates)
 	defer {
 		if heights != nil {
 			delete(heights)
@@ -425,46 +789,12 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		if indices != nil {
 			delete(indices)
 		}
-	}
-	if !is_full {
-		if p.hillshade || p.slope_tint {
-			// Baked colour post-processing on the final pixel grid (before the
-			// X mirror: preview keeps the unmirrored grid, so both agree per
-			// source cell). Heights are the finalized plate grid; pitch is the
-			// small brick's world footprint.
-			postprocess_colours(
-				indices,
-				heights,
-				w,
-				h,
-				f32(small.shape_x) * 0.5,
-				cs,
-				cm_opts,
-				p.hillshade,
-				p.slope_tint,
-			)
+		if stacks != nil {
+			delete(stacks)
 		}
-		// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
-		// camera looking along -Y, and in that view screen-right is -X while
-		// image columns increase to the right. Emitting straight from image
-		// columns therefore produced a horizontally mirrored map in game
-		// (verified with a 4033x4033 photo map, 2026-12-08). Mirror the whole
-		// generation grid once, here, so every later pass — gapfill, wedge and
-		// ramp census, optimize, flora, emit — sees the orientation the game
-		// actually shows. The paint editor and the 3D preview keep the
-		// unmirrored (screen-space) grid, which is why both looked correct.
-		// (Full mirrors its reduced cell grid above, before the tiler.)
-		mirror_columns(heights, w, h)
-		mirror_columns(indices, w, h)
 	}
-
-		// World pitch of one cell (= one pixel, or one Full base cell): half
-	// the small brick's stud footprint, so same-size bricks tile edge-to-edge.
-	pitch_x := f32(small.shape_x) * 0.5
-	pitch_y := f32(small.shape_y) * 0.5
-	if is_full {
-		pitch_x = modter_step_px(full_gran)
-		pitch_y = pitch_x
+	if gen_cancelled(p) {
+		return "cancelled", false
 	}
 	if p.times != nil {
 		p.times.mapping = time.duration_seconds(time.since(t1))
@@ -476,139 +806,47 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	// --- per-column work data ---
-	stacks := make([]int, w * h)
-	defer delete(stacks)
-	for i in 0 ..< len(stacks) {
-		stacks[i] = 1
-	}
-	use_large := make([]bool, w * h)
-	defer delete(use_large)
-	skip := make([]bool, w * h)
-	defer delete(skip)
-
-	// --- gapfill: ceil(gap / small_z) towers where drop exceeds small_z.
-	// modTer also compares the four diagonal neighbours: at large cell
-	// sizes a diagonal drop leaves under-tower bands visible at grazing
-	// angles (diagonal point-contacts are not faces, so nothing else seals
-	// them). 1x1-scale presets keep cardinal-only behaviour.
-	// (ModTerFull has its own shape-aware gapfill after top selection,
-	// since fractional tops are shorter than a full band.)
-	if p.do_gapfill && !is_full {
-		diag := is_modter
-		fill_from :: proc(hv, nh, brick_h: int) -> int {
-			gap := hv - nh
-			if gap > brick_h {
-				return int(math.ceil(f32(gap) / f32(brick_h)))
-			}
-			return 1
-		}
-		for row in 0 ..< h {
-			for col in 0 ..< w {
-				idx := row * w + col
-				hv := heights[idx]
-				best := 1
-				if row > 0 {
-					n := fill_from(hv, heights[(row-1)*w+col], small.shape_z)
-					if n > best {
-						best = n
-					}
-				}
-				if row < h - 1 {
-					n := fill_from(hv, heights[(row+1)*w+col], small.shape_z)
-					if n > best {
-						best = n
-					}
-				}
-				if col > 0 {
-					n := fill_from(hv, heights[row*w+col-1], small.shape_z)
-					if n > best {
-						best = n
-					}
-				}
-				if col < w - 1 {
-					n := fill_from(hv, heights[row*w+col+1], small.shape_z)
-					if n > best {
-						best = n
-					}
-				}
-				if diag {
-					if row > 0 && col > 0 {
-						n := fill_from(hv, heights[(row-1)*w+col-1], small.shape_z)
-						if n > best {
-							best = n
-						}
-					}
-					if row > 0 && col < w - 1 {
-						n := fill_from(hv, heights[(row-1)*w+col+1], small.shape_z)
-						if n > best {
-							best = n
-						}
-					}
-					if row < h - 1 && col > 0 {
-						n := fill_from(hv, heights[(row+1)*w+col-1], small.shape_z)
-						if n > best {
-							best = n
-						}
-					}
-					if row < h - 1 && col < w - 1 {
-						n := fill_from(hv, heights[(row+1)*w+col+1], small.shape_z)
-						if n > best {
-							best = n
-						}
-					}
-				}
-				stacks[idx] = best
-			}
-		}
-	}
-
-	if gen_cancelled(p) {
-		return "cancelled", false
+	// `stacks` came from the gapfill pass in classic_prepare (Full has its
+	// own shape-aware gapfill inside the tiler; its stacks stay nil and are
+	// never read).
+	// --- adaptive multi-size LOD (classic presets only) ---
+	// When on, the LOD planner replaces the fixed-alignment optimize pass:
+	// it collapses any kx*ky footprint whose heights fit in Step plates (and
+	// whose colours drift by at most LOD_COLOUR_DRIFT slots) into one column
+	// of large bricks, per region. Height error stays in [0, Step] plates.
+	lod_plan: Lod_Plan
+	defer lod_plan_destroy(&lod_plan)
+	lod_on := p.lod && !is_modter && !is_full
+	if lod_on {
+		lod_plan = lod_plan_build(
+			heights,
+			indices,
+			stacks,
+			w,
+			h,
+			small,
+			large,
+			&cs,
+			max(p.step, 1),
+			LOD_COLOUR_DRIFT,
+		)
 	}
 
 	// --- optimize: merge uniform kx x ky cell blocks into the large brick ---
-	// (ModTer has no large brick: merge_ratio is 1x1, so this is skipped.)
-	if p.do_optimize && !is_modter {
-		kx, ky := merge_ratio(small, large)
-		if kx >= 2 && ky >= 2 {
-			for row := 0; row + ky <= h; row += ky {
-				for col := 0; col + kx <= w; col += kx {
-					base := row * w + col
-					bh0, bc0 := heights[base], indices[base]
-					uniform := true
-					max_stack := stacks[base]
-					for dr in 0 ..< ky {
-						for dc in 0 ..< kx {
-							i := (row+dr) * w + (col+dc)
-							if heights[i] != bh0 || indices[i] != bc0 {
-								uniform = false
-								break
-							}
-							if stacks[i] > max_stack {
-								max_stack = stacks[i]
-							}
-						}
-						if !uniform {
-							break
-						}
-					}
-					if !uniform {
-						continue
-					}
-					for dr in 0 ..< ky {
-						for dc in 0 ..< kx {
-							i := (row+dr) * w + (col+dc)
-							stacks[i] = max_stack
-							if dr == 0 && dc == 0 {
-								use_large[i] = true
-							} else {
-								skip[i] = true
-							}
-						}
-					}
-				}
-			}
-		}
+	// (ModTer has no large brick: merge_ratio is 1x1, so this is skipped.
+	// LOD supersedes it: the planner already merges every uniform footprint
+	// optimize would, at any alignment, plus the Step-tolerant ones.)
+	use_large: []bool
+	skip: []bool
+	if p.do_optimize && !is_modter && !lod_on {
+		use_large, skip = classic_optimize(heights, indices, stacks, w, h, small, large)
+	} else {
+		use_large = make([]bool, w * h)
+		skip = make([]bool, w * h)
+	}
+	defer {
+		delete(use_large)
+		delete(skip)
 	}
 
 	// --- modTer wedge caps (shared census in bricks.odin: convex outer
@@ -632,6 +870,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	total_est := 0
 	if is_full {
 		total_est = plan.bricks
+	} else if lod_on {
+		total_est = lod_plan.total
 	} else {
 		for s, i in stacks {
 			total_est += s
@@ -729,6 +969,25 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			idx := row * w + col
 			if skip[idx] {
 				continue
+			}
+			if lod_on {
+				// LOD group anchored here: one column of large bricks for
+				// the whole kx*ky footprint, top quantised to the tallest
+				// covered cell (error in [0, Step] plates).
+				if ai := lod_plan.anchor[idx]; ai >= 0 {
+					gr := lod_plan.groups[ai]
+					gx := cell_center(gr.col, pitch_x, gr.kx)
+					gy := cell_center(gr.row, pitch_y, gr.ky)
+					for s in 0 ..< gr.bricks {
+						bottom := gr.top - (gr.bricks - 1 - s) * large.shape_z
+						brick_line(&bb, large.ui_name, gx, gy, brick_z(bottom, large.shape_z), 0, gr.color, p.bl_id, p.write_owner, prt)
+						brick_count += 1
+					}
+					continue
+				}
+				if lod_plan.covered[idx] {
+					continue
+				}
 			}
 			top := heights[idx]
 			count := stacks[idx]
@@ -854,5 +1113,18 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if p.flora {
 		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
 	}
-	return fmt.tprintf("%d bricks -> %s (%dx%d)%s", brick_count, p.out_path, w, h, flora_note), true
+	lod_note := ""
+	if lod_on && p.budget <= 0 {
+		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
+	}
+	return fmt.tprintf(
+		"%d bricks -> %s (%dx%d)%s%s%s",
+		brick_count,
+		p.out_path,
+		w,
+		h,
+		budget_note,
+		lod_note,
+		flora_note,
+	), true
 }

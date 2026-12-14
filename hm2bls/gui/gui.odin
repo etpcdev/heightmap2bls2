@@ -37,6 +37,7 @@ ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
 ID_SMOOTH   :: 18
+ID_BUDGET   :: 20
 ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
 ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
 ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
@@ -124,6 +125,8 @@ App :: struct {
 	ground:      bool,
 	gapfill:     bool,
 	optimize:    bool,
+	lod:         bool, // adaptive multi-size LOD (classic presets)
+	budget:      int, // brick-budget autopilot target (0 = off)
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
@@ -458,6 +461,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.ground = false
 	app.gapfill = true
 	app.optimize = false
+	app.lod = false
+	app.budget = 0
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
@@ -528,6 +533,8 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		ground = app.ground,
 		gapfill = app.gapfill,
 		optimize = app.optimize,
+		lod = app.lod,
+		budget = app.budget,
 		write_owner = app.write_owner,
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
@@ -592,6 +599,8 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.ground = s.ground
 	app.gapfill = s.gapfill
 	app.optimize = s.optimize
+	app.lod = s.lod
+	app.budget = max(s.budget, 0)
 	app.write_owner = s.write_owner
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour
@@ -1425,6 +1434,8 @@ frame :: proc(app: ^App) {
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
 		row.y += ROW_CHECK
 		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+		row.y += ROW_CHECK
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "LOD (adaptive large bricks)", &app.lod)
 	}
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
@@ -1440,6 +1451,16 @@ frame :: proc(app: ^App) {
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
 	row.y += 24 // clear the owner checkbox above by 4
+	if !is_full {
+		// Brick-budget autopilot target (0 = off): lowers the effective
+		// resolution (and reports it) so the save lands at or under N bricks.
+		row.y += 18
+		num_row(&ui, "Brick budget (0 = off)", &app.budget, ID_BUDGET, row)
+		if app.budget < 0 {
+			app.budget = 0
+		}
+		row.y += ROW_BOX_NEXT
+	}
 	draw_label("Default", row.x, row.y, col_text_dim)
 	preset_btn_w := (row.w - 8) / 3
 	draw_label("4n8", row.x + preset_btn_w + 4 + preset_btn_w - 15, row.y, col_text_dim)
@@ -1875,7 +1896,7 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -1883,7 +1904,7 @@ preview_key :: proc(app: ^App) -> string {
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint,
-		int(app.gen_colour))
+		int(app.gen_colour), app.lod, app.budget)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
