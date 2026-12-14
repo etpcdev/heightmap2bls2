@@ -358,7 +358,11 @@ modter_base_kinds :: proc(
 		return modter_flat_class_of(sz, step, unit, hv)
 	}
 
-	// --- pass 2: ramp landing + flank compatibility (unchanged).
+	// --- pass 2: ramp landing + flank toe seal. The landing cell must be a
+	// flat top at the ramp's toe (its zero-area toe edge has to sit on solid
+	// at exactly that level), while a flank only has to be at or above the
+	// toe — a ramp is closed over its whole footprint, so a flank beside a
+	// lower piece is a slope side, not a slit (round 2; see the block below).
 	for row in 0 ..< h {
 		if modter_tile_cancelled(cancel, row) {
 			return
@@ -395,6 +399,18 @@ modter_base_kinds :: proc(
 				s1x, s1y = col - 1, row
 				s2x, s2y = col + 1, row
 			}
+			// A ramp is a CLOSED solid over its whole footprint: its bottom
+			// is a full quad at `toe`, its flank faces are triangles from
+			// toe..top, and its W (toe) edge has zero area. So the only
+			// condition the flank ring must satisfy is that the neighbour's
+			// own top is at or above our toe — then no slit can open under
+			// the flank (the neighbour's body reaches the ramp's bottom
+			// plane), and a flank face that is left visible is a normal
+			// slope side, not a hole. The previous revision ALSO demanded
+			// the flank neighbour be a flat top (cube/CB) or an identical
+			// ramp, which turned ~1000 slope cells into full cubes on a
+			// smoothed map: a ramp beside a perpendicular ramp or a corner
+			// is sealed and reads as slope, so only the height test stays.
 			sxs := [2][2]int{{s1x, s1y}, {s2x, s2y}}
 			for s in sxs {
 				fv, fok := at(heights, w, h, s[0], s[1])
@@ -405,15 +421,6 @@ modter_base_kinds :: proc(
 				if fv < toe {
 					flank_ok = false
 					break
-				}
-				fidx := s[1]*w + s[0]
-				if kind[fidx] != MT_CUBE &&
-					!(kind[fidx] == MT_CORNER && variant[fidx] == MT_CB) {
-					if !(kind[fidx] == MT_RAMP && cls[fidx] == cls[idx] &&
-						angle[fidx] == a && fv == hv) {
-						flank_ok = false
-						break
-					}
 				}
 			}
 			if !landing_ok || !flank_ok {
