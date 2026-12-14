@@ -93,7 +93,7 @@ history and PR bodies.
   `floracheck`): asset classes gated per waterbed/shore/land + biome denies
   (no trees on submerged/shore sand, no cactus in frost, no living conifer
   in dry); sweep proves zero waterbed/shore trees with land counts unchanged.
-- [x] **Sampled flora estimate overlap** — shipped 2026-12-14: whole-map exact to 512, non-overlapping windows + anchor counting above: (S, pre-existing): for maps under
+- [x] **Sampled flora estimate overlap** — shipped 2026-12-14: whole-map exact to 512, non-overlapping windows + anchor counting; (S, pre-existing): for maps under
   384 studs the 3x3 estimate windows overlap, so the predicted flora count
   can be ~44% low (257x257 measured 869 vs 1550). Whole-map path is exact.
   Fix the window stride/whole-map switch in `utils/flora.odin`.
@@ -145,46 +145,45 @@ default-off toggle and must leave the current output byte-identical when off.
   use the largest available brick on flats and the small brick on detail,
   chosen per region. Acceptance: ≥30% fewer bricks than optimize on a test
   map at equal step error.
-- [ ] **Playability pass** (L): compute climb slope, emit ramp/stair
+- [x] **Playability pass** — shipped 2026-12-14: climb limit, shore-to-peak stair route carve, cliff report, preview==save (playcheck 25 maps): (L): compute climb slope, emit ramp/stair
   alternatives on faces above the player's step limit, and flag unclimbable
   cliffs. Acceptance: a shore-to-peak walking route exists on every swept
   map; off = byte-identical.
-- [x] **Dither + perceptual colour** — shipped 2026-12-14: CIELAB nearest + ordered 8x8 Bayer dither, both default off: (S): optional ordered/blue-noise dither
+- [x] **Dither + perceptual colour** — shipped 2026-12-14: CIELAB nearest + 64x64 blue-noise dither, both default off: (S): optional ordered/blue-noise dither
   between the two nearest slots and CIELAB distance in the mapping.
   Acceptance: same grid/seed byte-identical; a gradient swatch shows more
   perceived steps; off = current bytes.
-- [x] **Auto-material colourmap** — shipped 2026-12-14: theme-free rock/scree/sand/snow/grass rules over any colorset: (M): heightmap-only saves colour by slope,
+- [x] **Auto-material colourmap** — shipped 2026-12-14: theme-free rock/scree/sand/snow/grass rules over any colorset (materialcheck); (M): heightmap-only saves colour by slope,
   altitude and shore rules (rock on steeps, sand at water, snow on flat
   highland). Acceptance: a heightmap with no colourmap generates a coherent
   material map, deterministic across reruns.
-- [x] **Baked hillshade + slope tint** — shipped 2026-12-14: independent toggles, off = byte-identical: (M): post-process the colour grid with
-  ambient occlusion/lighting from heights and optional altitude/slope tints.
-  Acceptance: valleys measurably darker than ridges; each effect toggles
-  independently and off = byte-identical.
 - [x] **Hydraulic erosion** — shipped 2026-12-14: opt-in flow/river age solver beside legacy droplets: (M): seeded droplet/flow erosion beside the
   existing thermal talus, with an erode/age slider. Acceptance: same seed
   byte-identical; eroded output has measurably more valley incision.
-- [ ] **River networks** (L): flow accumulation carves channels, colours beds
+- [x] **River networks** — shipped 2026-12-14: priority-flood channels, bed/bank colours, reeds, every river reaches a sink (hydrocheck): (L): flow accumulation carves channels, colours beds
   and banks, and seeds reeds along them. Acceptance: every river reaches a
   lake/sea without an uphill segment.
-- [ ] **Lake flooding** (M, optional): flatten below a chosen sea level and
+- [x] **Lake flooding** — shipped 2026-12-14: opt-in basin flatten to water plane, dry land unchanged: (M, optional): flatten below a chosen sea level and
   fill with water-coloured bricks. Acceptance: flooded basins are flat at the
   plane, dry land is unchanged, off = byte-identical.
 - [x] **Height curve editor** — shipped 2026-12-14: monotone PCHIP curve, live preview, one undo step, preset round-trip: (S): monotone levels/curve remap on heights
   beyond the current resize/clamp. Acceptance: curve is undoable and
   round-trips through presets.
-- [ ] **Biome transition blending** (M): adjacent themes fade over a band
+- [x] **Biome transition blending** — shipped 2026-12-14: altitude-band two-theme smoothstep blend, no seam; off byte-identical: (M): adjacent themes fade over a band
   instead of joining at a hard seam. Acceptance: a two-theme map shows a
   graded band and no single-pixel seam.
-- [x] **Continental masks** — shipped 2026-12-14: island/archipelago/peninsula/continent, default off: (M): island/archipelago/peninsula/continent
+- [x] **Continental masks** — shipped 2026-12-14: 11-mask menu with smooth coasts, Coastline rename, archipelago/continent rework, default off: (M): island/archipelago/peninsula/continent
   presets for the Make tab. Acceptance: each changes the land/water ratio
   measurably at the same seed.
+- [x] **Water level, 3D plane, underwater flora rules** — shipped 2026-12-14:
+  explicit water level (Auto/Make Sea), 3D Water toggle plane, trees denied
+  at/below water, coral underwater-only (`watercheck` 41).
 - [x] **Brush stamps** — shipped 2026-12-14: crater/ridge/cliff/plateau/archipelago, deterministic and undoable: (M): crater, ridge, cliff, plateau and archipelago
   stamps painted like brushes. Acceptance: each stamp is undoable and lands
   where the brush ring shows.
 - [x] **Mirror/symmetry painting** — shipped 2026-12-14: vertical/horizontal/both on height and colour: (S): mirror strokes across the chosen axis
   on both grids. Acceptance: mirrored cells are identical within one pixel.
-- [ ] **Caves, arches, overhangs** (L): ModTer Full only — 3D carve brush,
+- [x] **Caves, arches, overhangs** — shipped 2026-12-14: ModTer Full tunnel/portal/ring carve model + Caves tab + cavecheck (walkable solid-ceiling shells): (L): ModTer Full only — 3D carve brush,
   tunnel ceilings and arch rings. Acceptance: a walkable tunnel with a solid
   ceiling and no floating/unreachable bricks; non-Full presets unchanged.
 - [ ] **Road/bridge carving** (L, optional): A* over a height/flatness cost
@@ -200,16 +199,16 @@ default-off toggle and must leave the current output byte-identical when off.
 - [ ] **Multi-save megamap** (L): split a world above the brick limit into N
   saves plus a manifest. Acceptance: each tile loads independently and seams
   line up brick-for-brick.
-- [ ] **Add-on dependency check** (S): read the Blockland `Add-Ons/` folder
+- [x] **Add-on dependency check** — shipped 2026-12-14: preset pack mapping, root/Add-Ons detection, preflight/Help warning + addoncheck selftest: (S): read the Blockland `Add-Ons/` folder
   and warn when the chosen preset's pack is missing. Acceptance: Mini without
   its pack warns before Generate; nothing changes when the pack is present.
-- [ ] **Print-text signs** (S): place brick-built signposts with the chosen
+- [x] **Print-text signs** — shipped 2026-12-14: peak/chosen-location signposts with chosen print token: (S): place brick-built signposts with the chosen
   print texture at landmarks. Acceptance: the print field renders text on the
   sign bricks in-game.
-- [ ] **Non-collidable decor layer** (S): flora/decor bricks emit collision 0
+- [x] **Non-collidable decor layer** — shipped 2026-12-14: flora/sign decor collision 0 toggle; terrain solid: (S): flora/decor bricks emit collision 0
   so players walk through them. Acceptance: terrain and movement unchanged;
   decor no longer blocks.
-- [ ] **Generation report card** (S): optional JSON/HTML report of bricks by
+- [x] **Generation report card** — shipped 2026-12-14: optional JSON/HTML report with exact counts/timings/size: (S): optional JSON/HTML report of bricks by
   colour, height histogram, biome coverage, timings and file size.
   Acceptance: report counts match the generated save exactly.
 - [x] **Fuzz/property harness** — shipped 2026-12-14: hm2bls-cli fuzz, 14.5k+ cases; found four hardening bugs: (S): random settings/grids must produce a
@@ -217,10 +216,10 @@ default-off toggle and must leave the current output byte-identical when off.
   a few thousand cases with 0 malformed outputs and 0 crashes.
 
 ### Batch C — editor & preview
-- [ ] **Stamp library** (M): save a selection (heights + colour + h16) as a
+- [x] **Stamp library** — shipped 2026-12-14: named selection stamps (heights+colour+h16), lossless round-trip/cross-map reuse (stampcheck 59): (M): save a selection (heights + colour + h16) as a
   named stamp and paste it into any map with an anchor. Acceptance: a stamp
   round-trips losslessly and is reused across two maps.
-- [ ] **Undo timeline** (M): labelled history entries ("Raise 300px",
+- [x] **Undo timeline** — shipped 2026-12-14: History tab, labelled entries, exact jumps undoable (gui tests 13/13): (M): labelled history entries ("Raise 300px",
   "Auto-biome Jungle") with jump-to-state. Acceptance: jumping restores the
   exact grids and is itself undoable.
 - [x] **Image brush** — shipped 2026-12-14: PNG height/colour stamp with footprint preview: (S): paint with a loaded PNG as a height/colour stamp.
@@ -228,13 +227,13 @@ default-off toggle and must leave the current output byte-identical when off.
 - [ ] **Walk-through preview** (M): eye-height camera in the 3D pane with a
   colour-coded climb indicator. Acceptance: the indicator matches the
   playability verdict at sampled cells.
-- [ ] **Precise crop preview** (M): run gapfill/optimize/autotile on a capped
+- [x] **Precise crop preview** — shipped 2026-12-14: exact region pipeline/crop in 3D pane + crop CLI: (M): run gapfill/optimize/autotile on a capped
   region so the preview equals the save there. Acceptance: the preview crop
   matches the generated crop brick-for-brick.
 - [ ] **Before/after split** (S): aligned side-by-side crop of two states
   (pre/post brush or generation). Acceptance: both panes stay aligned while
   orbiting.
-- [ ] **Auto thumbnail** (S): write a PNG preview next to the generated
+- [x] **Auto thumbnail** — shipped 2026-12-14: optional deterministic PNG next to the save: (S): write a PNG preview next to the generated
   `.bls`. Acceptance: thumbnail exists after every successful Generate and is
   optional in Settings.
 - [x] **Colour-ramp editor** — shipped 2026-12-14: session per-theme ramp overrides with preview on map: (S): edit the auto-biome ramp and preview it
@@ -274,6 +273,7 @@ default-off toggle and must leave the current output byte-identical when off.
 
 ## Explicitly dropped (do not re-propose)
 
+- **Baked hillshade + slope tint**: tried in wave 2; removed 2026-12-14 after in-game feedback (did not look good).
 - **Batch export profiles**: superseded by JSON presets (named,
   dropdown, session restore) — a queue runner would duplicate them.
 - **Autosuggest/increment map names**: hotloading in-game requires

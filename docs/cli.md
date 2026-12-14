@@ -6,30 +6,66 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
 
 - Build: `odin build hm2bls/cli -out:hm2bls/hm2bls-cli` (binary gitignored).
   `odin check hm2bls` / GUI build are unaffected by the `cli/` subpackage.
-- `gen --hm H --cm C --cs S --out O [opts]` — file-to-`.bls`. Flags mirror
-  every Generate setting with GUI factory defaults: `--w/--l` (250, 0=native),
-  `--z` (300, 0=no rescale), `--step` (1), `--blid` (999999),
-  `--print` (Letters/-space), `--preset default|mini|minitall|layered|full`,
-  `--ground/--no-ground` (off), `--gapfill/--no-gapfill` (on),
-  `--optimize/--no-optimize` (off), `--owner/--no-owner` (off),
-  `--wedges/--no-wedges` (on), `--cell 4|8|16|32|64` (8; Layered cell size,
-  also accepted as the Full granularity alias), `--gran 4|8|16|32|64` (4;
-  Full base cell + minimum brick footprint), `--smooth 0..20` (0;
-  Full surface box-smoothing passes),
-  `--flora/--no-flora` (off; trees & rocks, theme as biome),
-  `--flora-density PCT` (1..100, default 100), `--times`.
-  Colour source: `--colour-source file|biome|material` (file; biome/material
-  need no `--cm`; `--theme NAME` picks the Auto-biome theme), colour FX
-  `--perceptual`, `--dither`, `--hillshade`, `--slope-tint` (all off; off =
-  byte-identical), LOD/budget `--lod/--no-lod` (off) and `--budget N`
-  (0 = off; lowers effective resolution to fit N bricks).
+- `gen --hm H --cs S --out O [opts]` — file-to-`.bls`. Flags mirror every
+  Generate setting with GUI factory defaults:
+  - Size/height: `--w/--l` (250, 0=native), `--z` (300, 0=no rescale),
+    `--step` (1), `--blid` (999999), `--print` (Letters/-space).
+  - Presets/tiler: `--preset default|mini|minitall|layered|full`, `--ground`
+    (off), `--gapfill` (on), `--optimize` (off), `--owner` (off),
+    `--wedges` (on), `--cell 4|8|16|32|64` (8; Layered cell size, also
+    accepted as the Full granularity alias), `--gran 4|8|16|32|64` (4; Full
+    base cell + minimum brick footprint), `--smooth 0..20` (0; Full surface
+    box-smoothing passes).
+  - Colour: `--colour-source file|biome|material` (file; biome/material need
+    no `--cm`; `--theme NAME` picks the Auto-biome theme), `--perceptual`
+    and `--dither` (both off = byte-identical; CIELAB nearest and 64×64
+    blue-noise threshold dither). Baked hillshade and slope tint were removed
+    in Wave 3 after in-game feedback; old settings keys are ignored.
+  - LOD/budget: `--lod/--no-lod` (off; adaptive multi-size bricks on classic
+    presets) and `--budget N` (0 = off; lowers effective resolution to fit N
+    bricks).
+  - Playability: `--playable` (off; carves a shore-to-peak stair route within
+    the climb limit and reports cliffs), `--play-step N` (3 plates/stud).
+  - Water: `--water PCT|auto` (gen default auto = legacy 5% percentile; Make
+    derives it from `--sea`). Trees are denied at/below the level and
+    underwater-only coral above it; the same level drives lake auto-flood and
+    the GUI 3D Water plane.
+  - Rivers/lakes (off = byte-identical): `--rivers` (flow-accumulation
+    channels, bed/bank colours, reeds), `--river-strength N` (12, 1..60
+    plates at channel centre), `--river-width N` (2, 1..9 cells), `--lakes`
+    (flatten basins below the water plane), `--lake-level N` (-1 = auto
+    plates), `--lake-pct N` (15; auto percentile when `--water` is Auto).
+  - Flora: `--flora/--no-flora` (off; trees & rocks, theme as biome),
+    `--flora-density PCT` (1..100, default 100), `--no-collide-flora` (off;
+    flora/decor bricks emit collision 0), `--flora` honours habitat rules and
+    the water level.
+  - Output extras (off = no extra files, save bytes unchanged): `--signs`
+    (print-text signposts at terrain peaks), `--sign-print NAME` (Letters/A),
+    `--sign-count N` (3, 1..64), `--sign-at X,Y` (one sign at a source-image
+    pixel), `--report` / `--report-html` (write `<save>.report.json` /
+    `.report.html`), `--report-path PATH` (report base path), `--thumbnail`
+    (write `<save>.png` next to the save). `--no-collide-flora` applies to
+    flora and decor.
+  - `--times` prints stage breakdowns.
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
   synchronous biome paint + generate via the override seam (no worker, fixed
   seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
-  `--size` (512), `--seed` (1234), `--scale` (1), `--octaves` (4),
-  `--erosion` (12), `--sea` (50), `--age` (0..60, flow/river erosion age;
-  0 = classic droplets), `--mask none|island|archipelago|peninsula|continent`
-  (none), `--hm-out/--cm-out PNG` grid exports.
+  `--theme2 NAME|N` + `--blend N` (0..100 band width % of height range;
+  0 = off; two-theme altitude-band blend), `--size` (512), `--seed` (1234),
+  `--scale` (1), `--octaves` (4), `--erosion` (12), `--sea` (50),
+  `--age` (0..60, flow/river erosion age; 0 = classic droplets), and the
+  11-mask menu `--mask none|island|archipelago|coastline|continent|atoll|twins|
+  fjords|rift|inlandsea|isles` (default none; aliases accepted: `peninsula`/
+  `penin`, `twin-continents`, `inland-sea`, `scattered-isles`; numeric values
+  keep old presets valid). Also `--hm-out/--cm-out PNG` grid exports.
+  `--save-settings REF` records the Sea-derived water level.
+- `crop --hm H ... --crop X Y W H --out O` — precise crop pipeline: runs the
+  real generation stages for the capped region (snapped to preset alignment,
+  max 128² cells) and writes a valid `.bls` of exactly the bricks whose world
+  centres fall inside the region. Accepts the gen flags above (colour source,
+  FX, LOD/budget, auto-colour, playability, water, rivers/lakes, terrain
+  presets); flora/signs are not part of the crop. See
+  `heightmap2bls/CROP_PREVIEW.md`.
 - `colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]` —
   write a 64-colour Blockland colourset: 55 curated base colours + 9 sampled
   from `--cm` (or a synthesised biome-painted grid when `--cm` is omitted;
@@ -37,35 +73,45 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   a save (header only, never the brick body); `--solve` runs a deterministic
   64-colour k-means solver minimising mapping error on the grid. Deterministic;
   exit 0 ok, 1 write/load failure, 2 usage.
-- Proof/diagnostic commands: `makecheck` (masks/erosion determinism, land
-  ratios, incision), `materialcheck` (Auto-material rule table on synthetic
-  fields), `curvecheck` (height curve 848 checks), `editorcheck` (mirror/
-  image-brush/stamp 38 checks), `fuzz [--iters N --seed S --size N --skip K
-  --flags N]` (random inputs must produce a valid save or clean error, never
-  a crash). All exit 0 on pass, 1 on failure; `floracheck`/`modtercheck` as
-  above.
-- `modtercheck` — ModTer Full piece census + geometry proof: 25 synthetic
-  fields x 5 granularities x 2 colour modes x gapfill on/off; asserts
-  shipped uiNames, footprint/rise geometry, no overlapping positions, exact
-  coverage, plan == emitted count, determinism, plus the decoded-solid
-  seam/hole and too-steep checks over every cell boundary and all eight
-  slope orientations, plus the filler-ladder overlap check; exits 1.
-  Cube-pattern and angle censuses are printed for diagnosis.
-- `floracheck [--size N] [--seed N] [--cs S] [--z N]` — flora habitat
-  acceptance sweep over all 38 biome ids on generated Make-tab terrain:
-  no tree-class asset on waterbed/shore sand, gated land counts equal the
-  ungated same-seed run, biome denies hold (no cactus in frost, no living
-  conifer in dry), reruns identical, preview estimate == save on the
-  whole-map path, zero surface violations. Default 160x160, seed 1234;
-  exits 1 if any biome fails.
-- `paint --hm H --out PNG [--theme NAME] [--seed N] [--times]` — heightmap
-  straight to colormap PNG (biome-paint benchmark/inspection; default seed
-  = fixed Auto-biome seed). `biomes` lists the 28 theme names + indices.
-  `--version` prints the release version (repo `VERSION` file, baked in at
+- `paint --hm H --out PNG [--theme NAME] [--theme2 NAME] [--blend N] [--seed N] [--times]` —
+  heightmap straight to colormap PNG (biome-paint benchmark/inspection;
+  default seed = fixed Auto-biome seed); `biomes` lists the 28 theme names +
+  indices.
+- Proof/diagnostic commands (all exit 0 on pass, 1 on failure):
+  - `makecheck [--size N --seed N --theme NAME --make opts]` — 11-mask
+    determinism, ratios, smooth-coast gradient/width, Sea composition,
+    erosion age, alias parsing; default 256² (128/512 also pass).
+  - `materialcheck` — Auto-material rule table on synthetic fields.
+  - `curvecheck` — height curve 848 checks.
+  - `editorcheck` — mirror/image-brush/stamp 38 checks.
+  - `floracheck [--size N --seed N --cs S --z N]` — 38-biome habitat sweep:
+    zero waterbed/shore trees, zero coral above water, biome denies,
+    determinism, preview estimate == save, no surface violations.
+  - `modtercheck` — ModTer Full piece census + geometry proof: 25 synthetic
+    fields × 5 granularities × 2 colour modes × gapfill on/off; shipped
+    uiNames, footprint/rise geometry, no overlapping positions, exact
+    coverage, determinism, decoded-solid seam/hole and too-steep checks.
+  - `cavecheck` — ModTer Full cave/tunnel/arch walkability + solid-ceiling
+    shell proofs on synthetic fields.
+  - `hydrocheck [--size N --seed N --cs S]` — rivers/lakes proofs: every
+    channel reaches a sink downhill, lake planes flat, dry land unchanged,
+    reeds/flora/sign occupancy, hydro→playability route, preview == save
+    including LOD/budget/auto-biome/ModTer Full.
+  - `watercheck` — water level 41 checks: encoding/legacy default, explicit
+    plate, tree/coral gates, determinism, preview == save, Make Sea coherence,
+    settings round-trip.
+  - `playcheck [--cs S --seed N --play-step N]` — playability sweep over 25
+    maps: shore-to-peak route exists, cliff report, off byte-identical.
+  - `addoncheck [--root DIR --cs FILE --out FILE --preset NAME --selftest]` —
+    add-on dependency check: preset pack mapping, Blockland root/Add-Ons
+    detection; `--selftest` runs 36 checks.
+  - `stampcheck` — named stamp library round-trip/paste proofs (59 checks).
+  - `fuzz [--iters N --seed S --size N --skip K --flags N --keep --verbose]` —
+    random inputs must produce a valid save or clean error, never a crash or
+    malformed line. Default 3000 iters; reproduce a failure with
+    `--seed <base> --skip <iter> --iters 1`.
+- `--version` prints the release version (repo `VERSION` file, baked in at
   compile time; the GUI shows it in the window title).
-- `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
-  `make` adds procgen + paint norms/moisture/main; `paint` prints paint
-  norms/moisture/main + png + wall).
 - `--settings REF` loads a GUI Settings JSON as the base (preset NAME from
   the shared per-user presets folder — `<config>/hm2bls2/presets/`
   (Linux `~/.config/hm2bls2/presets/`, Windows `%LOCALAPPDATA%\hm2bls2\presets\`,
@@ -73,6 +119,12 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   flags win. `--save-settings REF` writes the final opts the same way
   (round-trip is byte-identical). Headless runs take everything in the
   file including hm/cm paths (the GUI's keep-images rule is GUI-only).
+- `--times` prints stage breakdowns (`gen`: load/map/emit/write + wall;
+  `make` adds procgen + paint norms/moisture/main; `paint` prints paint
+  norms/moisture/main + png + wall).
 - Parity: CLI output is byte-identical to GUI Generate given the same inputs
-  (both call `hm.generate`; proven via harness `cmp`). Reference: 4033²
-  Jungle `paint` = ~14.5s paint / ~18.5s wall (2026-10-13).
+  (both call `hm.generate`; proven via harness `cmp`). Fixed reference hash:
+  `1cb4e87b455eb70a1fab8085db9f77718981ed22913078caf897a5d3f990d298`
+  for `gen` 128² with shipped resources (all optional features off).
+  Reference timing: 4033² Jungle `paint` = ~14.5s paint / ~18.5s wall
+  (2026-10-13).
