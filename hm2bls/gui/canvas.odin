@@ -188,13 +188,16 @@ canvas_nav_handle :: proc(ui: ^UI, app: ^App, s: Canvas_Slot, r: Rect) {
 canvas_zoom_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int, s: Canvas_Slot) -> int {
 	draw_label("Zoom", r.x + 8, y + 4, col_text_dim)
 	bx := r.x + 48
-	if button(ui, Rect{x = bx, y = y, w = 26, h = 24}, "-", col_field_bg, col_text) {
+	if button(ui, Rect{x = bx, y = y, w = 26, h = 24}, "-", col_field_bg, col_text,
+		tip = "Zoom out (Shift+wheel over the canvas zooms at the cursor).") {
 		canvas_zoom_step(ui, app, s, 1 / hm.CANVAS_ZOOM_STEP)
 	}
-	if button(ui, Rect{x = bx + 30, y = y, w = 26, h = 24}, "+", col_field_bg, col_text) {
+	if button(ui, Rect{x = bx + 30, y = y, w = 26, h = 24}, "+", col_field_bg, col_text,
+		tip = "Zoom in (Shift+wheel over the canvas zooms at the cursor).") {
 		canvas_zoom_step(ui, app, s, hm.CANVAS_ZOOM_STEP)
 	}
-	if button(ui, Rect{x = bx + 60, y = y, w = 40, h = 24}, "Fit", col_field_bg, col_text) {
+	if button(ui, Rect{x = bx + 60, y = y, w = 40, h = 24}, "Fit", col_field_bg, col_text,
+		tip = "Fit the whole image back into the canvas.") {
 		canvas_zoom_reset(app, s)
 	}
 	z := hm.canvas_view_zoom(canvas_slot_view(app, s)^)
@@ -207,7 +210,8 @@ canvas_zoom_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int, s: Canvas_Slot) -> 
 // biome colours, 100 = the heightmap itself) and returns the y below.
 canvas_overlay_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 	paint_slider_row(ui, "Hmap", &app.hm_overlay, ID_CANVAS_OVERLAY,
-		Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, 0, 100, 48)
+		Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, 0, 100, 48,
+		tip = "Heightmap overlay opacity on colour canvases (view only; 0 = pure colours).")
 	return y + 30
 }
 

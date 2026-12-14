@@ -1224,6 +1224,7 @@ frame :: proc(app: ^App) {
 	// publish the frame font for every draw/measure helper below
 	ui_use_font(app.font, app.font_ok)
 	steal_focus(&ui)
+	tip_begin()
 
 	screen_w := int(rl.GetScreenWidth())
 	screen_h := int(rl.GetScreenHeight())
@@ -1284,7 +1285,33 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.stamp_open || app.update_open
+	modal_now := app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.stamp_open || app.update_open
+	ui.modal = modal_now
+
+	// Popup menus (preset dropdown, Make theme grid) own the mouse while
+	// open: capture the frame's edges, swallow them for every panel behind,
+	// and hand inside presses to the menu's draw pass at the end. An outside
+	// press closes the menu and latches so its release is swallowed too
+	// (widgets activate on release — without the latch a click outside
+	// activated the control behind the menu).
+	preset_was_open := app.preset_menu_open
+	biome_was_open := app.biome_menu_open
+	menu_was_open := preset_was_open || biome_was_open
+	_popup_capture = {}
+	if !modal_now && menu_was_open {
+		mr := preset_menu_rect(app) if preset_was_open else biome_menu_rect(app)
+		decision := popup_capture_frame(&ui, true, mr)
+		if decision == .Close_Outside {
+			app.preset_menu_open = false
+			app.biome_menu_open = false
+		}
+	} else if !modal_now && _popup_eat_release {
+		// Menu already closed on the press frame: eat the matching release.
+		_ = popup_capture_frame(&ui, false, Rect{})
+	}
+	// Background tooltips are suppressed while a modal or menu owns input.
+	ui.tip_blocked = modal_now || menu_was_open ||
+		app.preset_menu_open || app.biome_menu_open
 
 	// Esc closes the topmost thing: update consent, Help, the colourset /
 	// ramp / curve editors, a focused text/number box, dropdown, else editor.
@@ -1416,9 +1443,13 @@ frame :: proc(app: ^App) {
 	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
 	row.y = 72 - int(app.panel_scroll)
-	file_row(&ui, app, "Heightmap (Ctrl+O)", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
+	file_row(&ui, app, "Heightmap (Ctrl+O)", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset,
+		box_tip = "Heightmap image (greyscale); R channel = height. Type a path or browse (Ctrl+O).",
+		browse_tip = "Browse for a heightmap image (Ctrl+O).")
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
+	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset,
+		box_tip = "Terrain colour image (RGB). Used when Colour source (Generate) is File.",
+		browse_tip = "Browse for a colourmap image.")
 	row.y += ROW_LABEL_BOX
 	// Generate colour source: File keeps using the colour grid above (or the
 	// editor's Biome layer when that canvas is selected); the two auto modes
@@ -1426,6 +1457,11 @@ frame :: proc(app: ^App) {
 	// file is needed. Persisted as Settings.colour_source.
 	draw_label("Colour source (Generate)", row.x, row.y - 18, col_text_dim)
 	cs_names := [3]string{"File", "Auto-biome", "Auto-material"}
+	cs_tips := [3]string{
+		"Use the loaded/painted colour grid (colormap, or the editor's Biome layer when selected).",
+		"Synthesise colours from heights using the selected theme palette; no colormap file needed.",
+		"Synthesise colours from heights using theme-free material rules; no colormap file needed.",
+	}
 	cs_btn_w := (row.w - 8) / 3
 	for i in 0 ..< 3 {
 		b := Rect{x = row.x + i * (cs_btn_w + 4), y = row.y, w = cs_btn_w, h = 24}
@@ -1435,7 +1471,7 @@ frame :: proc(app: ^App) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(&ui, b, cs_names[i], bg, fg) {
+		if button(&ui, b, cs_names[i], bg, fg, tip = cs_tips[i]) {
 			app.gen_colour = hm.Colour_Source(i)
 		}
 	}
@@ -1455,9 +1491,15 @@ frame :: proc(app: ^App) {
 		draw_label_fit(caption, row.x, row.y, row.w, col_text_dim)
 		row.y += 16 + 6 + 18
 	}
-	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset or save (.bls)", true, .Colorset)
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset or save (.bls)", true, .Colorset,
+		box_tip = "Blockland colourset palette (up to 64 colours), or a .bls to read its embedded palette.",
+		browse_tip = "Browse for a colourset .txt or .bls file.",
+		root_tip = "Pick the Blockland folder to fill config/server/colorSet.txt.")
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
+	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves,
+		box_tip = "Output .bls save path written by Generate (Ctrl+G).",
+		browse_tip = "Browse for the output .bls save path.",
+		root_tip = "Pick the Blockland folder to fill saves/map.bls.")
 	// First-run / recovery hint: a fresh install with a moved binary or a
 	// relocated Blockland folder gets a "where to point" line instead of
 	// only red status text after a failed Generate.
@@ -1475,11 +1517,17 @@ frame :: proc(app: ^App) {
 	// track is only a display range, and the pipeline guards (MAX_PIXELS,
 	// MAX_BRICKS) name the fix when a value is genuinely too big. Step below
 	// stays clamped to its track.
-	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false)
+	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false,
+		tip = "Bricks across the ground plane (width). 0/Auto keeps the heightmap's native width.",
+		auto_tip = "Auto: keep the heightmap's native width.")
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false)
+	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false,
+		tip = "Bricks across the ground plane (length). 0/Auto keeps the heightmap's native height.",
+		auto_tip = "Auto: keep the heightmap's native length.")
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false)
+	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false,
+		tip = "Rescale heights to span this many plates. 0/Auto = no rescale.",
+		auto_tip = "Auto: keep the original height range (no rescale).")
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		if is_full {
@@ -1502,11 +1550,13 @@ frame :: proc(app: ^App) {
 		row.y += ROW_INFO_LABEL
 	} else {
 		step_manual := 0 // Step has no Auto state; slider min is 1
-		slider_num_row(&ui, "Step (plates)", &app.step, &step_manual, ID_STEP, row, SLIDER_STEP_MIN, SLIDER_STEP_MAX, false)
+		slider_num_row(&ui, "Step (plates)", &app.step, &step_manual, ID_STEP, row, SLIDER_STEP_MIN, SLIDER_STEP_MAX, false,
+			tip = "Round heights to multiples of N plates (1 = plate precision, 3 = brick-aligned).")
 		row.y += ROW_LABEL_BOX
 	}
 	row.y += ROW_LABEL_BOX
-	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row)
+	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row,
+		tip = "Blockland BL_ID stamped into +-OWNER lines when Ownership is on.")
 
 	// --- toggles -------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
@@ -1518,6 +1568,13 @@ frame :: proc(app: ^App) {
 		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 		size_btn_w := (size_row.w - 16) / 5
 		sizes := hm.ModTer_Sizes
+		size_tips := [5]string{
+			"4 studs: finest ModTer cell (4x4 cube / Full base cell).",
+			"8 studs: ModTer cell size.",
+			"16 studs: ModTer cell size.",
+			"32 studs: ModTer cell size.",
+			"64 studs: coarsest ModTer cell size.",
+		}
 		for i in 0 ..< 5 {
 			v := sizes[i]
 			b := Rect{x = size_row.x + i * (size_btn_w + 4), y = size_row.y, w = size_btn_w, h = size_row.h}
@@ -1528,7 +1585,7 @@ frame :: proc(app: ^App) {
 				bg = col_accent
 				fg = col_white
 			}
-			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg) {
+			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg, tip = size_tips[i]) {
 				if is_full {
 					app.modter_gran = v
 				} else {
@@ -1555,47 +1612,64 @@ frame :: proc(app: ^App) {
 				0,
 				hm.MODTER_SMOOTH_MAX,
 				false,
+				tip = "Box-average passes over the ModTer Full cell surface before quantisation (0 = off).",
 			)
 			row.y += 24 + 6
 		} else {
-			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
+			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges,
+				tip = "Add wedge caps on convex ModTer Layered layer corners.")
 			row.y += ROW_CHECK
 		}
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill,
+			tip = "Stack extra towers under steep drops so cliff walls stay solid.")
 		row.y += ROW_CHECK
 		// Print texture on every ModTer brick (default blank). Free text
 		// so future per-biome prints need no new plumbing.
 		draw_label("Print (blank = Letters/-space)", row.x, row.y, col_text_dim)
 		row.y += 18
 		print_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-		_ = text_box(&ui, ID_PRINT, print_box, &app.print_name, &app.print_cursor)
+		_ = text_box(&ui, ID_PRINT, print_box, &app.print_name, &app.print_cursor,
+			tip = "Print texture name on every ModTer brick; blank/Letters/-space = no print.")
+		tip_rect(&ui, Rect{x = row.x, y = row.y - 18, w = row.w, h = 18}, "Print texture name on every ModTer brick; blank/Letters/-space = no print.")
 		row.y += ROW_BOX_NEXT
 	} else {
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground,
+			tip = "Subtract the minimum height so the lowest column sits at plate 0.")
 		row.y += ROW_CHECK
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill,
+			tip = "Stack extra towers under steep drops so cliff walls stay solid.")
 		row.y += ROW_CHECK
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize,
+			tip = "Merge uniform areas into the larger brick (matches the brick footprint).")
 		row.y += ROW_CHECK
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "LOD (adaptive large bricks)", &app.lod)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "LOD (adaptive large bricks)", &app.lod,
+			tip = "Adaptive multi-size bricks: large bricks on uniform ground, small ones on detail.")
 	}
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner,
+		tip = "Write a +-OWNER <BL_ID> extra line after each brick (off = public bricks).")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Perceptual colour (CIELAB nearest)", &app.perceptual_colour)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Perceptual colour (CIELAB nearest)", &app.perceptual_colour,
+		tip = "Match pixel colours to the colourset in CIELAB instead of plain RGBA distance.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (blue-noise threshold)", &app.colour_dither)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (blue-noise threshold)", &app.colour_dither,
+		tip = "Blue-noise threshold dither between the two nearest palette slots to soften colour banding.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Signs (print signposts at peaks)", &app.signs)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Signs (print signposts at peaks)", &app.signs,
+		tip = "Place brick-built print-text signposts on terrain peaks/landmarks.")
 	row.y += ROW_CHECK
 	if app.signs {
 		draw_label("Sign print (e.g. Letters/A)", row.x, row.y, col_text_dim)
+		tip_rect(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 16},
+			"Print texture used for generated signposts (e.g. Letters/A).")
 		row.y += 18
 		sign_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-		_ = text_box(&ui, ID_SIGN_PRINT, sign_box, &app.sign_print, &app.sign_cursor)
+		_ = text_box(&ui, ID_SIGN_PRINT, sign_box, &app.sign_print, &app.sign_cursor,
+			tip = "Print texture used for generated signposts (e.g. Letters/A).")
 		row.y += ROW_BOX_NEXT
 		row.y += 18
-		num_row(&ui, "Sign count (landmarks)", &app.sign_count, ID_SIGN_COUNT, row)
+		num_row(&ui, "Sign count (landmarks)", &app.sign_count, ID_SIGN_COUNT, row,
+			tip = "Maximum number of signpost landmarks to place at peaks.")
 		if app.sign_count < 1 {
 			app.sign_count = 1
 		}
@@ -1604,24 +1678,32 @@ frame :: proc(app: ^App) {
 		}
 		row.y += ROW_BOX_NEXT
 	}
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (JSON next to save)", &app.report_json)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (JSON next to save)", &app.report_json,
+		tip = "Write a JSON generation report card next to the save (settings, stats, timings).")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (HTML)", &app.report_html)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (HTML)", &app.report_html,
+		tip = "Write a viewable HTML generation report card next to the save.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Auto thumbnail (.png next to save)", &app.thumbnail)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Auto thumbnail (.png next to save)", &app.thumbnail,
+		tip = "Write a deterministic PNG thumbnail of the generated map next to the save.")
 	row.y += ROW_CHECK
 	if app.report_json || app.report_html {
 		draw_label("Report path (blank = next to save)", row.x, row.y, col_text_dim)
+		tip_rect(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 16},
+			"Base path for report card files; blank derives it next to the save.")
 		row.y += 18
 		rep_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-		_ = text_box(&ui, ID_REPORT_PATH, rep_box, &app.report_path, &app.report_cursor)
+		_ = text_box(&ui, ID_REPORT_PATH, rep_box, &app.report_path, &app.report_cursor,
+			tip = "Base path for report card files; blank derives it next to the save.")
 		row.y += ROW_BOX_NEXT
 	}
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Playability (carve stair route + cliff report)", &app.playable)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Playability (carve stair route + cliff report)", &app.playable,
+		tip = "Playability pass: carve a walkable stair/ramp route to peaks and report cliffs.")
 	row.y += ROW_CHECK
 	if app.playable {
 		row.y += 18
-		num_row(&ui, "Player step limit (plates/stud, 3 = brick)", &app.play_step, ID_PLAY_STEP, row)
+		num_row(&ui, "Player step limit (plates/stud, 3 = brick)", &app.play_step, ID_PLAY_STEP, row,
+			tip = "Maximum climb per stud the player can walk (plates/stud; 3 = one standard brick).")
 		app.play_step = clamp(app.play_step, hm.PLAY_STEP_MIN, hm.PLAY_STEP_MAX)
 		row.y += ROW_BOX_NEXT
 	}
@@ -1633,7 +1715,8 @@ frame :: proc(app: ^App) {
 		// Brick-budget autopilot target (0 = off): lowers the effective
 		// resolution (and reports it) so the save lands at or under N bricks.
 		row.y += 18
-		num_row(&ui, "Brick budget (0 = off)", &app.budget, ID_BUDGET, row)
+		num_row(&ui, "Brick budget (0 = off)", &app.budget, ID_BUDGET, row,
+			tip = "Target brick count for the budget autopilot. 0 = off; lowers effective resolution to fit.")
 		if app.budget < 0 {
 			app.budget = 0
 		}
@@ -1645,6 +1728,11 @@ frame :: proc(app: ^App) {
 	row.y += 20 // 4px under the labels
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	preset_names := [3]string{"Default", "Mini", "MiniTall"}
+	preset_tips := [3]string{
+		"Default preset: 1x1x5 terrain bricks merged with 2x2x5 bricks (no add-on needed).",
+		"Mini preset: 4x4 / 8x8 5-brick terrain (needs the Brick_4n8brickH add-on).",
+		"MiniTall preset: 4x4 / 8x8 30-brick terrain (needs the Brick_4n8brickT add-on).",
+	}
 	for i in 0 ..< 3 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
 		bg := col_field_bg
@@ -1653,7 +1741,7 @@ frame :: proc(app: ^App) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(&ui, b, preset_names[i], bg, fg) {
+		if button(&ui, b, preset_names[i], bg, fg, tip = preset_tips[i]) {
 			app.preset = hm.Brick_Preset(i)
 		}
 	}
@@ -1663,6 +1751,10 @@ frame :: proc(app: ^App) {
 	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	modter_btn_w := (modter_row.w - 4) / 2
 	modter_names := [2]string{"Layered", "Full"}
+	modter_tips := [2]string{
+		"ModTer Layered: stepped per-cell cubes at a fixed plate step (needs the ModTer add-on).",
+		"ModTer Full: smooth 10-plate tiled surface with auto-merged bricks and pieces (needs the ModTer add-on).",
+	}
 	for i in 0 ..< 2 {
 		b := Rect{x = modter_row.x + i * (modter_btn_w + 4), y = modter_row.y, w = modter_btn_w, h = modter_row.h}
 		bg := col_field_bg
@@ -1671,7 +1763,7 @@ frame :: proc(app: ^App) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(&ui, b, modter_names[i], bg, fg) {
+		if button(&ui, b, modter_names[i], bg, fg, tip = modter_tips[i]) {
 			app.preset = hm.Brick_Preset(i + 3)
 		}
 	}
@@ -1706,6 +1798,7 @@ frame :: proc(app: ^App) {
 			app.panel_scroll = clamp((ui.mouse_pos.y - app.panel_grab - f32(track.y)) / f32(max(1, track.h - thumb_h)) * max_s, 0, max_s)
 		}
 		draw_rect(thumb, col_accent if app.panel_drag else col_border)
+		tip_rect(&ui, track, "Scroll the settings panel (drag the thumb or use the mouse wheel).")
 	} else {
 		app.panel_drag = false
 	}
@@ -1719,7 +1812,8 @@ frame :: proc(app: ^App) {
 	help_btn := Rect{x = frow.x + frow.w - 62, y = frow.y, w = 62, h = 28}
 	gen_btn := Rect{x = frow.x, y = frow.y, w = frow.w - 68, h = 28}
 	if app.gen_busy {
-		if button(&ui, gen_btn, "Cancel generation", col_danger, col_white, col_danger_hover) {
+		if button(&ui, gen_btn, "Cancel generation", col_danger, col_white, col_danger_hover,
+			tip = "Cancel the running generation at the next checkpoint; the previous .bls stays intact.") {
 			gen_cancel(app)
 		}
 	} else {
@@ -1727,12 +1821,14 @@ frame :: proc(app: ^App) {
 		gen_bg := col_go if ready else col_disabled
 		gen_hover := col_go_hover if ready else col_disabled
 		gen_fg := col_white if ready else col_text_dim
-		if button(&ui, gen_btn, "Generate .bls (Ctrl+G)", gen_bg, gen_fg, gen_hover) {
+		if button(&ui, gen_btn, "Generate .bls (Ctrl+G)", gen_bg, gen_fg, gen_hover,
+			tip = "Generate the .bls save from the current inputs (Ctrl+G). Green = ready; grey = press to see the preflight reason.") {
 			generate_bls(app)
 		}
 	}
 	if button(&ui, help_btn, "Help", col_accent if app.help_open else col_field_bg,
-		col_white if app.help_open else col_text) {
+		col_white if app.help_open else col_text,
+		tip = "Open the in-app Help panel with shortcuts and troubleshooting (F1).") {
 		app.help_open = !app.help_open
 	}
 
@@ -1797,7 +1893,8 @@ frame :: proc(app: ^App) {
 		plabel := "Editor" if !app.paint_open else "Editor: ON"
 		pbg := col_field_bg if !app.paint_open else col_accent
 		pfg := col_text_dim if !app.paint_open else col_white
-		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg) {
+		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg,
+			tip = "Open or close the paint editor column (Esc also undocks the editor when nothing else is open).") {
 			paint_set_open(app, !app.paint_open)
 		}
 		if app.edited || app.cm_edited {
@@ -1822,13 +1919,17 @@ frame :: proc(app: ^App) {
 			col_white if app.preset_menu_open else col_text) {
 			app.preset_menu_open = !app.preset_menu_open
 			if app.preset_menu_open {
+				app.biome_menu_open = false
 				preset_menu_open_focus(app)
 			}
 		}
+		tip_rect(&ui, app.preset_btn_rect, "Open the saved-presets list (Default restores factory settings). Arrow keys navigate, Enter picks, Esc closes.")
 		bx += 144
-		_ = text_box(&ui, ID_PRESET, Rect{x = bx, y = by + 3, w = 110, h = 24}, &app.preset_name, &app.preset_cursor)
+		_ = text_box(&ui, ID_PRESET, Rect{x = bx, y = by + 3, w = 110, h = 24}, &app.preset_name, &app.preset_cursor,
+			tip = "Name for saving a preset (letters, digits, spaces, - and _).")
 		bx += 114
-		if button(&ui, Rect{x = bx, y = by + 3, w = 56, h = 24}, "Save", col_field_bg, col_text) {
+		if button(&ui, Rect{x = bx, y = by + 3, w = 56, h = 24}, "Save", col_field_bg, col_text,
+			tip = "Save the current settings as a named preset.") {
 			name := strings.trim_space(app.preset_name)
 			if !hm.preset_name_ok(name) {
 				app.status = "bad preset name (a-z 0-9 - _ space)"
@@ -1844,7 +1945,8 @@ frame :: proc(app: ^App) {
 			}
 		}
 		bx += 60
-		if arm_button(&ui, &app.arm, ID_ARM_PRESET_DEL, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", "Del?") {
+		if arm_button(&ui, &app.arm, ID_ARM_PRESET_DEL, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", "Del?",
+			tip = "Delete the named preset from disk (press twice to confirm).") {
 			name := strings.trim_space(app.preset_name)
 			if hm.settings_delete(name) {
 				preset_refresh_list(app)
@@ -1856,43 +1958,13 @@ frame :: proc(app: ^App) {
 			}
 		}
 		bx += 48
-		if arm_button(&ui, &app.arm, ID_ARM_RESET, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", "Reset?") {
+		if arm_button(&ui, &app.arm, ID_ARM_RESET, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", "Reset?",
+			tip = "Reset settings to factory defaults, keeping the loaded images (press twice to confirm).") {
 			reset_settings_keep_images(app)
 			preset_save_last(app)
 			preset_set_current(app, "Default")
 			app.status = "settings reset to defaults (images kept)"
 			app.status_ok = true
-		}
-		// Open dropdowns are modal: presses never reach the panes below
-		// (their press-edge handlers would otherwise fire through the
-		// menu — e.g. opening a file dialog under the selected entry).
-		// Releases still pass so menu items activate; an outside press
-		// closes the menu and is eaten entirely.
-		if app.preset_menu_open {
-			mr := preset_menu_rect(app)
-			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.preset_btn_rect)
-			if ui.mouse_clicked {
-				if !inside {
-					app.preset_menu_open = false
-					ui.mouse_clicked = false
-					ui.mouse_released = false
-				} else {
-					ui.mouse_clicked = false
-				}
-			}
-		}
-		if app.biome_menu_open {
-			mr := biome_menu_rect(app)
-			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.biome_btn_rect)
-			if ui.mouse_clicked {
-				if !inside {
-					app.biome_menu_open = false
-					ui.mouse_clicked = false
-					ui.mouse_released = false
-				} else {
-					ui.mouse_clicked = false
-				}
-			}
 		}
 		top_h := preview.h * 36 / 100
 		if preview.h < 420 {
@@ -1905,16 +1977,22 @@ frame :: proc(app: ^App) {
 		draw_preview(&ui, app, left, "Heightmap (terrain heights)", "heightmap",
 			res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png", allocator = context.temp_allocator),
 			&app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap",
-			arm_id = ID_ARM_SLOT_HM)
+			arm_id = ID_ARM_SLOT_HM,
+			slot_tip = "Heightmap preview. Click the slot to pick a heightmap image (same as ... on the Heightmap row).",
+			reset_tip = "Restore the shipped default heightmap for this slot (press twice).")
 		if app.colour_source == .Biome {
 			draw_preview(&ui, app, right, "Colourmap (biome layer)", "colormap",
 				"", &app.bm_loaded, &app.bm_img, &app.bm_tex, &app.cm_path, &app.cm_cursor, "", false, .Biome,
-				"no biome layer - Auto-biome creates one", ID_ARM_SLOT_CM)
+				"no biome layer - Auto-biome creates one", ID_ARM_SLOT_CM,
+				slot_tip = "Generated biome layer preview (view only; Auto-biome/Make and the Colour tab fill it).",
+				reset_tip = "Clear the biome layer and return Colour source to File (press twice).")
 		} else {
 			draw_preview(&ui, app, right, "Colourmap (terrain colours)", "colormap",
 				res_path(app.base_dir, "hm2bls", "resources", "white1024.png", allocator = context.temp_allocator),
 				&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap",
-				arm_id = ID_ARM_SLOT_CM)
+				arm_id = ID_ARM_SLOT_CM,
+				slot_tip = "Colourmap preview. Click the slot to pick a colourmap image (same as ... on the Colormap row).",
+				reset_tip = "Restore the shipped default colourmap for this slot (press twice).")
 		}
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
@@ -1926,12 +2004,15 @@ frame :: proc(app: ^App) {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
 		paint_editor_pane(&ui, app, ed)
 	}
-	// Dropdown lists render after everything clickable (always on top).
+	// Dropdown lists render after everything clickable (always on top) with
+	// the mouse edges captured for the popup at the top of the frame.
 	if app.preset_menu_open {
-		preset_menu_draw(&ui, app)
+		pui := popup_draw_ui(&ui, preset_was_open)
+		preset_menu_draw(&pui, app)
 	}
 	if app.biome_menu_open {
-		biome_menu_draw(&ui, app)
+		pui := popup_draw_ui(&ui, biome_was_open)
+		biome_menu_draw(&pui, app)
 	}
 	// Help modal draws on top of everything, non-interactively: its input
 	// pass already ran at the top of the frame (see help_panel).
@@ -1956,6 +2037,7 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _cs_edit_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		colorset_edit_panel(&eui, app)
 		ui.focus = eui.focus // the modal's boxes own the focus id
 	}
@@ -1969,6 +2051,7 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _ramp_edit_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		ramp_edit_panel(&eui, app)
 		ui.focus = eui.focus
 	}
@@ -1982,6 +2065,7 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _curve_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		curve_modal_panel(&eui, app)
 		ui.focus = eui.focus
 	}
@@ -1994,6 +2078,7 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _stamp_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		stamp_modal_panel(&eui, app)
 		ui.focus = eui.focus
 	}
@@ -2010,6 +2095,9 @@ frame :: proc(app: ^App) {
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
 	status_history_poll(app)
+	// Tooltips draw last, above every panel, popup and modal; hidden while a
+	// popup menu is open (and background hints are blocked during modals).
+	tip_end(menu_was_open || app.preset_menu_open || app.biome_menu_open)
 
 	app.ui_focus = ui.focus
 }
@@ -2231,22 +2319,38 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	}
 }
 
-file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string, has_root: bool, root: Root_Target) {
+file_row :: proc(
+	ui: ^UI,
+	app: ^App,
+	label: string,
+	path: ^string,
+	cursor: ^int,
+	id: int,
+	row: Rect,
+	is_save: bool,
+	title: string,
+	has_root: bool,
+	root: Root_Target,
+	box_tip := "",
+	browse_tip := "",
+	root_tip := "",
+) {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	browse_w := 30
 	extra := 68 if has_root else 0
 	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4 - extra, h = row.h}
-	_ = text_box(ui, id, box, path, cursor)
+	_ = text_box(ui, id, box, path, cursor, tip = box_tip)
+	tip_rect(ui, Rect{x = row.x, y = row.y - 18, w = box.w, h = 18}, box_tip)
 	bx := box.x + box.w + 4
 	if has_root {
 		rb := Rect{x = bx, y = row.y, w = 64, h = row.h}
-		if button(ui, rb, "BL Root", col_field_bg, col_text) {
+		if button(ui, rb, "BL Root", col_field_bg, col_text, tip = root_tip) {
 			apply_blockland_root(app, root)
 		}
 		bx += 64 + 4
 	}
 	btn := Rect{x = bx, y = row.y, w = browse_w, h = row.h}
-	if button(ui, btn, "...", col_field_bg, col_text) {
+	if button(ui, btn, "...", col_field_bg, col_text, tip = browse_tip if len(browse_tip) > 0 else title) {
 		if sel, ok := browse_file(title, path^, is_save); ok {
 			path^ = sel
 			cursor^ = len(sel)
@@ -2257,10 +2361,11 @@ file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int,
 	}
 }
 
-num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
+num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect, tip := "") {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	box := Rect{x = row.x, y = row.y, w = row.w, h = row.h}
-	_ = int_box(ui, id, box, value)
+	_ = int_box(ui, id, box, value, tip = tip)
+	tip_rect(ui, Rect{x = row.x, y = row.y - 18, w = row.w, h = 18}, tip)
 }
 
 // draw_preview renders one preview slot (title + fitted image || placeholder).
@@ -2294,6 +2399,8 @@ draw_preview :: proc(
 	reset_kind := Slot_Reset_Kind.Image,
 	empty_text := "no file",
 	arm_id := ID_ARM_SLOT_HM, // distinct per slot: the Reset confirm is per-button
+	slot_tip := "",
+	reset_tip := "",
 ) {
 	draw_rect_outline(r, col_border)
 
@@ -2331,7 +2438,7 @@ draw_preview :: proc(
 	// Reset draws last: bottom-right, above the bitmap, clear of caption.
 	// Two-press (Reset?): a slot reset drops the loaded image path, which
 	// must never happen on a single stray press.
-	if arm_button(ui, &app.arm, arm_id, reset_btn, "Reset", "Reset?") {
+	if arm_button(ui, &app.arm, arm_id, reset_btn, "Reset", "Reset?", tip = reset_tip) {
 		if reset_kind == .Biome {
 			history_ensure_initial(app)
 			app.colour_source = .File
@@ -2349,6 +2456,7 @@ draw_preview :: proc(
 
 	// caption
 	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+	tip_rect(ui, Rect{x = r.x, y = r.y, w = r.w, h = r.h - 22}, slot_tip)
 
 }
 

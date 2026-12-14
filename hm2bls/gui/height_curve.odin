@@ -522,12 +522,14 @@ curve_draw_pane :: proc(ui: ^UI, app: ^App, pn: Rect) -> bool {
 
 	by := pn.y + 88
 	bw := (pn.w - 6) / 2
-	if button(ui, Rect{x = pn.x, y = by, w = bw, h = 24}, "+ Point", col_field_bg, col_text) {
+	if button(ui, Rect{x = pn.x, y = by, w = bw, h = 24}, "+ Point", col_field_bg, col_text,
+		tip = "Add a control point in the widest gap (double-clicking the graph also adds one).") {
 		if curve_add_widest_point(app) {
 			changed = true
 		}
 	}
-	if button(ui, Rect{x = pn.x + bw + 6, y = by, w = bw, h = 24}, "- Point", col_field_bg, col_text) {
+	if button(ui, Rect{x = pn.x + bw + 6, y = by, w = bw, h = 24}, "- Point", col_field_bg, col_text,
+		tip = "Remove the selected control point (Del/Backspace).") {
 		if curve_remove_selected_point(app) {
 			changed = true
 		}
@@ -647,6 +649,8 @@ curve_modal_panel :: proc(ui: ^UI, app: ^App) {
 	if changed {
 		curve_preview_update(app)
 	}
+	tip_rect(ui, Rect{x = plot.x - 8, y = plot.y - 8, w = plot.w + 16, h = plot.h + 16},
+		"Height curve graph: drag points; double-click adds; Left/Right selects, Up/Down nudges, Del removes.")
 	curve_draw_graph(app, g, plot)
 	if curve_draw_pane(ui, app, pn) {
 		curve_preview_update(app)
@@ -661,7 +665,8 @@ curve_modal_panel :: proc(ui: ^UI, app: ^App) {
 	reset_r := Rect{x = apply_r.x - 8 - 76, y = fy + 10, w = 76, h = 26}
 	cancel_r := Rect{x = reset_r.x - 8 - 92, y = fy + 10, w = 92, h = 26}
 
-	if button(ui, reset_r, "Reset", col_field_bg, col_text) {
+	if button(ui, reset_r, "Reset", col_field_bg, col_text,
+		tip = "Reset the working curve to identity (not applied until Apply).") {
 		app.curve_edit = hm.height_curve_default()
 		app.curve_sel = 2
 		app.curve_drag = false
@@ -669,14 +674,16 @@ curve_modal_panel :: proc(ui: ^UI, app: ^App) {
 		app.status = "curve reset to identity (not applied)"
 		app.status_ok = true
 	}
-	if button(ui, cancel_r, "Cancel", col_field_bg, col_text) {
+	if button(ui, cancel_r, "Cancel", col_field_bg, col_text,
+		tip = "Cancel and restore the pre-open height grid (Esc).") {
 		curve_modal_cancel(app)
 		ui.focus = 0
 		app.ui_focus = 0
 		num_cancel_session()
 		return
 	}
-	if button(ui, apply_r, "Apply", col_go if active else col_field_bg, col_white if active else col_text_dim, col_go_hover if active else col_accent_hover) {
+	if button(ui, apply_r, "Apply", col_go if active else col_field_bg, col_white if active else col_text_dim, col_go_hover if active else col_accent_hover,
+		tip = "Apply the curve to the heightmap as one undo step (Enter).") {
 		curve_modal_commit(app)
 		ui.focus = 0
 		app.ui_focus = 0

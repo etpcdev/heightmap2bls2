@@ -622,7 +622,7 @@ stamp_modal_panel :: proc(ui: ^UI, app: ^App) {
 	draw_label_fit("select an area on Height/Colour, save it by name, then Place on canvas and click the anchor",
 		r.x + 14, r.y + 30, r.w - 70, col_text_dim)
 	close_r := Rect{x = r.x + r.w - 38, y = r.y + 8, w = 28, h = 24}
-	if button(ui, close_r, "X", col_field_bg, col_text) {
+	if button(ui, close_r, "X", col_field_bg, col_text, tip = "Close the stamp library (Esc).") {
 		stamp_modal_close(app, ui)
 		return
 	}
@@ -641,6 +641,7 @@ stamp_modal_panel :: proc(ui: ^UI, app: ^App) {
 	draw_rect(list, col_field_bg)
 	draw_rect_outline(list, col_border)
 	draw_label(fmt.tprintf("Stamps (%d)", len(app.stamp_names)), list.x + 8, list.y + 6, col_text_dim)
+	tip_rect(ui, list, "Saved stamps: click a row to preview, or scroll the list with the mouse wheel.")
 	list_inner := Rect{x = list.x + 4, y = list.y + 26, w = list.w - 10, h = list.h - 32}
 	if list_inner.h > 8 {
 		row_h := 24
@@ -670,6 +671,9 @@ stamp_modal_panel :: proc(ui: ^UI, app: ^App) {
 			draw_rect(row, bg)
 			draw_rect_outline(row, col_border)
 			draw_label_fit(n, row.x + 6, row.y + 4, row.w - 12, fg)
+			if hover {
+				tip_rect(ui, row, fmt.tprintf("Select stamp '%s' (preview it or Place on canvas).", n))
+			}
 			if hover && ui.mouse_released {
 				stamp_select(app, i)
 			}
@@ -744,17 +748,21 @@ stamp_modal_panel :: proc(ui: ^UI, app: ^App) {
 	box_x := r.x + 14 + label_w
 	box_w := max(80, avail - label_w - save_w - rename_w - del_w - 4 * gap)
 	draw_label("Name", r.x + 14, fy + 4, col_text_dim)
-	_ = text_box(ui, ID_STAMP_NAME, Rect{x = box_x, y = fy, w = box_w, h = 24}, &app.stamp_name_buf, &app.stamp_name_cursor)
+	_ = text_box(ui, ID_STAMP_NAME, Rect{x = box_x, y = fy, w = box_w, h = 24}, &app.stamp_name_buf, &app.stamp_name_cursor,
+		tip = "Name for saving or renaming a stamp.")
 	bx := box_x + box_w + gap
-	if button(ui, Rect{x = bx, y = fy, w = save_w, h = 24}, "Save selection", col_go, col_white, col_go_hover) {
+	if button(ui, Rect{x = bx, y = fy, w = save_w, h = 24}, "Save selection", col_go, col_white, col_go_hover,
+		tip = "Save the current canvas selection as a stamp under this name.") {
 		stamp_save_clicked(app)
 	}
 	bx += save_w + gap
-	if button(ui, Rect{x = bx, y = fy, w = rename_w, h = 24}, "Rename", col_field_bg, col_text) {
+	if button(ui, Rect{x = bx, y = fy, w = rename_w, h = 24}, "Rename", col_field_bg, col_text,
+		tip = "Rename the selected stamp to the name in the box.") {
 		stamp_rename_clicked(app)
 	}
 	bx += rename_w + gap
-	if arm_button(ui, &app.arm, ID_ARM_STAMP_DEL, Rect{x = bx, y = fy, w = del_w, h = 24}, "Delete", "Delete?") {
+	if arm_button(ui, &app.arm, ID_ARM_STAMP_DEL, Rect{x = bx, y = fy, w = del_w, h = 24}, "Delete", "Delete?",
+		tip = "Delete the selected stamp from disk (press twice to confirm).") {
 		stamp_delete_clicked(app)
 	}
 
@@ -774,11 +782,12 @@ stamp_modal_panel :: proc(ui: ^UI, app: ^App) {
 	}
 	if button(ui, place_r2, "Place on canvas",
 		col_accent if app.stamp_has_sel else col_disabled,
-		col_white if app.stamp_has_sel else col_text_dim) {
+		col_white if app.stamp_has_sel else col_text_dim,
+		tip = "Arm placement: click the canvas to paste this stamp at that anchor (Esc cancels).") {
 		stamp_arm_place(app, ui)
 		return
 	}
-	if button(ui, close_r2, "Close", col_field_bg, col_text) {
+	if button(ui, close_r2, "Close", col_field_bg, col_text, tip = "Close the stamp library (Esc).") {
 		stamp_modal_close(app, ui)
 		return
 	}

@@ -800,9 +800,13 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 		return
 	}
 	draw_label("3D voxel preview (steps, not slopes)", r.x + 8, r.y + 4, col_text_dim)
-	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade)
-	checkbox(ui, Rect{x = r.x + r.w - 92 - 70, y = r.y + 2, w = 70, h = 16}, "Raw", &app.pv_show_raw)
-	checkbox(ui, Rect{x = r.x + r.w - 92 - 140, y = r.y + 2, w = 70, h = 16}, "Pal", &app.pv_show_pal)
+	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade,
+		tip = "Shade 3D faces for a depth cue (helps read white maps).")
+	checkbox(ui, Rect{x = r.x + r.w - 92 - 70, y = r.y + 2, w = 70, h = 16}, "Raw", &app.pv_show_raw,
+		tip = "Show raw pre-palette-mapping pixel colours in the 3D preview.")
+	checkbox(ui, Rect{x = r.x + r.w - 92 - 140, y = r.y + 2, w = 70, h = 16}, "Pal", &app.pv_show_pal,
+		tip = "Show the colourset palette overlay in the 3D viewport corner.")
+	tip_rect(ui, inner, "3D preview: left-drag orbit, right-drag pan, mouse wheel zoom.")
 	// Estimate reads orange past 350k, red past 1M (+ warning suffix);
 	// the exact save size beside it always stays normal text.
 	est := app.est_text if app.est_text != "" else "Est: --"
