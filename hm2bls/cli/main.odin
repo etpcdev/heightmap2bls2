@@ -802,6 +802,13 @@ run_make :: proc(o: Gen_Opts) -> int {
 	make_water_pct := hm.water_auto_pct_f32(hs)
 	water_pct := o.water_pct if !o.water_auto else make_water_pct
 	water_level := hm.water_level_encode(false, water_pct)
+	// --save-settings ran before generation; rewrite it with the derived
+	// water level so the saved preset matches the map Make actually built.
+	if o.save_settings != "" {
+		saved := opts_to_settings(o)
+		saved.water_level = water_level
+		_ = save_settings_ref(o.save_settings, saved)
+	}
 	hm_img := hm.ImageRGBA{
 		width = size,
 		height = size,
