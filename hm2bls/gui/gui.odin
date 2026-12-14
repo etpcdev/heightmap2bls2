@@ -197,6 +197,8 @@ App :: struct {
 	stat_text:    string, // live "h min-max · mean · steep %" terrain stats
 	size_text:    string, // actual "name · X MiB" after Generate
 
+	// labelled undo timeline (see undo_timeline.odin)
+	history:        History,
 	// paint editor (heightmap strokes; see paint.odin)
 	paint_open:     bool, // editor column docked (window widened to fit it)
 	paint_mode:     Paint_Mode, // Raise / Lower / Smudge / Noise / Flat
@@ -214,10 +216,8 @@ App :: struct {
 	paint_last_ok:  bool,
 	paint_seq:      int, // stroke+undo count; >0 = edited grid feeds Generate/preview
 	edited:         bool,
-	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
-	paint_redo:     [dynamic][]u8,
-	paint_undo_h:   [dynamic][]u16, // paired h16 snapshots (nil entry = no h16)
-	paint_redo_h:   [dynamic][]u16,
+	paint_undo:     [dynamic]^History_Snap, // refcounted height snapshots (rgba + paired h16)
+	paint_redo:     [dynamic]^History_Snap,
 	// P3 editor tools (mirror / image brush / terrain stamps; primitives
 	// live in utils/mirror.odin, utils/image_brush.odin,
 	// utils/stamp_shapes.odin; see gui/paint_mirror.odin + paint_tools.odin)
@@ -248,15 +248,14 @@ App :: struct {
 	cm_last_ok:     bool,
 	cm_seq:         int, // colour strokes; >0 = edited colours feed Generate/preview
 	cm_edited:      bool,
-	cm_undo:        [dynamic][]u8,
-	cm_redo:        [dynamic][]u8,
+	cm_undo:        [dynamic]^History_Snap, // refcounted colour-grid snapshots
+	cm_redo:        [dynamic]^History_Snap,
 	// generated biome layer (auto-biome / Make tab): single-level undo
 	// (regenerations, not strokes), feeds Generate/preview when selected.
 	bm_img:         hm.ImageRGBA,
 	bm_tex:         rl.Texture2D,
 	bm_loaded:      string, // provenance caption ("auto-biome (...)", "make (seed N)")
-	bm_backup:      []u8, // previous generation (heap clone, nil when none)
-	bm_has_backup:  bool,
+	bm_backup:      ^History_Snap, // previous generation (refcounted snapshot, nil when none)
 	bm_seq:         int,
 	bm_edited:      bool,
 	bm_busy:        bool, // paint worker running; GUI stays interactive
@@ -425,6 +424,7 @@ new_app :: proc() -> App {
 		height_curve = hm.height_curve_default(),
 		curve_edit = hm.height_curve_default(),
 		curve_sel = 2,
+		history = new_history(),
 	}
 	apply_factory_defaults(&app)
 	// One-time import of presets saved next to the binary by older builds.
@@ -917,20 +917,9 @@ app_free :: proc(app: ^App) {
 	hm.preview_free(&app.pv)
 	curve_modal_abort(app)
 	paint_clear(app)
+	history_destroy(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
-	for s in app.paint_undo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	delete(app.paint_undo_h)
-	for s in app.paint_redo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	delete(app.paint_redo_h)
 	delete(app.cm_undo)
 	delete(app.cm_redo)
 	delete(app.preset_name)
@@ -1053,8 +1042,12 @@ refresh_previews :: proc(app: ^App) {
 				}
 				app.hm_img = {}
 			}
-			load_texture(app, 0, app.hm_path)
-			app.hm_loaded = app.hm_path
+			if load_texture(app, 0, app.hm_path) {
+				app.hm_loaded = app.hm_path
+				history_seed_initial(app, fmt.tprintf("Load heightmap %s", filepath.base(app.hm_path)))
+			} else {
+				app.hm_loaded = app.hm_path
+			}
 		}
 	}
 	if app.cm_path != app.cm_loaded {
@@ -1077,8 +1070,12 @@ refresh_previews :: proc(app: ^App) {
 				delete(app.cm_img.rgba)
 				app.cm_img = {}
 			}
-			load_texture(app, 1, app.cm_path)
-			app.cm_loaded = app.cm_path
+			if load_texture(app, 1, app.cm_path) {
+				app.cm_loaded = app.cm_path
+				history_seed_initial(app, fmt.tprintf("Load colormap %s", filepath.base(app.cm_path)))
+			} else {
+				app.cm_loaded = app.cm_path
+			}
 		}
 	}
 	// Palette overlay follows the colorset (stamped even on failure so a
@@ -1218,28 +1215,41 @@ frame :: proc(app: ^App) {
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
 	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height/Make/Flora = heights;
-		// Colour = file stack or biome backup by source).
+		// Undo targets the active tab's layer (Height/Make/Flora/History =
+		// heights; Colour = file stack or biome backup by source), except
+		// that an immediate jump undo/redo owns the first press on any tab.
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
 		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
-			if app.bm_busy && app.paint_target == .Colour && app.colour_source == .Biome && !shift {
+			if app.bm_busy && app.paint_target == .Colour && app.colour_source == .Biome && !shift && len(app.history.jump_undo) == 0 {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
 			} else if shift {
-				if !redo_op(app) {
+				if len(app.history.jump_redo) > 0 {
+					if !history_jump_redo(app) {
+						app.status = "nothing to redo"
+						app.status_ok = false
+					}
+				} else if !redo_op(app) {
 					app.status = "nothing to redo"
 					app.status_ok = false
 				}
 			} else {
-				if !undo_op(app) {
+				if len(app.history.jump_undo) > 0 {
+					history_jump_undo(app)
+				} else if !undo_op(app) {
 					app.status = "nothing to undo"
 					app.status_ok = false
 				}
 			}
 		} else if rl.IsKeyPressed(rl.KeyboardKey.Y) {
-			if !redo_op(app) {
+			if len(app.history.jump_redo) > 0 {
+				if !history_jump_redo(app) {
+					app.status = "nothing to redo"
+					app.status_ok = false
+				}
+			} else if !redo_op(app) {
 				app.status = "nothing to redo"
 				app.status_ok = false
 			}
@@ -2135,8 +2145,9 @@ draw_preview :: proc(
 	// must never happen on a single stray press.
 	if arm_button(ui, &app.arm, arm_id, reset_btn, "Reset", "Reset?") {
 		if reset_kind == .Biome {
-			bm_clear(app)
+			history_ensure_initial(app)
 			app.colour_source = .File
+			bm_clear_recorded(app)
 			app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 			app.status_ok = true
 		} else {

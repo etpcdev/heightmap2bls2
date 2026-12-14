@@ -15,6 +15,16 @@ import "core:strings"
 // Mirrors the height-layer API (sel_height.odin): drag trio, capture
 // (copy/cut), stamp, cancel, delete, nudge.
 
+// sel_colour_history_layer/noun name the active colour target for timeline
+// labels and snapshot accounting (File grid vs generated Biome layer).
+sel_colour_history_layer :: proc(app: ^App) -> History_Layer {
+	return .Biome if app.colour_source == .Biome else .Colour
+}
+
+sel_colour_history_noun :: proc(app: ^App) -> string {
+	return "biome" if app.colour_source == .Biome else "colour"
+}
+
 // sel_c_refuse_busy reports whether the op must be refused because the
 // biome worker is running on the active Biome source.
 sel_c_refuse_busy :: proc(app: ^App) -> bool {
@@ -175,6 +185,7 @@ sel_c_capture :: proc(app: ^App, cut: bool) -> bool {
 		sel_black_fill(grid.rgba, w, h, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
 		sel_reupload_rect(app, .Colour, x0, y0, x1, y1)
 		sel_bump_seq(app, .Colour)
+		history_record(app, fmt.tprintf("Cut %s %dx%d", sel_colour_history_noun(app), x1 - x0 + 1, y1 - y0 + 1), {sel_colour_history_layer(app)})
 		app.status = strings.clone(fmt.tprintf("colour cut %dx%d (Ctrl+Z restores)", fw, fh))
 	} else {
 		app.status = strings.clone(fmt.tprintf("colour copied %dx%d", fw, fh))
@@ -282,6 +293,7 @@ sel_c_stamp :: proc(app: ^App) -> bool {
 	}
 	sel_reupload_rect(app, .Colour, ux0, uy0, ux1, uy1)
 	sel_bump_seq(app, .Colour)
+	history_record(app, fmt.tprintf("Stamp float %s %dx%d", sel_colour_history_noun(app), ux1 - ux0 + 1, uy1 - uy0 + 1), {sel_colour_history_layer(app)})
 	app.status = strings.clone(fmt.tprintf("colour stamped %dx%d", ux1 - ux0 + 1, uy1 - uy0 + 1))
 	app.status_ok = true
 	return true
@@ -359,6 +371,7 @@ sel_c_delete :: proc(app: ^App) -> bool {
 	sel_black_fill(grid.rgba, w, h, s.mask, s.img_w, s.img_h, x0, y0, x1, y1)
 	sel_reupload_rect(app, .Colour, x0, y0, x1, y1)
 	sel_bump_seq(app, .Colour)
+	history_record(app, fmt.tprintf("Delete %s %dx%d", sel_colour_history_noun(app), x1 - x0 + 1, y1 - y0 + 1), {sel_colour_history_layer(app)})
 	app.status = strings.clone(fmt.tprintf("colour deleted %dx%d (Ctrl+Z restores)", x1 - x0 + 1, y1 - y0 + 1))
 	app.status_ok = true
 	return true
