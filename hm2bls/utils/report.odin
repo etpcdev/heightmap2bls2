@@ -34,8 +34,11 @@ Report_Stats :: struct {
 	biome_theme:  int,
 	biome_counts: [BIOME_COUNT]int,
 	terrain_bricks: int,
-	flora_bricks: int,
+	flora_bricks: int, // includes river reeds (see reeds_bricks)
 	sign_bricks:  int,
+	reeds_bricks: int, // subset of flora_bricks from river banks
+	river_cells:  int,
+	flooded_cells: int,
 	grid_w:       int,
 	grid_h:       int,
 	times:        Gen_Times,
@@ -298,6 +301,15 @@ report_write_json :: proc(path: string, st: ^Report_Stats) -> bool {
 	strings.write_string(&b, ", \"signs\": ")
 	fmt.sbprintf(&b, "%d", st.sign_bricks)
 	strings.write_string(&b, "},\n")
+	if st.reeds_bricks > 0 || st.river_cells > 0 || st.flooded_cells > 0 {
+		strings.write_string(&b, "  \"bricks_hydro\": {\"reeds\": ")
+		fmt.sbprintf(&b, "%d", st.reeds_bricks)
+		strings.write_string(&b, ", \"river_cells\": ")
+		fmt.sbprintf(&b, "%d", st.river_cells)
+		strings.write_string(&b, ", \"flooded_cells\": ")
+		fmt.sbprintf(&b, "%d", st.flooded_cells)
+		strings.write_string(&b, "},\n")
+	}
 	strings.write_string(&b, "  \"bricks_by_colour\": {")
 	first := true
 	for i in 0 ..< 64 {
@@ -390,6 +402,15 @@ report_write_html :: proc(path: string, st: ^Report_Stats) -> bool {
 		st.flora_bricks,
 		st.sign_bricks,
 	)
+	if st.reeds_bricks > 0 || st.river_cells > 0 || st.flooded_cells > 0 {
+		fmt.sbprintf(
+			&b,
+			"Hydro: rivers %d cells, lakes %d cells, reeds %d bricks (included in flora)<br>\n",
+			st.river_cells,
+			st.flooded_cells,
+			st.reeds_bricks,
+		)
+	}
 	fmt.sbprintf(&b, "Grid: %dx%d</p>\n", st.grid_w, st.grid_h)
 
 	strings.write_string(&b, "<h2>Bricks by colour</h2>\n<table><tr><th>slot</th><th>bricks</th></tr>\n")

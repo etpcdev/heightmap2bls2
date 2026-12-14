@@ -52,6 +52,10 @@ ID_SIGN_COUNT :: 24
 ID_REPORT_PATH :: 25
 ID_WATER_MAIN :: 60 // water level slider/number on the main panel
 ID_WATER_MAKE :: 61 // ... and on the Make tab (same App state)
+ID_RIVER_STRENGTH :: 70
+ID_RIVER_WIDTH    :: 71
+ID_LAKE_PCT       :: 72
+ID_LAKE_LEVEL     :: 73
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
 ID_ARM_PRESET_DEL :: 30
@@ -156,6 +160,14 @@ App :: struct {
 	colour_dither:     bool, // blue-noise threshold dither
 	playable:          bool, // playability pass (carved stair route + cliff report)
 	play_step:         int, // climb limit, plates per stud
+	// River networks + lake flooding (P3, append-only Settings fields;
+	// both toggles default off = byte-identical output).
+	rivers:         bool,
+	river_strength: int, // plates carved at channel centre 1..60
+	river_width:    int, // channel width in cells 1..9
+	lakes:          bool,
+	lake_level:     int, // water plane in plates; -1 = auto (Water level or lake_level_pct)
+	lake_level_pct: int, // auto water plane percentile 0..100
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
@@ -546,6 +558,12 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.colour_dither = false
 	app.playable = false
 	app.play_step = hm.PLAY_STEP_DEFAULT
+	app.rivers = false
+	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT
+	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT
+	app.lakes = false
+	app.lake_level = hm.HYDRO_LAKE_LEVEL_AUTO
+	app.lake_level_pct = hm.HYDRO_LAKE_PCT_DEFAULT
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
@@ -660,6 +678,12 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		update_check = int(app.update_mode),
 		biome_sec = app.biome_sec,
 		biome_blend = app.biome_blend,
+		rivers = app.rivers,
+		river_strength = app.river_strength,
+		river_width = app.river_width,
+		lakes = app.lakes,
+		lake_level = app.lake_level,
+		lake_level_pct = app.lake_level_pct,
 	}
 }
 
@@ -730,6 +754,12 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.colour_dither = s.colour_dither
 	app.playable = s.playable
 	app.play_step = hm.play_step_valid(s.play_step)
+	app.rivers = s.rivers
+	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT if s.river_strength <= 0 else clamp(s.river_strength, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX)
+	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT if s.river_width <= 0 else clamp(s.river_width, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX)
+	app.lakes = s.lakes
+	app.lake_level = s.lake_level if (s.lakes && s.lake_level >= 0) else hm.HYDRO_LAKE_LEVEL_AUTO
+	app.lake_level_pct = s.lake_level_pct if (s.lake_level_pct >= 0 && s.lake_level_pct <= 100) else hm.HYDRO_LAKE_PCT_DEFAULT
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		app.flora_density = s.flora_density
 	} else {
@@ -1727,6 +1757,30 @@ frame :: proc(app: ^App) {
 		app.play_step = clamp(app.play_step, hm.PLAY_STEP_MIN, hm.PLAY_STEP_MAX)
 		row.y += ROW_BOX_NEXT
 	}
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Rivers (channels + bank reeds)", &app.rivers,
+		tip = "Flow-accumulation river networks: carve downhill channels, colour beds/banks and seed reeds.")
+	row.y += ROW_LABEL_BOX
+	river_strength_manual := 0
+	slider_num_row(&ui, "River strength (plates)", &app.river_strength, &river_strength_manual, ID_RIVER_STRENGTH, row, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX, false,
+		tip = "Plates carved at the river channel centre (1..60).")
+	row.y += ROW_LABEL_BOX
+	river_width_manual := 0
+	slider_num_row(&ui, "River width (cells)", &app.river_width, &river_width_manual, ID_RIVER_WIDTH, row, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX, false,
+		tip = "Nominal river channel width in grid cells (1..9).")
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Lakes (flood basins to water level)", &app.lakes,
+		tip = "Flatten basins below the water plane to water-coloured bricks (dry land unchanged).")
+	row.y += ROW_LABEL_BOX
+	lake_pct_manual := 0
+	slider_num_row(&ui, "Lake level percentile (auto)", &app.lake_level_pct, &lake_pct_manual, ID_LAKE_PCT, row, 0, 100, false,
+		tip = "Auto lake plane percentile when Water level is Auto and Lake level is -1.")
+	row.y += ROW_LABEL_BOX
+	num_row(&ui, "Lake level plates (-1 = auto)", &app.lake_level, ID_LAKE_LEVEL, row,
+		tip = "Explicit lake water plane in plates; -1 = auto (shared Water level, else percentile).")
+	if app.lake_level < -1 {
+		app.lake_level = -1
+	}
+	row.y += ROW_BOX_NEXT
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
@@ -2231,7 +2285,7 @@ water_level_row :: proc(ui: ^UI, app: ^App, id: int, row: Rect) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -2241,7 +2295,8 @@ preview_key :: proc(app: ^App) -> string {
 		app.perceptual_colour, app.colour_dither,
 		int(app.gen_colour), app.lod, app.budget, app.playable, app.play_step,
 		app.cave_on, app.cave_seq,
-		hm.water_level_encode(app.water_auto, app.water_pct))
+		hm.water_level_encode(app.water_auto, app.water_pct),
+		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
