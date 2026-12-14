@@ -358,7 +358,11 @@ modter_base_kinds :: proc(
 		return modter_flat_class_of(sz, step, unit, hv)
 	}
 
-	// --- pass 2: ramp landing + flank compatibility (unchanged).
+	// --- pass 2: ramp landing + flank toe seal. The landing cell must be a
+	// flat top at the ramp's toe (its zero-area toe edge has to sit on solid
+	// at exactly that level), while a flank only has to be at or above the
+	// toe — a ramp is closed over its whole footprint, so a flank beside a
+	// lower piece is a slope side, not a slit (round 2; see the block below).
 	for row in 0 ..< h {
 		if modter_tile_cancelled(cancel, row) {
 			return
@@ -395,6 +399,18 @@ modter_base_kinds :: proc(
 				s1x, s1y = col - 1, row
 				s2x, s2y = col + 1, row
 			}
+			// A ramp is a CLOSED solid over its whole footprint: its bottom
+			// is a full quad at `toe`, its flank faces are triangles from
+			// toe..top, and its W (toe) edge has zero area. So the only
+			// condition the flank ring must satisfy is that the neighbour's
+			// own top is at or above our toe — then no slit can open under
+			// the flank (the neighbour's body reaches the ramp's bottom
+			// plane), and a flank face that is left visible is a normal
+			// slope side, not a hole. The previous revision ALSO demanded
+			// the flank neighbour be a flat top (cube/CB) or an identical
+			// ramp, which turned ~1000 slope cells into full cubes on a
+			// smoothed map: a ramp beside a perpendicular ramp or a corner
+			// is sealed and reads as slope, so only the height test stays.
 			sxs := [2][2]int{{s1x, s1y}, {s2x, s2y}}
 			for s in sxs {
 				fv, fok := at(heights, w, h, s[0], s[1])
@@ -405,15 +421,6 @@ modter_base_kinds :: proc(
 				if fv < toe {
 					flank_ok = false
 					break
-				}
-				fidx := s[1]*w + s[0]
-				if kind[fidx] != MT_CUBE &&
-					!(kind[fidx] == MT_CORNER && variant[fidx] == MT_CB) {
-					if !(kind[fidx] == MT_RAMP && cls[fidx] == cls[idx] &&
-						angle[fidx] == a && fv == hv) {
-						flank_ok = false
-						break
-					}
 				}
 			}
 			if !landing_ok || !flank_ok {
@@ -656,12 +663,62 @@ modter_tile :: proc(
 		}
 	}
 
-	// --- pass 5: merge uniform SLOPE planes. A k x k block where every cell
-	// is a ramp of the same direction and the surface is a single plane (equal
-	// heights along the slope, one drop per cell across it) becomes one ramp of
-	// size k*gran, when that size ships a class with the block's total rise.
+	// --- pass 5: merge uniform SLOPE planes. A k x k block of unclaimed cells
+	// whose surface is one axis-aligned plane (heights[i] == heights[first] -
+	// drop*u, a constant `drop` per cell) becomes one ramp of size k*gran,
+	// when that size ships a class whose rise equals the block's total drop
+	// k*drop. The fit is by HEIGHTS, so it merges both cells the base pass
+	// already turned into ramps and cube cells whose base-size drop has no
+	// class at the base size: at gran 4 a 20-plate drop is a 4x "no class"
+	// cube, while a 2-cell block of it is an 8x Ramp Steep (rise 40) — the
+	// steep hillside read that used to be cube stair-steps. A mixed block
+	// (cube and ramp cells on one plane) merges too; a block with any corner
+	// or wedge cell keeps the base pieces.
 	// The landing ring must sit at or above the toe plane: a lower landing
-	// would open a slit under the toe edge.
+	// would open a slit under the toe edge; the flank ring must reach the toe
+	// as well (the ramp's flank faces span toe..top).
+	//
+	// fit_plane derives the fall direction and the per-cell drop from the k x k
+	// block itself, accepting a direction only when every cell is exactly on
+	// that plane with a strictly positive drop. A non-planar block (a real
+	// corner, a ridge, lateral noise) is rejected, so the emitted ramp's
+	// surface is the block's surface by construction.
+	fit_plane :: proc(heights: []int, w, k, col, row: int) -> (a, drop: int, ok: bool) {
+		h0 := heights[row*w+col]
+		for dir in 0 ..< 4 {
+			dx, dy := modter_ramp_dir(dir)
+			d, found, valid := 0, false, true
+			for dr in 0 ..< k {
+				if !valid {
+					break
+				}
+				for dc in 0 ..< k {
+					u := dr*dy + dc*dx
+					if u == 0 {
+						continue
+					}
+					diff := h0 - heights[(row+dr)*w+(col+dc)]
+					if diff % u != 0 {
+						valid = false
+						break
+					}
+					di := diff / u
+					if found {
+						if di != d {
+							valid = false
+							break
+						}
+					} else {
+						d, found = di, true
+					}
+				}
+			}
+			if valid && found && d > 0 {
+				return dir, d, true
+			}
+		}
+		return 0, 0, false
+	}
 	for k := 16; k >= 2; k >>= 1 {
 		size := k * g
 		if size > MODTER_MAX_SIZE {
@@ -673,18 +730,20 @@ modter_tile :: proc(
 			}
 			for col := 0; col + k <= w; col += k {
 				first := row*w + col
-				if owner[first] != 0 || kind[first] != MT_RAMP {
+				if owner[first] != 0 {
 					continue
 				}
-				a := angle[first]
+				if kind[first] != MT_RAMP && kind[first] != MT_CUBE {
+					continue
+				}
+				a, drop, plane_ok := fit_plane(heights, w, k, col, row)
+				if !plane_ok {
+					continue
+				}
 				dx, dy := modter_ramp_dir(a)
-				drop := modter_corner_rise(g, cls[first])
-				if drop <= 0 {
-					continue
-				}
-				// Every cell must be the same ramp (kind, direction, class,
-				// colour) and the heights must form a single plane along the
-				// fall direction with one `drop` per cell.
+				// Every cell must be unclaimed, a cube or ramp, the same
+				// colour, and on the plane. The height test is the fit's,
+				// restated here so a later pass cannot desync it.
 				ok := true
 				for dr in 0 ..< k {
 					if !ok {
@@ -692,8 +751,8 @@ modter_tile :: proc(
 					}
 					for dc in 0 ..< k {
 						i := (row+dr)*w + (col+dc)
-						if owner[i] != 0 || kind[i] != MT_RAMP || angle[i] != a ||
-							cls[i] != cls[first] || colours[i] != colours[first] {
+						if owner[i] != 0 || colours[i] != colours[first] ||
+							(kind[i] != MT_RAMP && kind[i] != MT_CUBE) {
 							ok = false
 							break
 						}
@@ -779,6 +838,136 @@ modter_tile :: proc(
 					pbot = toe,
 					color = colours[first],
 				})
+				// The whole block is sloped now: keep the per-cell kind (the
+				// flora slope mask) truthful for cells that came in as cubes.
+				for dr in 0 ..< k {
+					for dc in 0 ..< k {
+						kind[(row+dr)*w+(col+dc)] = MT_RAMP
+					}
+				}
+			}
+		}
+	}
+
+	// --- pass 5b: merge uniform DIAGONAL planes into one large CornerA. A 2 x 2
+	// cell block whose four cells are the same diagonal plane — the high cell,
+	// its two orthogonal neighbours one drop below, and the diagonally
+	// opposite cell two drops below — is exactly what a size-2*gran CornerA
+	// spans: rise 2*drop across the block diagonal, its flat open half sitting
+	// on the toe plane (the low cell's height) over a backing cube. This is the
+	// only shipped piece that can express a diagonal plane steeper than the
+	// base size's classes: at gran 4 a 10-plate/cell diagonal is a 4x "no
+	// class" pattern (four cubes), while an 8x CornerA 1/2h (rise 20) covers it.
+	// Larger blocks are NOT valid: the corner's flat half would drop below the
+	// mid cells' surfaces (which are above the toe when k > 2), so the merge is
+	// fixed at span 2.
+	// The piece is open-bottom, so it needs solid below: `pbot >= step` is a
+	// claim-time condition (pass 6.5 would otherwise replace it with a cube),
+	// and the filler/backing census seals it exactly like a base CornerA.
+	if 2 * g <= MODTER_MAX_SIZE {
+		size := 2 * g
+		step := modter_step(size)
+		u := modter_unit(size)
+		for row := 0; row + 2 <= h; row += 2 {
+			if modter_tile_cancelled(cancel, row) {
+				return plan, true
+			}
+			for col := 0; col + 2 <= w; col += 2 {
+				first := row*w + col
+				if owner[first] != 0 {
+					continue
+				}
+				// The four cells must be unclaimed and one colour. Their base
+				// kinds may differ (in a diagonal plane the high cell is a
+				// cube/no-class ramp, the orthogonal neighbours are ramps, the
+				// low cell is a pit/bevel): the plane fit below defines the
+				// surface, and the one CornerA replaces all four pieces.
+				ok := true
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						i := (row+dr)*w + (col+dc)
+						if owner[i] != 0 || colours[i] != colours[first] {
+							ok = false
+						}
+					}
+				}
+				if !ok {
+					continue
+				}
+				// unique highest cell; the two mid cells one common drop below
+				// it; the diagonal cell two drops below.
+				hi_r, hi_c, hi_n := 0, 0, 0
+				h_hi := heights[first]
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						hv := heights[(row+dr)*w+(col+dc)]
+						if hv > h_hi {
+							h_hi, hi_r, hi_c, hi_n = hv, dr, dc, 1
+						} else if hv == h_hi {
+							hi_n += 1
+						}
+					}
+				}
+				if hi_n != 1 {
+					continue
+				}
+				drop := 0
+				valid := true
+				low_dr, low_dc := 1 - hi_r, 1 - hi_c
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						di := dr - hi_r
+						dj := dc - hi_c
+						if di < 0 { di = -di }
+						if dj < 0 { dj = -dj }
+						dist := di + dj
+						diff := h_hi - heights[(row+dr)*w+(col+dc)]
+						if dist == 0 {
+							continue
+						}
+						if dist == 1 {
+							if drop == 0 {
+								drop = diff
+							}
+							if diff != drop || drop <= 0 {
+								valid = false
+							}
+						} else if diff != 2*drop {
+							valid = false
+						}
+					}
+				}
+				if !valid || drop <= 0 {
+					continue
+				}
+				rise := 2 * drop
+				c := modter_class_for_units(size, rise / u)
+				if c < 0 || modter_corner_rise(size, c) != rise ||
+					!modter_corner_avail(size, MT_CA, c) {
+					continue
+				}
+				pbot := h_hi - rise
+				if pbot < step {
+					continue // open bottom would need backing below plate 0
+				}
+				claim(&pieces, owner, w, Modter_Piece{
+					col = col,
+					row = row,
+					span = 2,
+					size = size,
+					kind = MT_CORNER,
+					variant = MT_CA,
+					class = c,
+					angle = modter_wedge_angle(low_dc - hi_c, low_dr - hi_r),
+					rise = rise,
+					pbot = pbot,
+					color = colours[first],
+				})
+				for dr in 0 ..< 2 {
+					for dc in 0 ..< 2 {
+						kind[(row+dr)*w+(col+dc)] = MT_CORNER
+					}
+				}
 			}
 		}
 	}

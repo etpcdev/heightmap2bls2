@@ -338,16 +338,26 @@ modter_full_topkinds :: proc(
 					iv1, iok1 := modter_grid_at(heights, w, h, col-dx, row)
 					iv2, iok2 := modter_grid_at(heights, w, h, col, row-dy)
 					inner_ok := (!iok1 || iv1 >= hv) && (!iok2 || iv2 >= hv)
-					// strict uniform toe: both outside cardinals and the
-					// diagonal sit exactly at the toe plane. The two
-					// cardinals are in-bounds lower by construction, so
-					// a qualifying diagonal is real lower terrain too —
-					// map-corner cells (all outside out-of-bounds) can
-					// never qualify and stay cubes.
+					// The two outside cardinals must be LEVEL with each
+					// other: that shared level is the CornerA's bottom
+					// plane, so both of its zero-thickness side edges taper
+					// to exactly the neighbours' tops and no slit can open
+					// along either one. (Cardinals that differ stay cubes:
+					// their piece would need a wall on one side, and no
+					// shipped corner expresses that.) The outside diagonal
+					// may sit AT OR BELOW that plane. Equality is the
+					// plateau corner the trigger was calibrated on; below
+					// it is the diagonal plane that dominates smoothed
+					// hillsides — cardinals one step down, the diagonal one
+					// below them, and only the corner point touches the
+					// diagonal cell (a point step, no area; the backing
+					// half's floor seals it). Requiring exact equality here
+					// left the whole (2,2) family as cube tops on every
+					// diagonal slope (~240 cells at smooth 20).
 					av, aok := modter_grid_at(heights, w, h, col+dx, row)
 					bv, bok := modter_grid_at(heights, w, h, col, row+dy)
-					if dok && aok && bok && inner_ok && av == dv && bv == dv {
-						if class := modter_class_for_units(sz, (hv-dv)/unit); class >= 0 {
+					if dok && aok && bok && inner_ok && av == bv && dv <= av {
+						if class := modter_class_for_units(sz, (hv-av)/unit); class >= 0 {
 							// CA owns the convex trigger: its single slope
 							// chamfers the plateau corner down toward the
 							// drop diagonal, which in-game testing found
