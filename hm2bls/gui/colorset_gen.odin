@@ -10,12 +10,17 @@ import hm "../utils"
 // heightmap2bls/COLORSET_GEN.md, engine utils/colorset_gen.odin)
 // ---------------------------------------------------------------------------
 // 55 curated base colours + 9 slots sampled from the current colour grid.
-// Button-only by design: generating never swaps the loaded colourset (the
-// Colorset row keeps feeding Generate until the user picks a file), and the
-// write always goes through Save-As (or the typed path when the session has
-// no native picker) — never a silent overwrite of the loaded file.
+//
+// Flow (since the preview/editor landed): Gen fills an in-app buffer of 64
+// colours (App.cs_edit, utils/colorset_edit.odin) and opens the preview/editor
+// modal — it writes nothing. Edits touch that buffer only; the generator never
+// re-runs on an edit. The file is written on an explicit Save As (native
+// dialog, or the typed path when the session has no picker), and generating
+// never swaps the loaded colorset: the Colorset row keeps feeding Generate
+// until the user points it at the saved file.
 
-COLORSET_GEN_BTN_W :: 84
+COLORSET_GEN_BTN_W :: 66
+COLORSET_GEN_EDIT_W :: 118
 
 // colorset_gen_grid resolves the grid to sample, following the same rule as
 // Generate: the Biome layer when it is the active colour source, else the
@@ -66,92 +71,98 @@ colorset_gen_default_path :: proc(app: ^App) -> string {
 	return strings.clone(name, context.allocator)
 }
 
-// colorset_gen_save generates the 64 colours from the current grid and
-// writes them to the box path (dialog-picked when a native picker exists,
-// typed otherwise). Sets the status line; nothing else in the app changes.
-colorset_gen_save :: proc(app: ^App) {
+// colorset_gen_to_buffer generates the 64 colours from the current grid into
+// App.cs_edit (buffer + Reset baseline) and opens the preview/editor modal.
+// Nothing is written: the file only appears on an explicit Save As. Returns
+// true when the buffer was filled.
+colorset_gen_to_buffer :: proc(app: ^App) -> bool {
 	if app.colour_source == .Biome && app.bm_busy {
 		app.status = "biome paint running (Cancel first)"
 		app.status_ok = false
-		return
+		return false
 	}
 	img, source := colorset_gen_grid(app)
 	if img.rgba == nil {
 		app.status = "colorset gen needs a colormap or a biome layer"
 		app.status_ok = false
-		return
+		return false
 	}
 
-	typed := len(app.cs_gen_path) > 0
-	target := app.cs_gen_path
-	owned := false
-	if dialog_tool() != .None {
-		seed := target
-		if !typed {
-			seed = colorset_gen_default_path(app)
-			owned = true
-		}
-		sel, picked := browse_file("Save generated colourset", seed, true)
-		if !picked {
-			if owned {
-				delete(seed)
-			}
-			app.status = "colorset gen cancelled"
-			app.status_ok = false
-			return
-		}
-		if owned {
-			delete(seed)
-		}
-		target = sel
-		owned = true
-	} else if !typed {
-		// No picker in this session (AGENTS.md §2): degrade to the typed
-		// path instead of telling the user to install anything.
-		app.status = "no file picker — type an output path, then Gen"
-		app.status_ok = false
-		return
-	}
-
-	colours, info := hm.colorset_generate(img, app.biome_idx)
-	wrote := hm.colorset_write(target, colours[:])
-
-	if wrote {
-		// Clone before freeing: when the box path was used as-is, `target`
-		// aliases app.cs_gen_path and deleting first would clone freed memory.
-		fresh := strings.clone(target)
-		delete(app.cs_gen_path)
-		app.cs_gen_path = fresh
-		app.cs_gen_cursor = len(app.cs_gen_path)
-		// Loaded colourset row untouched on purpose (see header note); the
-		// status names the file so the user can point the row at it.
-		app.status = strings.clone(fmt.tprintf(
-			"colorset %s: 55 base + %d from %s, %d theme fill (64 slots)",
-			filepath.base(app.cs_gen_path),
-			info.sampled,
-			source,
-			info.from_theme,
-		))
-		app.status_ok = true
-	} else {
-		app.status = strings.clone(fmt.tprintf("cannot write colourset: %s", target))
-		app.status_ok = false
-	}
-	if owned {
-		delete(target)
-	}
+	app.cs_edit = hm.colorset_edit_init(img, app.biome_idx)
+	cs_edit_select(app, 0)
+	app.status = strings.clone(fmt.tprintf(
+		"colorset generated: 55 base + %d from %s, %d theme fill (64 slots) - edit, then Save As",
+		app.cs_edit.info.sampled,
+		source,
+		app.cs_edit.info.from_theme,
+	))
+	app.status_ok = true
+	return true
 }
 
-// colorset_gen_row draws the Colour-tab generation row: the target path box
-// plus the Gen button. Returns the y below the row.
+// colorset_pick_save_target resolves where Save As writes: the native dialog
+// (seeded from the box path when it has one, else a generated name), or the
+// typed box path when the session has no picker. owned reports whether the
+// caller must delete the returned string. ok = false means cancelled/failed
+// and the status line already says why.
+colorset_pick_save_target :: proc(app: ^App) -> (target: string, owned: bool, ok: bool) {
+	typed := len(app.cs_gen_path) > 0
+	if dialog_tool() != .None {
+		seed := app.cs_gen_path
+		seed_owned := false
+		if !typed {
+			seed = colorset_gen_default_path(app)
+			seed_owned = true
+		}
+		sel, picked := browse_file("Save generated colourset", seed, true)
+		if seed_owned {
+			delete(seed)
+		}
+		if !picked {
+			app.status = "colorset save cancelled"
+			app.status_ok = false
+			return "", false, false
+		}
+		return sel, true, true
+	}
+	if !typed {
+		// No picker in this session (AGENTS.md §2): degrade to the typed
+		// path instead of telling the user to install anything.
+		app.status = "no file picker — type an output path, then Save As"
+		app.status_ok = false
+		return "", false, false
+	}
+	return app.cs_gen_path, false, true
+}
+
+// colorset_gen_row draws the Colour-tab generation row: the Save-As target
+// box plus the Gen and Preview/Edit buttons. Returns the y below the row.
+// Gen fills the buffer and opens the editor; it never writes on its own.
 colorset_gen_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 	draw_label("Gen colorset: 55 base + 9 sampled", r.x + 8, y, col_text_dim)
 	yy := y + 18
-	box := Rect{x = r.x + 8, y = yy, w = r.w - 16 - COLORSET_GEN_BTN_W - 6, h = 24}
+	box := Rect {
+		x = r.x + 8,
+		y = yy,
+		w = r.w - 16 - COLORSET_GEN_BTN_W - COLORSET_GEN_EDIT_W - 12,
+		h = 24,
+	}
 	_ = text_box(ui, ID_CS_GEN_PATH, box, &app.cs_gen_path, &app.cs_gen_cursor)
 	btn := Rect{x = box.x + box.w + 6, y = yy, w = COLORSET_GEN_BTN_W, h = 24}
 	if button(ui, btn, "Gen", col_field_bg, col_text) {
-		colorset_gen_save(app)
+		if colorset_gen_to_buffer(app) {
+			colorset_edit_show(app) // Gen fills the buffer + opens the editor, nothing more
+		}
+	}
+	edt := Rect{x = btn.x + btn.w + 6, y = yy, w = COLORSET_GEN_EDIT_W, h = 24}
+	if button(
+		ui,
+		edt,
+		"Preview/Edit",
+		col_accent if app.cs_edit_open else col_field_bg,
+		col_white if app.cs_edit_open else col_text,
+	) {
+		colorset_edit_show(app)
 	}
 	return yy + 24 + 6
 }

@@ -34,7 +34,7 @@ paint_wheel_step :: proc(size: int) -> int {
 
 ID_PAINT_SIZE :: 20
 ID_PAINT_STR  :: 21
-ID_PAINT_FLAT :: 22
+ID_PAINT_FLAT :: 45 // unique: ID_PRESET owns 22
 ID_SEL_FEATHER :: 28
 ID_PROC_SEED  :: 23
 ID_PROC_SCALE :: 24

@@ -3,6 +3,10 @@
 Status: design note for the `scratch/modter-full` slice. Written before the code in
 `hm2bls/utils/modter_tile.odin`, which follows this note section by section.
 
+Revision 2026-12-14 (`scratch/modter-corners`): correction of the open-bottom backing
+band (§4.0), the corner A/B/C assignment from in-game testing (§2, §4), cooperative
+cancellation (§4.1), adjustable smoothing (§3.1) and a permanent piece census (§7.1).
+
 Sources decoded for this note (no add-on is vendored; the zips in `brickpacks/` are the
 ground truth):
 
@@ -100,17 +104,26 @@ half-bottom needs a cube behind/below it.
 | flat (no lower cardinal) | `c` (or fractional `c` by remainder) | same | the flat class only depends on `h mod H` |
 | exactly one lower cardinal, drop = a class | `R` (full) | `R` (that class, `Steep` for 2H) | 45° at 4x |
 | exactly one lower cardinal, drop > shipped class or not a class | `c` | `c` | vertical face; not fixable with any piece |
-| no lower cardinal, one diagonal exactly `d` below | `CB` | `CB` | pit bevel |
-| perpendicular lower pair, diagonal at the same toe | `CC` / `W` (where CC's class is missing) | `CC` | convex corner |
+| no lower cardinal, one diagonal exactly `d` below, `d` is a class | `CB` | `CB` | pit bevel (closed, no backing) |
+| no lower cardinal, exactly one diagonal lower, `d` is **not** a class | `CC` | `CC` | corner bevel at the tallest class under `d`; the face below the toe is filler. Previously stayed a plain cube (the "corners are cubes" report) |
+| perpendicular lower pair, diagonal at the same toe | `CA` (wedge where CA doesn't ship) | `CA` | convex corner: the single diagonal chamfer. **Open half-bottom → backing cube** |
 | flat-bound pocket with a level far pair + relief | `CA` | `CA` | in-game-verified pocket tip; needs backing |
-| convex plan corner (single step down, bevel wanted) | `W` | `W` | cosmetic chamfer, brick-count neutral |
-| exactly one lower *diagonal* neighbour | `c` (nothing proven) | `c` | `CA` is geometrically the right piece (diagonal chamfer) but the flank/landing conditions are not verified in game — see §4 |
+| exactly one lower *diagonal* + one lower cardinal (chain) | `c` | `c` | no proven piece: the ramp needs a flat landing and CA's open faces cannot mate |
 | steep cliff (drop ≫ H) | `c` stack + fillers | same | fillers are cubes of the piece size |
+
+**Corner assignment (in-game testing, 2026-12-14):** `CA` owns the convex corner and
+the pockets, `CB` owns pits, `CC` bevels the corner cells that used to stay cubes.
+`CC` was the convex choice before that test and read as the wrong cap on most corners;
+it is now used only where a drop has no height class. The wedge remains as the fallback
+for classes `CA` does not ship — unreachable today, because every size/class with a
+`CA` also has a wedge.
 
 Unused pieces and whether they can help:
 
 * **`CD`** — concave bowl. Every pattern it could cover is already covered by `CB`
   (pits) or `CA` (pockets) with verified triggers. **No safe new trigger**: benched.
+* **`CD`/`W` as a *terrain* alternative** — the wedge family is no longer placed by
+  Full (CA covers every class a wedge ships at). It stays wired as a fallback.
 * **`Rinv`, `CAinv`, `CBinv`, `CCinv`, `CDinv`** — all flat-topped with the feature on
   the *underside*. A heightfield top gets nothing from them, and swapping them for a
   cube cannot reduce brick count (one brick either way) or seal anything a cube does not
@@ -181,6 +194,27 @@ exactly one full cube off the floor. Any ramp/steep piece requires a lower neigh
 exactly its rise below, so its bottom = `h − rise ≥ H(G) > 0`; a flat piece's bottom is
 kept ≥ 0 by class choice (§5).
 
+### 3.1 Smoothing (Full only, 0..20 passes)
+
+`smooth` passes of a 3x3 box average over the **cell** height field, run inside
+`modter_prepare_heights` **after** the max-height rescale and **before** the 10-plate
+quantization — i.e. on the continuous field, never on the quantized plates. That order
+is what keeps the invariants:
+
+* the average can lower the field's minimum, and `ground` (the next step) re-establishes
+  plate 0 from the *smoothed* minimum, so no pass count can push a surface — or a piece
+  bottom — below the floor;
+* the quantization then re-snaps to the 10-plate grid, so the emitted terrain is still
+  on the same plate lattice as an unsmoothed run (smoothing changes which class each
+  cell gets, not the lattice);
+* edge cells average only the neighbours they have (out-of-bounds is skipped), so the
+  map border keeps its own height instead of being dragged toward a void.
+
+The pipeline, the live preview estimate and the flora estimate all call the same
+`modter_prepare_heights(... smooth ...)`, so preview == save by construction (§7.4).
+Deterministic: fixed row-major traversal into a scratch buffer, one pass at a time.
+0 = off (the default; old presets load 0).
+
 ---
 
 ## 4. Piece selection: what stays, what is new
@@ -191,12 +225,41 @@ the part that has been verified in game, and it is the part whose "hole-free in 
 context" claim has evidence behind it. Every piece it places is used at every size and
 class it can be placed at, which is what "use all the brick types" means here.
 
-Not changed, deliberately: **no new `CA`/`CD` trigger**. `CA` is geometrically the
-right piece for a single-lower-diagonal cell (a diagonal chamfer), but its flank
-condition is not the ramp's: its surface meets the shared edge at a *point* height, so
-a flank that is merely "at or above the toe" is not provably sealing. Wiring that
-trigger without an in-game test would risk a hole, which the task forbids. It is listed
-as the top follow-up in §8.
+Changed on in-game evidence (2026-12-14): the **convex trigger now places `CA`**, not
+`CC` (user: corner C is the wrong cap for most corners; A and B are right). `CA` is
+open-bottom, so its trigger **requires the backing cube of §4.0** — that is the price of
+the swap and the reason the backing rule had to become correct first. Cells with exactly
+one lower diagonal whose drop has no height class now take `CC` (§2) instead of staying
+plain cubes.
+
+### 4.0 Open-bottom backing (the duplicate-position bug)
+
+`W` and `CA` have half a bottom (and nothing under their slope), so each needs one solid
+step **directly under the piece**: a cube in `[pbot − step, pbot)`, same footprint. The
+first implementation put it at `[h − step, h)` — the piece's **own** band, at the same
+x/y — which is an exact duplicate position; Blockland silently drops those on load
+(measured: 78 `" 4x Cube"`/`"4x CornerA"` pairs on a 250x250 gran-4 map, which is the
+"78898 of 78904 bricks loaded" report). Two guards keep the corrected rule local:
+
+* the tiler only sets `backing` when `pbot ≥ step` (the cube's bottom is then ≥ 0);
+* pass 6.5, before the filler census, downgrades any open-bottom piece that sits lower
+  to a closed flat cube (a cube needs no backing and cannot overlap anything). It is
+  unreachable today — a base piece's rise equals a neighbour's drop, so `pbot` is that
+  neighbour's surface and the one-cube lift keeps it ≥ `step` — but it makes the
+  invariant a property of the tiler rather than of the trigger set.
+
+Fillers and backing are mutually exclusive per piece (`fillers == 0` gates the backing),
+so nothing is ever emitted twice.
+
+### 4.1 Cancellation
+
+`modter_tile` takes the GUI's cooperative cancel flag (nil = never cancel, which is what
+the CLI and the census pass) and returns `(plan, cancelled)`. It polls every 16 rows in
+the passes it owns and every 4096 pieces in the filler census; `modter_full_topkinds`
+and `modter_base_kinds` take the same flag and poll their own row loops; the pipeline's
+emit loop polls every 4096 bricks. A cancelled run destroys the partial plan and writes
+nothing. Before this, Cancel only landed at a pipeline phase boundary — 0.43 s of
+tiling plus 0.57 s of emit on a 512x512 gran-4 map, which read as "Cancel does nothing".
 
 What is new:
 
@@ -258,101 +321,156 @@ the risk is bookkeeping, not new geometry.
 Implemented in `hm2bls/utils/modter_tile.odin` (this note's §3–§6 are the spec it
 follows). Wiring: `pipeline.odin` (emit + guard), `preview.odin` (mesh grid, exact
 estimate, flora), `flora.odin` (slope mask + cell footprint), `gui/gui.odin`
-(Granularity row), `gui/preview3d.odin` (mesh pitch), `cli/main.odin` (`--gran`,
-`--cell` kept as an alias), `utils/presets.odin` (`modter_gran`, load-compatible).
+(Granularity + Smooth rows), `gui/preview3d.odin` (mesh pitch, job snapshot),
+`cli/main.odin` (`--gran`, `--cell` kept as an alias, `--smooth`), `utils/presets.odin`
+(`modter_gran`, `modter_smooth`, both load-compatible).
 
-### 7.1 Coverage proof (temporary harness, deleted before hand-off)
+### 7.1 Coverage + piece census: `hm2bls-cli modtercheck`
 
-Ten synthetic heightfields — flat, single step, axis slope, diagonal slope, convex
-plateau, concave pit, hard cliff, two-octave noise, border steps, lone column — at
-33×27 cells (odd, so the last row/column is partial), for every granularity 4/8/16/32/64,
-with gapfill on and off. Asserted per piece: footprint in bounds and aligned, size =
-span·gran, the brick ships (`uiName` non-empty, `shape_z == rise`), `pbot ≥ 0`, every
-filler rung `≥ 0`, the piece top equals the highest surface it covers, cube blocks are
-single-level, ramp toes land on a neighbour surface at exactly the toe plane; per grid:
-every cell owned by exactly one piece, `plan.bricks` equals the emitted line count, the
-filler ladder reaches the footprint ring, and two runs produce identical plans. Result:
+The original coverage proof was a throwaway harness, so nothing guarded its invariants.
+They are now a permanent subcommand (`hm2bls/cli/modtercheck.odin`): 14 synthetic fields
+— flat, single step, axis slope, diagonal slope, plateau, pit, cliff, two-octave noise,
+border ring, lone column, diagonal ridge, deep pit, plateau-corner pit, checkerboard —
+at 33×27 cells (odd, so the last row/column is partial), for every granularity
+4/8/16/32/64, uniform and checkerboard colours (maximal merging vs none), gapfill on and
+off.
+
+Per piece: footprint in bounds and aligned, `size == span·gran` and ≤ 64 studs, the
+uiName is in the shipped piece tables (byte-exact pack `Server.cs` copies) with
+`shape_x == size` and `shape_z == rise` (the emit z comes from that field), `pbot ≥ 0`,
+an open-bottom piece is never left unsupported (filler or backing), and **no two emitted
+bricks share a position** — the §4.0 bug, mirrored into the checker. Per grid: every cell
+owned exactly once, `plan.bricks` equals the emitted line count, base pieces top out at
+their cell's surface, and two runs produce identical plans. Blind spots fail the run:
+`CA` and `CB` must appear at every granularity, merged blocks at every granularity below
+64, and `CC` somewhere.
 
 ```
-$ odin run hm2bls/tmp_cover      (harness removed afterwards)
-merged cubes    508  merged ramps     57  base pieces  11576   (gran 4)
-merged cubes    154  merged ramps     20  base pieces   3380   (gran 8)
-merged cubes     30  merged ramps      6  base pieces   1044   (gran 16)
-merged cubes     16  merged ramps      0  base pieces    336   (gran 32)
-merged cubes      0  merged ramps      0  base pieces    120   (gran 64)
-COVERAGE PROOF PASSED
+$ odin build hm2bls/cli -out:hm2bls/hm2bls-cli && hm2bls/hm2bls-cli modtercheck
+gran  4: cornerA    56 cornerB   212 cornerC    76 merged  1296 ok
+gran  8: cornerA   128 cornerB   264 cornerC    24 merged  1318 ok
+gran 16: cornerA   140 cornerB   272 cornerC    16 merged  1558 ok
+gran 32: cornerA   132 cornerB    88 cornerC     0 merged  3856 ok
+gran 64: cornerA    68 cornerB    64 cornerC     0 merged     0 ok
+
+pieces 190740: cube 177464 ramp 11736 wedge 0 corner 1540 (A 524 B 900 C 116 D 0)
+fillers 12113 backings 460 across 64 variants:
+modtercheck: PASSED
 ```
 
-(The merge counters exist so the proof cannot pass vacuously: both merge paths are
-exercised.)
+Non-vacuity, both directions: with the old backing band mirrored back into the checker it
+reports 122 duplicate-position failures; on the current tiler it passes in 0.45 s.
 
 ### 7.2 Real maps: brick counts by granularity
 
 `hm2bls-cli make --w 256 --l 256 --z 300 --preset full --gran N --size 256 --seed 7`
-(procedural Grasslands, same terrain at every granularity):
+(procedural Grasslands, same terrain at every granularity, smooth 0):
 
 | gran | bricks | cells | notes |
 |---|---|---|---|
-| 4 | 86 698 | 65 536 | 1 px/cell, every drop is a full 4x ramp |
-| 8 | 22 819 | 16 384 | |
-| 16 | 5 855 | 4 096 | |
-| 32 | 1 369 | 1 024 | |
+| 4 | 89 968 | 65 536 | 1 px/cell, every drop is a full 4x ramp |
+| 8 | 23 601 | 16 384 | |
+| 16 | 6 001 | 4 096 | |
+| 32 | 1 374 | 1 024 | |
 | 64 | 320 | 256 | 5.6 bricks per 1000 |
+
+The corner swap (and the backing cube it requires) costs ~3.5 % more bricks than the
+`CC` build at gran 4 (§4.0: one cube under every unstacked `CA`), and saves nothing
+elsewhere.
 
 `scripts/savecheck.sh` passes 7/7 on all five (`Linecount` == counted lines, CRLF, 64
 palette lines, 12 fields per brick). Same inputs → byte-identical saves at every
-granularity (`cmp` on two runs: identical, sha256 prefix 738a55e8…, 7b1677db…,
-e4674799…, 01e103bc…, 77c2b341…).
+granularity (`cmp` on two runs: identical, sha256 prefix 022142db…, 8c954919…,
+a7c8db6f…, d575e098…, cca44dab…).
 
-512×512 at gran 4 (249 359 bricks, 15 MB): emit 1.6 s, savecheck clean.
+512×512 at gran 4 (265 041 bricks, 16 MB): load 0.02 s, map (incl. tiling) 0.43 s,
+emit 0.57 s, savecheck clean.
 
 ### 7.3 Preview / flora parity
 
 The preview's estimate is not an approximation for Full any more: it rebuilds the
-full-res cell grid (same reduction, same tiler, same colour mode) and reports the
-tiler's own counts. Measured against the emitted save on a 256² procedural map:
+full-res cell grid (same reduction, same surface model — smoothing included — and the
+same tiler) and reports the tiler's own counts. Measured against the emitted save on the
+256² map above (source PNGs written by `make --hm-out/--cm-out`), every granularity at
+smooth 0/4/12:
 
 ```
-  gran 4   actual   88200  estimate   88200  (+0.0%)  pieces 60802 fill 27311 back 87
-  gran 8   actual   23288  estimate   23288  (+0.0%)  pieces 15802 fill  7422 back 64
-  gran 16  actual    5920  estimate    5920  (+0.0%)  pieces  4033 fill  1869 back 18
-  gran 32  actual    1389  estimate    1389  (+0.0%)  pieces  1021 fill   365 back  3
-  gran 64  actual     317  estimate     317  (+0.0%)  pieces   256 fill    60 back  1
+  gran  4 smooth  0  actual   89948  estimate   89948  (+0.0%)
+  gran  4 smooth  4  actual   77723  estimate   77723  (+0.0%)
+  gran  4 smooth 12  actual   74308  estimate   74308  (+0.0%)
+  gran  8 smooth  0  actual   23625  estimate   23625  (+0.0%)
+  gran  8 smooth  4  actual   21012  estimate   21012  (+0.0%)
+  gran  8 smooth 12  actual   20246  estimate   20246  (+0.0%)
+  gran 16 smooth  0  actual    6003  estimate    6003  (+0.0%)
+  gran 16 smooth  4  actual    5278  estimate    5278  (+0.0%)
+  gran 16 smooth 12  actual    5187  estimate    5187  (+0.0%)
+  gran 32 smooth  0  actual    1373  estimate    1373  (+0.0%)
+  gran 32 smooth  4  actual    1161  estimate    1161  (+0.0%)
+  gran 32 smooth 12  actual    1021  estimate    1021  (+0.0%)
+  gran 64 smooth  0  actual     320  estimate     320  (+0.0%)
+  gran 64 smooth  4  actual     256  estimate     256  (+0.0%)
+  gran 64 smooth 12  actual     256  estimate     256  (+0.0%)
 ```
+
+Smoothing also shows why it exists: at gran 4, 12 passes cut the brick count by 17 %
+(89 948 → 74 308) with no change to the plate grid.
 
 ### 7.4 No regression on the other presets
 
 `default`, `mini`, `minitall` and `layered` (cells 4/8/16, with and without flora) are
 **byte-identical** to the pre-change build: `cmp` against a CLI built from the commit
-before this work, 12/12 identical, plus `layered+flora` identical.
+before this work, 12/12 identical, plus `layered+flora` identical. `--smooth` is a
+no-op outside Full (`cmp`: `default` at smooth 0 and smooth 12 are identical).
 
 ### 7.5 GUI
 
 Xvfb smoke run: the Full preset shows "Step 10 plates | gran 16x = 4 px/cell", the
-Granularity row (4x…64x) with the selected cell, and a terrain mesh; Ctrl+G wrote a
-save whose brick count matched the on-screen estimate exactly (64 bricks, 6.5 KiB,
-`savecheck` clean). Layered keeps its "Cell size" row and the wedge toggle.
+Granularity row (4x…64x) with the selected cell, the Smooth slider/box (0..20, read back
+from a saved preset), and a terrain mesh; the estimate and the written save agree.
+Layered keeps its "Cell size" row and the wedge toggle.
+
+### 7.6 Cancel latency
+
+512×512 gran-4 Full, cooperative cancel 200 ms in, three runs: status `"cancelled"`,
+`ok = false`, **no output file**, and the pipeline returned 5 / 5 / 10 ms after the flag
+flipped (the whole run is 1.03 s). Before the tiler polled, the same cancel point could
+wait out the remainder of the tiling plus the emit (0.43 s + 0.57 s).
+
+### 7.7 Typed size values
+
+Width, Length and Max height accept any typed value from 0 up (0 = Auto) — the slider
+track (16..1000 / 10..1000) only clamps its thumb. A value the pipeline cannot honour is
+refused by the guards with a reason ("too big: 5000x5000 columns (limit 1048576),
+downscale first"), which is the intended user-error path. Step keeps its clamp.
 
 ---
 
 ## 8. Known gaps / follow-ups
 
-1. **Diagonal slopes stay cubes.** A cell with one lower *diagonal* neighbour keeps a
-   cube; `CA` (diagonal chamfer) is the right piece but its flank/landing conditions
-   need an in-game test before it can be trusted: its surface meets the shared edge at a
-   point height, so "flank at or above the toe" is not provably sealing the way a ramp's
-   flat flank face is. This is the single biggest remaining source of "jagged" looks on
-   diagonal hillsides, and the top candidate for a follow-up branch (with an in-game
-   load test, not just the structural proof).
-2. **Unrampable drops.** A drop that is not a class is a vertical face: at 8x with the
+1. **The corner mapping needs an in-game pass.** `CA` on the convex trigger, `CC` on the
+   no-class diagonal drops and `CB` on pits are wired per the 2026-12-14 in-game report,
+   but only `CA`-as-pocket and `CB`-as-pit had a load test behind them before. Re-test by
+   generating a 250×250 gran-4 Full map (the reported case) and reloading the save:
+   the whole file must load (`modtercheck` proves the structural side: no duplicate
+   positions, every uiName shipped, every open bottom backed).
+2. **`CC` orientation on the bevel trigger is unverified.** It uses the same angle
+   convention as `CB` (drop diagonal = the piece's draining corner), which is consistent
+   with `CB`'s verified behaviour but has not been looked at in game.
+3. **Unrampable drops.** A drop that is not a class is a vertical face: at 8x with the
    fixed 10-plate quantum, 10/20/40-plate drops ramp but 30 does not (the pack has no
    30-plate class). 4x is the smoothest because every drop there is exactly one class.
-3. **`CD` and the inverse family** stay unused (§2), documented rather than wired.
-4. **Flora scale.** Flora scatters on the cell grid (`shape_x = G`), so a coarse build
+   `modter_smooth` is the tool for softening these instead.
+4. **`CD` and the inverse family** stay unused (§2), documented rather than wired.
+5. **The wedge family is no longer placed by Full** (§2). It stays wired as `CA`'s
+   fallback; if a future trigger wants a plan-view chamfer with a *flat* top, it is
+   available.
+6. **Flora scale.** Flora scatters on the cell grid (`shape_x = G`), so a coarse build
    has fewer, larger footprints over the same world rectangle — counts change with `G`
    by design.
-5. **Bookkeeping for the main agent** (not done here, out of this branch's scope):
-   `docs/cli.md` needs `--gran` (+ the `--cell` alias note), `README.md`'s preset
-   section needs "Full = granularity, smooth", `ROADMAP.md` needs the done line, and
-   `AGENTS.md` §3/§8 should list `utils/modter_tile.odin` and the new Full semantics
-   (no per-size step, 1 px = 4 studs, granularity = base cell).
+7. **Bookkeeping for the main agent** (not done here, out of this branch's scope):
+   `docs/cli.md` needs `--gran` (+ the `--cell` alias note), `--smooth` and the new
+   `modtercheck` subcommand; `README.md`'s preset section needs "Full = granularity,
+   smooth"; `ROADMAP.md` needs the done line; and `AGENTS.md` §3/§8 should list
+   `utils/modter_tile.odin`, `cli/modtercheck.odin` and the new Full semantics (no
+   per-size step, 1 px = 4 studs, granularity = base cell, smoothing before quantization,
+   corner A/B/C assignment).

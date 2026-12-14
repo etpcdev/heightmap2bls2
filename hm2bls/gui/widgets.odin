@@ -455,6 +455,15 @@ text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool
 // _slider_drag_id so no call site has to thread state through.
 _num: Num_Edit
 
+// num_cancel_session drops a numeric edit session without committing it.
+// The colourset editor calls it when its modal closes: its boxes stop being
+// drawn, so a stale draft must never commit under a later session (int_box
+// commits when a session loses focus and its box still draws).
+num_cancel_session :: proc() {
+	_num.active = false
+	_num.id = 0
+}
+
 // int_box: integer field with caret editing.
 //  - Clicking places the caret at the clicked character (fmeasure prefix
 //    widths), Tab focus lands with the caret at the end and types straight
@@ -465,17 +474,34 @@ _num: Num_Edit
 //    the session started from.
 //  - lo/hi/has_range are optional: typed values stay authoritative (a
 //    neighbouring slider just clamps its thumb), only Enter/unfocus clamps.
+//  - clamp_typed = false detaches the TYPED value from that range: any value
+//    from 0 up is kept (0 stays reachable as the Auto value), bounded only by
+//    the draft's 9-digit cap. The slider next to it still clamps its thumb to
+//    [lo, hi], and the pipeline guards (MAX_PIXELS / MAX_BRICKS) explain an
+//    oversized value instead of a silent clamp eating it. Used for Width,
+//    Length and Max height; Step stays clamped.
 // Returns true if the value changed this frame.
-int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int, lo := 0, hi := 0, has_range := false) -> bool {
+int_box :: proc(
+	ui: ^UI,
+	id: int,
+	r: Rect,
+	value: ^int,
+	lo := 0,
+	hi := 0,
+	has_range := false,
+	clamp_typed := true,
+) -> bool {
+	// Effective range for the typed value (see clamp_typed above).
+	lo2, hi2, has_range2 := num_typed_range(lo, hi, has_range, clamp_typed)
 	pad_x := 4
 	inner_w := r.w - 2 * pad_x
-	allow_neg := num_is_neg_range(lo, has_range)
+	allow_neg := num_is_neg_range(lo2, has_range2)
 	ui_nav_register(ui, id)
 
 	// A session that lost focus (Tab, click elsewhere, dropdown) commits
 	// here: its box still draws every frame, so the commit always lands.
 	if _num.active && _num.id == id && ui.focus != id {
-		value^ = num_commit(&_num, lo, hi, has_range)
+		value^ = num_commit(&_num, lo2, hi2, has_range2)
 		_num.active = false
 	}
 
@@ -526,10 +552,10 @@ int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int, lo := 0, hi := 0, has_ra
 			edit = num_delete(&_num) || edit
 		}
 		if rl.IsKeyPressed(rl.KeyboardKey.UP) {
-			edit = num_step(&_num, 1, lo, hi, has_range) || edit
+			edit = num_step(&_num, 1, lo2, hi2, has_range2) || edit
 		}
 		if rl.IsKeyPressed(rl.KeyboardKey.DOWN) {
-			edit = num_step(&_num, -1, lo, hi, has_range) || edit
+			edit = num_step(&_num, -1, lo2, hi2, has_range2) || edit
 		}
 
 		// printable characters: digits only (a leading '-' when allowed)
@@ -555,7 +581,7 @@ int_box :: proc(ui: ^UI, id: int, r: Rect, value: ^int, lo := 0, hi := 0, has_ra
 
 		if rl.IsKeyPressed(rl.KeyboardKey.ENTER) || rl.IsKeyPressed(rl.KeyboardKey.KP_ENTER) {
 			// commit + clamp, then keep the box focused with the clamped text
-			nv := num_commit(&_num, lo, hi, has_range)
+			nv := num_commit(&_num, lo2, hi2, has_range2)
 			num_set_value(&_num, nv)
 			edit = false
 			if nv != value^ {
@@ -653,7 +679,11 @@ _slider_drag_id: int
 // The int_box next to it stays authoritative: typed values (even out of range)
 // are kept, the thumb just clamps for display.
 slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabled: bool) -> bool {
-	if !ui.mouse_down {
+	// A modal (Help, the colourset editor) suppresses drag bookkeeping in the
+	// panels behind it: the modal's own pass restores the real mouse state and
+	// must keep its drag across frames (the panels would otherwise clear it
+	// every frame).
+	if !ui.mouse_down && !ui.modal {
 		_slider_drag_id = 0
 	}
 
@@ -732,6 +762,8 @@ slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabl
 // allow_auto derives auto from value == 0: checking Auto stores the manual
 // value in last_manual and zeroes it, unchecking restores. Typing in the box
 // overrides freely (typing 0 checks Auto, typing digits while Auto clears it).
+// clamp_typed is forwarded to int_box: false frees the typed value from the
+// slider track (the thumb still clamps, the value does not).
 slider_num_row :: proc(
 	ui: ^UI,
 	label: string,
@@ -741,6 +773,7 @@ slider_num_row :: proc(
 	row: Rect,
 	min, max: int,
 	allow_auto: bool,
+	clamp_typed := true,
 ) -> bool {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	x := row.x
@@ -777,7 +810,7 @@ slider_num_row :: proc(
 			last_manual^ = value^
 		}
 	}
-	if int_box(ui, id, box, value, min, max, true) {
+	if int_box(ui, id, box, value, min, max, true, clamp_typed) {
 		changed = true
 		if allow_auto && value^ != 0 {
 			last_manual^ = value^

@@ -36,6 +36,11 @@ ID_BLID     :: 14
 ID_PRINT    :: 15
 ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
+ID_SMOOTH   :: 18
+ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
+ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
+ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
+ID_CS_EDIT_B :: 42
 ID_PRESET   :: 22
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
@@ -92,6 +97,13 @@ App :: struct {
 	// colorset generation target (session state, see gui/colorset_gen.odin)
 	cs_gen_path:   string,
 	cs_gen_cursor: int,
+	// generated-colourset preview + editor (session state, no heap; see
+	// gui/colorset_edit.odin): the 64-colour buffer, its generator baseline,
+	// the modal flag and the selected slot's live channels.
+	cs_edit:      hm.Colorset_Edit,
+	cs_edit_open: bool,
+	cs_edit_sel:  int,
+	cs_edit_rgb:  [3]int,
 
 	// parameters
 	target_w:    int, // 0 = keep native size
@@ -109,6 +121,7 @@ App :: struct {
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
 	modter_gran: int, // ModTer Full granularity: base cell studs 4/8/16/32/64
+	modter_smooth: int, // ModTer Full smoothing passes 0..20 (0 = off)
 	print_name:  string, // ModTer bricks print (default Letters/-space = blank)
 	print_cursor: int,
 	gen_secs: f64, // last generation wall time, -1 = never ran
@@ -375,6 +388,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_wedges = true
 	app.modter_size = 8
 	app.modter_gran = 4
+	app.modter_smooth = 0
 	app.pv_shade = true
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
@@ -433,6 +447,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		modter_wedges = app.modter_wedges,
 		modter_size = app.modter_size,
 		modter_gran = app.modter_gran,
+		modter_smooth = app.modter_smooth,
 		print_name = app.print_name,
 		pv_shade = app.pv_shade,
 		flora = app.flora,
@@ -484,6 +499,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.modter_wedges = s.modter_wedges
 	app.modter_size = hm.modter_valid_size(s.modter_size)
 	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
+	app.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
@@ -942,10 +958,22 @@ frame :: proc(app: ^App) {
 	// Destructive buttons: a click anywhere else disarms the pending press.
 	arm_update(&ui, &app.arm)
 
+	// Generated-colourset preview/editor (gui/colorset_edit.odin): same modal
+	// contract as Help below — this frame's mouse edges are captured for the
+	// modal and swallowed for everything behind it; the modal's own widget
+	// pass runs at the END of the frame (drawn on top) with those edges.
+	// cs_edit_pass is "the modal was already up at the top of this frame":
+	// the pass is skipped on the frame that opens the modal, so the click
+	// that opened it can never read as an outside click and close it again.
+	cs_edit_pass := app.cs_edit_open
+	if cs_edit_pass {
+		colorset_edit_capture(&ui)
+	}
+
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open {
 		app.help_open = !app.help_open
 	}
 	if app.help_open {
@@ -955,13 +983,20 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open
+	ui.modal = app.help_open || app.cs_edit_open
 
-	// Esc closes the topmost thing: Help, a focused text/number box (the
-	// widget itself cancels + defocuses), a dropdown, else the paint editor.
+	// Esc closes the topmost thing: Help, the colourset editor, a focused
+	// text/number box (the widget itself cancels + defocuses), a dropdown,
+	// else the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
 		if app.help_open {
 			app.help_open = false
+		} else if app.cs_edit_open {
+			// A focused box eats the first Esc (restores its value);
+			// with nothing focused the modal closes.
+			if app.ui_focus == 0 {
+				cs_edit_close(app, &ui)
+			}
 		} else if app.ui_focus != 0 {
 			// consumed by the focused box
 		} else if app.preset_menu_open {
@@ -977,7 +1012,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -991,7 +1026,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && !app.cs_edit_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -1068,11 +1103,15 @@ frame :: proc(app: ^App) {
 	row.y += ROW_TO_LABEL
 	is_modter := hm.preset_is_modter(app.preset)
 	is_full := app.preset == hm.Brick_Preset.ModTerFull
-	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true)
+	// Width/Length/Max height take ANY typed value (0 = Auto): the slider
+	// track is only a display range, and the pipeline guards (MAX_PIXELS,
+	// MAX_BRICKS) name the fix when a value is genuinely too big. Step below
+	// stays clamped to its track.
+	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false)
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true)
+	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false)
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true)
+	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false)
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		if is_full {
@@ -1130,9 +1169,27 @@ frame :: proc(app: ^App) {
 			}
 		}
 		row.y += ROW_RADIO
-		// (Full needs no extra row: the preset label above already says
-		// Full = smooth. Layered keeps its wedge toggle.)
-		if !is_full {
+		// Full's smoothing: 3x3 box-average passes over the cell surface
+		// before quantization (0 = off). Only Full has a cell surface grid to
+		// smooth, so Layered keeps its wedge toggle instead.
+		if is_full {
+			// slider_num_row draws its label 18px above the row, so clear
+			// the granularity buttons first (they end at row.y - 6).
+			row.y += 18
+			smooth_manual := 0 // no Auto state: 0 means "no smoothing"
+			slider_num_row(
+				&ui,
+				"Smooth (passes)",
+				&app.modter_smooth,
+				&smooth_manual,
+				ID_SMOOTH,
+				row,
+				0,
+				hm.MODTER_SMOOTH_MAX,
+				false,
+			)
+			row.y += 24 + 6
+		} else {
 			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
 			row.y += ROW_CHECK
 		}
@@ -1454,6 +1511,22 @@ frame :: proc(app: ^App) {
 		hui.mouse_down = false
 		help_panel(&hui, app, false)
 	}
+	// Generated-colourset preview/editor: its single widget pass, deferred
+	// from the top of the frame (colorset_edit_capture). Mouse edges come
+	// back for this pass only; modal = false so the panel's own boxes and
+	// sliders take input and the sliders' drag state survives the panels'
+	// reset above (widgets.odin: no drag reset while ui.modal is set).
+	if app.cs_edit_open && cs_edit_pass {
+		eui := ui
+		eui.mouse_pos = _cs_edit_mouse
+		eui.mouse_clicked = _cs_edit_clicked
+		eui.mouse_released = _cs_edit_released
+		eui.mouse_down = _cs_edit_down
+		eui.modal = false
+		eui.clip_on = false
+		colorset_edit_panel(&eui, app)
+		ui.focus = eui.focus // the modal's boxes own the focus id
+	}
 	// Tab / Shift+Tab walk the numeric fields in panel order (they register
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
@@ -1465,12 +1538,13 @@ frame :: proc(app: ^App) {
 // tab_nav cycles keyboard focus through the registered numeric fields:
 // Tab forward, Shift+Tab back, first field when nothing numeric is focused.
 // The box it lands on starts its edit session next frame, so typing goes
-// straight in — no second click (see int_box).
+// straight in — no second click (see int_box). The colourset editor modal
+// cycles its own three channel boxes instead (cs_edit_tab_next).
 tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
@@ -1540,10 +1614,10 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
-		app.bl_id, int(app.preset), app.modter_size,
+		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed)

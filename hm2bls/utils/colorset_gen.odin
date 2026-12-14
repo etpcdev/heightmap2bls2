@@ -1,9 +1,6 @@
 package utils
 
-import "core:fmt"
-import "core:os"
 import "core:slice"
-import "core:strings"
 
 // ---------------------------------------------------------------------------
 // Colorset generation (spec: heightmap2bls/COLORSET_GEN.md)
@@ -370,25 +367,11 @@ colorset_generate :: proc(img: ImageRGBA, theme: int) -> ([COLORSET_SLOTS]ColorF
 // always loads (Blockland, load_colorset, load_colorset_groups). Colours
 // beyond the supplied slice are padded with the magenta/clear filler slot
 // from AGENTS.md §4. Returns false on I/O failure.
+//
+// The layout lives in colorset_serialize (utils/colorset_edit.odin) so the
+// GUI's preview/editor save and this CLI path write identical bytes.
 colorset_write :: proc(path: string, colors: []ColorF) -> bool {
-	b := strings.builder_make()
-	defer strings.builder_destroy(&b)
-
-	slot := 0
-	for g in COLORSET_GEN_GROUPS {
-		fmt.sbprintf(&b, "DIV:%s\n", g.name)
-		for _ in 0 ..< g.count {
-			c := ColorF{r = 1, g = 0, b = 1, a = 0} if slot >= len(colors) else colors[slot]
-			fmt.sbprintf(
-				&b,
-				"%.6f %.6f %.6f %.6f\n",
-				clamp(c.r, 0, 1),
-				clamp(c.g, 0, 1),
-				clamp(c.b, 0, 1),
-				clamp(c.a, 0, 1),
-			)
-			slot += 1
-		}
-	}
-	return os.write_entire_file(path, b.buf[:]) == nil
+	text := colorset_serialize(colors)
+	defer delete(text)
+	return colorset_write_text(path, text)
 }

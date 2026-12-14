@@ -1,6 +1,7 @@
 package utils
 
 import "core:math"
+import "core:sync"
 
 // ModTer "Full" tiler: ONE source of truth for the smooth modTer terrain.
 //
@@ -252,19 +253,77 @@ modter_reduce_colours :: proc(
 // height preparation
 // ---------------------------------------------------------------------------
 
+// MODTER_SMOOTH_MAX bounds the Full smoothing control (GUI slider / CLI
+// --smooth / Settings). Each pass is one full 3x3 box average over the cell
+// grid, so a handful of passes already softens a coarse LOD noticeably.
+MODTER_SMOOTH_MAX :: 20
+
+// modter_smooth_valid clamps a smoothing pass count into the supported range.
+modter_smooth_valid :: proc(passes: int) -> int {
+	return clamp(passes, 0, MODTER_SMOOTH_MAX)
+}
+
+// modter_smooth_heights runs `passes` 3x3 box-average passes over a cell
+// height field in place. Deterministic (fixed traversal, tmp buffer) and
+// edge-safe: out-of-bounds neighbours are skipped, so the map border keeps
+// its own height instead of being dragged toward an imaginary void. One pass
+// maps each cell to the mean of up to nine cells (3x3, 2x3 at an edge, 2x2 in
+// a corner). The scratch buffer is heap-owned regardless of what allocator
+// the field came from: `delete` always frees through the default allocator,
+// so pairing it with a temp-allocated field crashed (preview parity harness,
+// first non-zero pass).
+modter_smooth_heights :: proc(hf: []f32, w, h, passes: int) {
+	if passes <= 0 || w <= 0 || h <= 0 || len(hf) != w * h {
+		return
+	}
+	tmp := make([]f32, w * h)
+	defer delete(tmp)
+	for _ in 0 ..< passes {
+		for row in 0 ..< h {
+			y0 := max(0, row - 1)
+			y1 := min(h - 1, row + 1)
+			for col in 0 ..< w {
+				x0 := max(0, col - 1)
+				x1 := min(w - 1, col + 1)
+				sum := 0.0
+				for yy in y0 ..= y1 {
+					base := yy * w
+					for xx in x0 ..= x1 {
+						sum += f64(hf[base+xx])
+					}
+				}
+				n := (y1 - y0 + 1) * (x1 - x0 + 1)
+				tmp[row*w+col] = f32(sum / f64(n))
+			}
+		}
+		copy(hf, tmp)
+	}
+}
+
 // modter_prepare_heights turns a reduced cell grid (plates, f32) into the
-// tiler's integer surface grid: optional max_z rescale, quantize to the fixed
-// MODTER_QUANTUM, ground to 0, then lift one base full cube so every piece
-// bottom stays at or above plate 0.
+// tiler's integer surface grid: optional max_z rescale, optional smoothing,
+// quantize to the fixed MODTER_QUANTUM, ground to 0, then lift one base full
+// cube so every piece bottom stays at or above plate 0.
+//
+// Smoothing runs on the CONTINUOUS field: after the rescale, before the
+// quantization. That is the only order where the plate-0 invariant survives
+// any pass count — an average can lower the minimum, and `ground` below
+// re-establishes plate 0 from whatever the smoothed field's minimum is,
+// before the one-cube lift is added. Smoothing after quantization would also
+// let the average fight the 10-plate grid (each pass re-rounds to a step, so
+// the result depends on the rounding direction rather than the terrain).
 modter_prepare_heights :: proc(
 	hf: []f32,
+	w, h: int,
 	max_z: int,
 	gran: int,
+	smooth: int = 0,
 	allocator := context.allocator,
 ) -> []int {
 	if max_z > 0 {
 		resize_z_f32(hf, max_z)
 	}
+	modter_smooth_heights(hf, w, h, modter_smooth_valid(smooth))
 	clamp_step_f32(hf, f32(MODTER_QUANTUM))
 	ground_heights_f32(hf)
 	lift := f32(modter_gran_lift(gran))
@@ -288,6 +347,7 @@ modter_base_kinds :: proc(
 	heights: []int, w, h, size: int,
 	kind: []u8, cls: []int, angle: []int, variant: []u8,
 	pieces: ^ModTer_Pieces,
+	cancel: ^bool = nil,
 ) {
 	step := modter_step(size)
 	unit := modter_unit(size)
@@ -300,6 +360,9 @@ modter_base_kinds :: proc(
 
 	// --- pass 2: ramp landing + flank compatibility (unchanged).
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			if kind[idx] != MT_RAMP {
@@ -386,6 +449,9 @@ modter_base_kinds :: proc(
 		return false
 	}
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return
+		}
 		for col in 0 ..< w {
 			idx := row * w + col
 			k := kind[idx]
@@ -422,10 +488,28 @@ modter_base_kinds :: proc(
 // the tiler
 // ---------------------------------------------------------------------------
 
+// modter_tile_cancelled polls an optional cooperative cancel flag from inside
+// the tiler's row loops (every MODTER_CANCEL_ROWS rows, so the branch costs
+// nothing per brick and an abort lands within milliseconds). Nil never
+// cancels, so CLI runs, tests and the census are unaffected.
+MODTER_CANCEL_ROWS :: 16
+
+modter_tile_cancelled :: proc(cancel: ^bool, row: int) -> bool {
+	if cancel == nil || row % MODTER_CANCEL_ROWS != 0 {
+		return false
+	}
+	return sync.atomic_load(cancel)
+}
+
 // modter_tile builds the whole plan from a prepared surface grid (see
 // modter_prepare_heights) and a per-cell colorset index. `do_gapfill` enables
 // the filler bricks that seal steep drops; without it every piece is a single
 // brick (matching the classic presets' gapfill toggle).
+//
+// `cancel` is the GUI's cooperative abort (nil = run to completion): the
+// tiler polls it every MODTER_CANCEL_ROWS rows in its heavy loops and returns
+// `cancelled = true` with a partial plan, which the caller destroys. Without
+// it, one long tiling call made Cancel look dead on big maps.
 //
 // Determinism: every pass walks the grid in row-major order and the merge sizes
 // descend, so the same inputs always give the same bricks in the same order.
@@ -437,11 +521,15 @@ modter_tile :: proc(
 	colours_in: []u8,
 	w, h, gran: int,
 	do_gapfill: bool,
-) -> Modter_Plan {
+	cancel: ^bool = nil,
+) -> (
+	plan: Modter_Plan,
+	cancelled: bool,
+) {
 	g := modter_gran_valid(gran)
-	plan := Modter_Plan{gran = g, q = MODTER_QUANTUM, w = w, h = h}
+	plan = Modter_Plan{gran = g, q = MODTER_QUANTUM, w = w, h = h}
 	if w <= 0 || h <= 0 || len(heights_in) != w * h || len(colours_in) != w * h {
-		return plan
+		return plan, false
 	}
 	plan.heights = make([]int, w * h)
 	copy(plan.heights, heights_in)
@@ -463,7 +551,7 @@ modter_tile :: proc(
 	// --- pass 1-3: base-size per-cell autotile.
 	base := modter_pieces(g)
 	modter_pieces_corners(g, &base)
-	k1, c1, a1, v1 := modter_full_topkinds(heights, w, h, g, &base)
+	k1, c1, a1, v1 := modter_full_topkinds(heights, w, h, g, &base, cancel = cancel)
 	copy(cls, c1)
 	copy(angle, a1)
 	copy(variant, v1)
@@ -472,7 +560,15 @@ modter_tile :: proc(
 	delete(c1)
 	delete(a1)
 	delete(v1)
-	modter_base_kinds(heights, w, h, g, kind, cls, angle, variant, &base)
+	// The candidate pass stops early on cancel; the shared flag (not a
+	// result field) is what both sides read, so one poll covers it.
+	if modter_tile_cancelled(cancel, 0) {
+		return plan, true
+	}
+	modter_base_kinds(heights, w, h, g, kind, cls, angle, variant, &base, cancel)
+	if modter_tile_cancelled(cancel, 0) {
+		return plan, true
+	}
 
 	// --- merge setup: sizes above the base (2x, 4x, 8x, 16x the base cell),
 	// capped at 64 studs. k is the span in cells.
@@ -484,6 +580,7 @@ modter_tile :: proc(
 	// Growable: one piece per cell at worst, but reserve only a modest
 	// amount so a 1M-cell map does not allocate a 70 MB scratch buffer.
 	pieces := make([dynamic]Modter_Piece, 0, min(w*h, 4096))
+	defer delete(pieces) // also covers the cancel returns below
 
 	base_flat_class :: proc(size, hv: int) -> (cls: int, rise: int) {
 		c := modter_flat_class_of(size, modter_step(size), modter_unit(size), hv)
@@ -516,6 +613,9 @@ modter_tile :: proc(
 			continue
 		}
 		for row := 0; row + k <= h; row += k {
+			if modter_tile_cancelled(cancel, row) {
+				return plan, true
+			}
 			for col := 0; col + k <= w; col += k {
 				hv := heights[row*w+col]
 				ci := colours[row*w+col]
@@ -568,6 +668,9 @@ modter_tile :: proc(
 			continue
 		}
 		for row := 0; row + k <= h; row += k {
+			if modter_tile_cancelled(cancel, row) {
+				return plan, true
+			}
 			for col := 0; col + k <= w; col += k {
 				first := row*w + col
 				if owner[first] != 0 || kind[first] != MT_RAMP {
@@ -682,6 +785,9 @@ modter_tile :: proc(
 
 	// --- pass 6: every still-unclaimed cell keeps its base-size piece.
 	for row in 0 ..< h {
+		if modter_tile_cancelled(cancel, row) {
+			return plan, true
+		}
 		for col in 0 ..< w {
 			idx := row*w + col
 			if owner[idx] != 0 {
@@ -702,6 +808,33 @@ modter_tile :: proc(
 				color = colours[idx],
 			})
 		}
+	}
+
+	// --- pass 6.5: open-bottom support check. A wedge or a CornerA has only
+	// half a bottom (and nothing at all under its slope), so it needs one
+	// solid step directly UNDER the piece: pass 7 emits a backing cube in
+	// [pbot-step, pbot). That is only legal while pbot >= step (nothing may
+	// sit below plate 0), so an open-bottom piece that sits lower is
+	// downgraded to a closed flat cube instead — a cube needs no backing and
+	// can never overlap anything. Base pieces take their rise from a
+	// neighbour's drop, so pbot IS that neighbour's surface and the one-cube
+	// lift keeps it >= step: the guard is not reachable today, but it makes
+	// the invariant local instead of a property of the trigger set, and it
+	// runs before the `eff` census so neighbours see the final kinds.
+	for &pc in pieces {
+		open_bottom := pc.kind == MT_WEDGE ||
+			(pc.kind == MT_CORNER && pc.variant == MT_CA)
+		if !open_bottom || pc.pbot >= modter_step(pc.size) {
+			continue
+		}
+		top := pc.pbot + pc.rise // the surface the piece tops out at
+		c, rise := base_flat_class(pc.size, top)
+		pc.kind = MT_CUBE
+		pc.variant = 0
+		pc.angle = 0
+		pc.class = c
+		pc.rise = rise
+		pc.pbot = top - rise
 	}
 
 	// --- pass 7: filler + backing census. `eff` is each cell's effective top
@@ -725,7 +858,11 @@ modter_tile :: proc(
 		}
 	}
 	bricks := 0
-	for &pc in pieces {
+	for pi in 0 ..< len(pieces) {
+		if pi % 4096 == 0 && modter_tile_cancelled(cancel, 0) {
+			return plan, true
+		}
+		pc := &pieces[pi]
 		step := modter_step(pc.size)
 		if do_gapfill {
 			nh := max(int)
@@ -758,11 +895,14 @@ modter_tile :: proc(
 			}
 		}
 		// Open-bottom pieces (wedges, CA tips) need solid behind them. A
-		// filler above already provides it; otherwise emit one cube whose top
-		// is the surface, which spans [h-step, h) and covers the open half.
+		// filler above already provides it; otherwise emit one cube in the
+		// step directly below the piece, covering the open half of its
+		// bottom. Pass 6.5 guarantees pbot >= step for every such piece, so
+		// the backing never steps below plate 0; the guard restates the rule
+		// (and would drop the backing rather than break it).
 		if pc.fillers == 0 && (pc.kind == MT_WEDGE ||
 			(pc.kind == MT_CORNER && pc.variant == MT_CA)) {
-			if pc.pbot + pc.rise >= step {
+			if pc.pbot >= step {
 				pc.backing = true
 			}
 		}
@@ -774,9 +914,8 @@ modter_tile :: proc(
 
 	plan.pieces = make([]Modter_Piece, len(pieces))
 	copy(plan.pieces, pieces[:])
-	delete(pieces)
 	plan.bricks = bricks
-	return plan
+	return plan, false
 }
 
 // modter_plan_sloped fills `dst` (len w*h) with true where the cell is not a
