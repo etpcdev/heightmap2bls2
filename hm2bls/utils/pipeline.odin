@@ -493,9 +493,14 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			pstep := modter_step(pc.size)
 			cube := modter_plan_def(&plan, Modter_Piece{size = pc.size, kind = MT_CUBE, class = MT_HFULL})
 			if pc.backing {
-				// Spanning [h-step, h): covers the open half-bottom without
-				// ever going below plate 0 (the tiler guards h >= step).
-				bottom := pc.pbot + pc.rise - pstep
+				// One solid step directly BELOW the open-bottom piece:
+				// [pbot-step, pbot). The old band was [h-step, h) — the
+				// piece's own band at the same x/y, i.e. an exact duplicate
+				// position that Blockland drops on load (78 of them, each a
+				// " 4x Cube"/"4x CornerA" pair, on a 250x250 gran-4 map).
+				// The tiler only sets `backing` when pbot >= step, so this
+				// bottom is never below plate 0.
+				bottom := pc.pbot - pstep
 				brick_line(&bb, cube.ui_name, bx, by, brick_z(bottom, pstep), 0, ci, p.bl_id, p.write_owner, prt)
 				brick_count += 1
 			}

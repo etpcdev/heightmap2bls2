@@ -704,6 +704,33 @@ modter_tile :: proc(
 		}
 	}
 
+	// --- pass 6.5: open-bottom support check. A wedge or a CornerA has only
+	// half a bottom (and nothing at all under its slope), so it needs one
+	// solid step directly UNDER the piece: pass 7 emits a backing cube in
+	// [pbot-step, pbot). That is only legal while pbot >= step (nothing may
+	// sit below plate 0), so an open-bottom piece that sits lower is
+	// downgraded to a closed flat cube instead — a cube needs no backing and
+	// can never overlap anything. Base pieces take their rise from a
+	// neighbour's drop, so pbot IS that neighbour's surface and the one-cube
+	// lift keeps it >= step: the guard is not reachable today, but it makes
+	// the invariant local instead of a property of the trigger set, and it
+	// runs before the `eff` census so neighbours see the final kinds.
+	for &pc in pieces {
+		open_bottom := pc.kind == MT_WEDGE ||
+			(pc.kind == MT_CORNER && pc.variant == MT_CA)
+		if !open_bottom || pc.pbot >= modter_step(pc.size) {
+			continue
+		}
+		top := pc.pbot + pc.rise // the surface the piece tops out at
+		c, rise := base_flat_class(pc.size, top)
+		pc.kind = MT_CUBE
+		pc.variant = 0
+		pc.angle = 0
+		pc.class = c
+		pc.rise = rise
+		pc.pbot = top - rise
+	}
+
 	// --- pass 7: filler + backing census. `eff` is each cell's effective top
 	// for sealing purposes: its surface, except corner pieces, whose tops are
 	// partial-footprint — a tall neighbour stopping at a corner's surface would
@@ -758,11 +785,14 @@ modter_tile :: proc(
 			}
 		}
 		// Open-bottom pieces (wedges, CA tips) need solid behind them. A
-		// filler above already provides it; otherwise emit one cube whose top
-		// is the surface, which spans [h-step, h) and covers the open half.
+		// filler above already provides it; otherwise emit one cube in the
+		// step directly below the piece, covering the open half of its
+		// bottom. Pass 6.5 guarantees pbot >= step for every such piece, so
+		// the backing never steps below plate 0; the guard restates the rule
+		// (and would drop the backing rather than break it).
 		if pc.fillers == 0 && (pc.kind == MT_WEDGE ||
 			(pc.kind == MT_CORNER && pc.variant == MT_CA)) {
-			if pc.pbot + pc.rise >= step {
+			if pc.pbot >= step {
 				pc.backing = true
 			}
 		}
