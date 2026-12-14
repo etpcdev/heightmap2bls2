@@ -69,6 +69,11 @@ Settings :: struct {
 	// height_curve_normalized turns into the identity (off). Applying the
 	// curve is an explicit height edit, never a pipeline step.
 	height_curve: Height_Curve,
+	// Generate colour source (0 File, 1 Auto-biome, 2 Auto-material; see
+	// utils/pipeline.odin Colour_Source). Appended at the very end and added
+	// without bumping SETTINGS_VERSION: old files load as 0 = File, the
+	// classic behaviour. Out-of-range values are clamped to File on apply.
+	colour_source: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

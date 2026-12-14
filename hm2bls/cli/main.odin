@@ -66,6 +66,9 @@ Gen_Opts :: struct {
 	from_save:     string, // colorset subcommand: extract palette from a .bls
 	solve:         bool, // colorset subcommand: 64-colour per-map solver
 	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
+	// Generate colour source: File (default; --cm or default colourmap) or
+	// the two height-driven auto modes (no --cm needed). Appended last.
+	colour_source: hm.Colour_Source,
 	// named-preset plumbing: --settings loads a GUI Settings JSON as the
 	// base (explicit flags win); --save-settings writes the final opts.
 	load_settings: string,
@@ -113,6 +116,7 @@ default_opts :: proc() -> Gen_Opts {
 		from_save = "",
 		solve = false,
 		paint_seed = hm.BIOME_PAINT_SEED,
+		colour_source = .File,
 		load_settings = "",
 		save_settings = "",
 		height_curve = hm.height_curve_default(),
@@ -208,6 +212,7 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.proc_mask = hm.Proc_Mask(clamp(s.proc_mask, 0, hm.PROC_MASK_COUNT - 1))
 	o.proc_age = clamp(s.proc_age, 0, hm.PROC_FLOW_AGE_MAX)
 	o.height_curve = hm.height_curve_normalized(s.height_curve)
+	o.colour_source = hm.colour_source_from_int(s.colour_source)
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -242,6 +247,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		proc_age = clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		pv_shade = true,
 		height_curve = o.height_curve,
+		colour_source = int(o.colour_source),
 	}
 }
 
@@ -284,7 +290,7 @@ strip_settings_args :: proc(
 usage :: proc() {
 	fmt.println("hm2bls-cli: headless heightmap2bls driver (byte-identical to GUI Generate)")
 	fmt.println("Usage:")
-	fmt.println("  hm2bls-cli gen --hm H --cm C --cs S --out O [options]")
+	fmt.println("  hm2bls-cli gen --hm H [--cm C | --colour-source biome|material] --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]")
@@ -294,8 +300,12 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
+	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
+	fmt.println("  --colour-source file|biome|material (file; biome = themed zoned painter over")
+	fmt.println("    the heights using --theme; material = theme-free physical rules; neither")
+	fmt.println("    needs --cm)")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
 	fmt.println("  --step N (1)  --blid N (999999)  --print NAME (Letters/-space)")
 	fmt.println("  --preset default|mini|minitall|layered|full (default)")
@@ -376,6 +386,21 @@ parse_mask :: proc(s: string) -> (hm.Proc_Mask, bool) {
 	return .None, false
 }
 
+// parse_colour_source accepts the three Generate colour sources plus their
+// hyphen/underscore "auto-" spellings.
+parse_colour_source :: proc(s: string) -> (hm.Colour_Source, bool) {
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	switch low {
+	case "file", "cm", "colormap":
+		return .File, true
+	case "biome", "auto-biome", "auto_biome", "autobiome":
+		return .Auto_Biome, true
+	case "material", "auto-material", "auto_material", "automaterial", "mat":
+		return .Auto_Material, true
+	}
+	return .File, false
+}
+
 parse_int_flag :: proc(dst: ^int, name, val: string) -> bool {
 	n, ok := strconv.parse_int(val)
 	if !ok {
@@ -401,6 +426,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--mask" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
 			a == "--from-save" ||
+			a == "--colour-source" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -519,6 +545,13 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.hm_out = val
 		case "--cm-out":
 			o.cm_out = val
+		case "--colour-source":
+			cs, ok := parse_colour_source(val)
+			if !ok {
+				fmt.printf("error: unknown --colour-source '%s' (try: file, biome, material)\n", val)
+				return false
+			}
+			o.colour_source = cs
 		case "--settings":
 			o.load_settings = val
 		case "--save-settings":
@@ -601,8 +634,15 @@ report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
 }
 
 run_gen :: proc(o: Gen_Opts) -> int {
-	if o.hm_path == "" || o.cm_path == "" || o.cs_path == "" || o.out_path == "" {
-		fmt.println("error: gen needs --hm, --cm, --cs and --out")
+	// A colormap input is only needed for the File colour source; --colour-source
+	// biome|material paints the colours from the height grid instead.
+	if o.hm_path == "" || o.cs_path == "" || o.out_path == "" ||
+		(o.colour_source == .File && o.cm_path == "") {
+		if o.colour_source == .File {
+			fmt.println("error: gen needs --hm, --cm, --cs and --out (or --colour-source biome|material to skip --cm)")
+		} else {
+			fmt.println("error: gen needs --hm, --cs and --out")
+		}
 		return 2
 	}
 	t: hm.Gen_Times
@@ -634,6 +674,9 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		colour_dither = o.colour_dither,
 		hillshade = o.hillshade,
 		slope_tint = o.slope_tint,
+		colour_source = o.colour_source,
+		colour_theme = o.theme,
+		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 	}
 	if o.times {
 		p.times = &t
@@ -1075,6 +1118,40 @@ main :: proc() {
 	case "editorcheck":
 		// P3 editor tool proofs: mirror math, image stamp, terrain stamps.
 		os.exit(run_editorcheck())
+	case "materialcheck":
+		// Auto-material rule table + synthetic-field proofs (see
+		// materialcheck.odin). Optional --cs colorset, --out showcase PNG.
+		o := default_opts()
+		out_png := ""
+		i := 0
+		for i < len(rest) {
+			a := rest[i]
+			switch a {
+			case "--cs":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --cs needs a value")
+					os.exit(2)
+				}
+				o.cs_path = rest[i+1]
+				i += 2
+			case "--out":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --out needs a value")
+					os.exit(2)
+				}
+				out_png = rest[i+1]
+				i += 2
+			case:
+				fmt.printf("error: unknown flag '%s'\n", a)
+				os.exit(2)
+			}
+		}
+		cs_path := o.cs_path
+		if cs_path == "" {
+			base := cli_base_dir(context.temp_allocator)
+			cs_path, _ = filepath.join({base, "hm2bls", "resources", "colorset_default.txt"}, context.temp_allocator)
+		}
+		os.exit(run_materialcheck(cs_path, out_png))
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {

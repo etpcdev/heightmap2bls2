@@ -762,10 +762,12 @@ biome_finish :: proc(app: ^App) {
 		delete(app.bm_loaded)
 		if job.kind == .Auto {
 			app.bm_loaded = strings.clone(fmt.tprintf("auto-biome (%s)", job.theme))
-			app.status = strings.clone(fmt.tprintf("auto-biome painted (%s) - Biome layer feeds Generate", job.theme))
+			suffix := " - Biome layer feeds Generate" if app.gen_colour == .File else ""
+			app.status = strings.clone(fmt.tprintf("auto-biome painted (%s)%s", job.theme, suffix))
 		} else {
 			app.bm_loaded = strings.clone(fmt.tprintf("make (seed %d)", job.seed))
-			app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d) - Biome layer feeds Generate", job.seed))
+			suffix := " - Biome layer feeds Generate" if app.gen_colour == .File else ""
+			app.status = strings.clone(fmt.tprintf("biome layer painted (seed %d)%s", job.seed, suffix))
 		}
 		app.status_ok = true
 	}
@@ -3054,7 +3056,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			} else {
 				bm_clear(app)
 				app.colour_source = .File
-				app.status = "biome layer cleared - File feeds Generate"
+				app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 				app.status_ok = true
 			}
 		}

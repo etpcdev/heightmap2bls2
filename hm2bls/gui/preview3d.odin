@@ -122,6 +122,11 @@ Voxel_Job :: struct {
 	cm_rgba:         []u8,
 	cm_w:            int,
 	cm_h:            int,
+	// Generate colour source: File uses the cm snapshot above; the auto
+	// modes synthesise colours from the preview heights (same path as
+	// generate, no colormap input needed).
+	colour_source:   hm.Colour_Source,
+	colour_theme:    int,
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	cancel:      bool, // GUI thread sets (atomically) when a newer key supersedes this job
@@ -360,6 +365,8 @@ voxel_worker :: proc(data: rawptr) {
 		cmov, job.use_cm_override,
 		&job.cancel,
 		job.perceptual_colour, job.colour_dither, job.hillshade, job.slope_tint,
+		colour_source = job.colour_source,
+		colour_theme = job.colour_theme,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -453,6 +460,8 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade
+	job.colour_source = app.gen_colour
+	job.colour_theme = app.biome_idx
 	// Paint-editor snapshot: clone the live-edited pixels so the worker
 	// never touches App memory. Freed by the worker after compute (with a
 	// nil-guarded delete here in case it never ran).
@@ -470,20 +479,23 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 		}
 	}
 	// Colour snapshot: the Biome layer when selected, else live-edited
-	// file colours — mirrors the Generate precedence exactly.
-	if app.colour_source == .Biome && app.bm_img.rgba != nil {
-		job.use_cm_override = true
-		job.cm_w = app.bm_img.width
-		job.cm_h = app.bm_img.height
-		job.cm_rgba = make([]u8, len(app.bm_img.rgba))
-		copy(job.cm_rgba, app.bm_img.rgba)
-	} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
-		// Biome-brush snapshot: clone the live-edited colours the same way.
-		job.use_cm_override = true
-		job.cm_w = app.cm_img.width
-		job.cm_h = app.cm_img.height
-		job.cm_rgba = make([]u8, len(app.cm_img.rgba))
-		copy(job.cm_rgba, app.cm_img.rgba)
+	// file colours — mirrors the Generate precedence exactly. The auto
+	// colour sources synthesise their grid in preview_compute instead.
+	if app.gen_colour == .File {
+		if app.colour_source == .Biome && app.bm_img.rgba != nil {
+			job.use_cm_override = true
+			job.cm_w = app.bm_img.width
+			job.cm_h = app.bm_img.height
+			job.cm_rgba = make([]u8, len(app.bm_img.rgba))
+			copy(job.cm_rgba, app.bm_img.rgba)
+		} else if app.cm_seq > 0 && app.cm_img.rgba != nil {
+			// Biome-brush snapshot: clone the live-edited colours the same way.
+			job.use_cm_override = true
+			job.cm_w = app.cm_img.width
+			job.cm_h = app.cm_img.height
+			job.cm_rgba = make([]u8, len(app.cm_img.rgba))
+			copy(job.cm_rgba, app.cm_img.rgba)
+		}
 	}
 	app.pv_job = job
 	app.pv_thread = thread.create_and_start_with_data(job, voxel_worker)
