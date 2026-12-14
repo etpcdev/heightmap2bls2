@@ -48,6 +48,10 @@ Settings :: struct {
 	// Flora density percent (1..100). Added without bumping
 	// SETTINGS_VERSION: missing field loads as 0, mapped to 100 on apply.
 	flora_density: int,
+	// mtime of the last successful Generate (ns). Recognises the app's own
+	// output across restarts, so reopening the app and pressing Generate
+	// does not ask for an overwrite confirmation on our own file.
+	last_out_ns: i64,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

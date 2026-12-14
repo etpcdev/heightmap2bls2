@@ -276,6 +276,7 @@ App :: struct {
 	gen_thread:  ^thread.Thread, // live generation worker (nil when idle)
 	gen_started: time.Time, // launch time (elapsed readout while busy)
 	gen_wrote_ns: i64, // mtime of the last successful write (overwrite guard)
+	gen_wrote_path: string, // output that mtime belongs to (owned)
 	ow_armed:    bool, // overwrite guard armed for a second press
 	ow_path:     string, // output the arm applies to (heap clone)
 	ow_until:    f64, // rl.GetTime() deadline for the arm
@@ -452,6 +453,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		pv_shade = app.pv_shade,
 		flora = app.flora,
 		flora_density = app.flora_density,
+		last_out_ns = app.gen_wrote_ns,
 	}
 }
 
@@ -478,6 +480,16 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.out_path = strings.clone(s.out_path)
 	app.cs_cursor = len(app.cs_path)
 	app.out_cursor = len(app.out_path)
+	// Restored own-output mtime: the guard must not nag on the file this
+	// app wrote before the last restart (path checked at press time).
+	delete(app.gen_wrote_path)
+	app.gen_wrote_path = ""
+	if s.last_out_ns > 0 {
+		app.gen_wrote_ns = s.last_out_ns
+		app.gen_wrote_path = strings.clone(s.out_path)
+	} else {
+		app.gen_wrote_ns = 0
+	}
 	app.target_w = s.target_w
 	app.target_l = s.target_l
 	app.max_z = s.max_z
@@ -804,6 +816,7 @@ app_free :: proc(app: ^App) {
 		}
 	}
 	delete(app.ow_path)
+	delete(app.gen_wrote_path)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -1953,7 +1966,8 @@ generate_bls :: proc(app: ^App) {
 	out_exists := os.exists(app.out_path)
 	out_ns := output_mtime_ns(app.out_path)
 	in_ns := newest_input_ns(app, app.colour_source != .Biome)
-	if overwrite_needs_confirm(out_exists, out_ns, in_ns, app.gen_wrote_ns) && !overwrite_armed(app) {
+	own_ns := app.gen_wrote_ns if app.gen_wrote_path == app.out_path else 0
+	if overwrite_needs_confirm(out_exists, out_ns, in_ns, own_ns) && !overwrite_armed(app) {
 		overwrite_arm(app)
 		app.status = strings.clone(fmt.tprintf(
 			"%s is newer than the inputs - press Generate again to overwrite",

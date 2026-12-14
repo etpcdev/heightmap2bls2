@@ -381,8 +381,12 @@ gen_finish :: proc(app: ^App) {
 			app.size_text = strings.clone("Save: wrote, size unknown")
 		}
 		// Remember the file we just wrote: the overwrite guard must not ask
-		// to confirm our own output on the very next press.
+		// to confirm our own output on the very next press, and the mtime
+		// rides the last-session autosave so a restart does not nag either.
+		delete(app.gen_wrote_path)
+		app.gen_wrote_path = strings.clone(job.out_path)
 		app.gen_wrote_ns = output_mtime_ns(job.out_path)
+		preset_save_last(app)
 	} else {
 		app.size_text = strings.clone("Save: failed")
 	}
