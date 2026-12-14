@@ -36,6 +36,25 @@ colorset_edit_init :: proc(img: ImageRGBA, theme: int) -> Colorset_Edit {
 	return Colorset_Edit{colors = colours, generated = colours, info = info, has_data = true}
 }
 
+// colorset_edit_init_solve fills the buffer with the per-map solved palette
+// (utils/colorset_solve.odin) and seeds the Reset baseline from it too, so
+// Reset slot restores the solved colour. Returns false when the grid has no
+// opaque pixels to cluster.
+colorset_edit_init_solve :: proc(img: ImageRGBA) -> (e: Colorset_Edit, ok: bool) {
+	colours, solved := colorset_solve(img)
+	if !solved {
+		return {}, false
+	}
+	info := Colorset_Gen_Info{
+		source  = .Grid,
+		theme   = 0,
+		sampled = COLORSET_SLOTS,
+		width   = img.width,
+		height  = img.height,
+	}
+	return Colorset_Edit{colors = colours, generated = colours, info = info, has_data = true}, true
+}
+
 // colorset_slot_ok reports whether slot addresses one of the 64 slots.
 colorset_slot_ok :: proc(slot: int) -> bool {
 	return slot >= 0 && slot < COLORSET_SLOTS

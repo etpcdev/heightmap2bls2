@@ -2997,8 +2997,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				bm_export(app)
 			}
 		}
+		ramp_lbl := "Ramp... *" if hm.biome_ramp_override_active(app.biome_idx) else "Ramp..."
+		if button(ui, Rect{x = r.x + 126, y = y, w = 88, h = 24}, ramp_lbl, col_field_bg, col_warn if hm.biome_ramp_override_active(app.biome_idx) else col_text) {
+			ramp_edit_show(app)
+		}
 		if app.bm_edited {
-			draw_label("*edited", r.x + 126, y + 4, col_warn)
+			draw_label("*edited", r.x + 222, y + 4, col_warn)
 		}
 		y += 30
 

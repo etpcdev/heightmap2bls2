@@ -417,6 +417,18 @@ cs_edit_draw_editor :: proc(ui: ^UI, app: ^App, pn: Rect) {
 		cs_edit_save(app)
 	}
 	draw_label("click a swatch, or Left/Right to cycle", pn.x, pbox.y + 30, col_text_dim)
+
+	// Per-map solver: k-means 64 colours over the current colour grid. Fills
+	// the buffer + Reset baseline; Save As writes it like a generated one.
+	draw_rect(Rect{x = pn.x, y = pbox.y + 52, w = pn.w, h = 1}, col_border)
+	solve_y := pbox.y + 60
+	if button(ui, Rect{x = pn.x, y = solve_y, w = 156, h = 24}, "Solve from map", col_accent, col_white) {
+		if colorset_solve_to_buffer(app) {
+			cs_edit_pull(app)
+		}
+	}
+	draw_label("64 k-means colours", pn.x + 164, solve_y + 4, col_text_dim)
+	draw_label("minimises map error", pn.x, solve_y + 28, col_text_dim)
 }
 
 // swatch_u8 rounds a 0..1 channel to 0..255 for a raylib colour.

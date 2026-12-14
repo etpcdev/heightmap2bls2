@@ -189,7 +189,7 @@ colorset_fill_theme :: proc(
 	theme: int,
 	base: [][3]f32,
 ) -> int {
-	e := BIOME_TABLE[clamp(theme, 0, BIOME_COUNT - 1)]
+	e := biome_entry_ptr(theme)
 	n := npicked
 	cand: [7][3]f32
 	for i in 0 ..< e.n {

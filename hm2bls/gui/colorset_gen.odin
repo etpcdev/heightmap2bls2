@@ -100,6 +100,37 @@ colorset_gen_to_buffer :: proc(app: ^App) -> bool {
 	return true
 }
 
+// colorset_solve_to_buffer fills App.cs_edit with the per-map solved 64-colour
+// palette (utils/colorset_solve.odin) from the current grid. Nothing is
+// written; the existing slot editor edits/saves it like a generated buffer.
+colorset_solve_to_buffer :: proc(app: ^App) -> bool {
+	if app.colour_source == .Biome && app.bm_busy {
+		app.status = "biome paint running (Cancel first)"
+		app.status_ok = false
+		return false
+	}
+	img, source := colorset_gen_grid(app)
+	if img.rgba == nil {
+		app.status = "colorset solve needs a colormap or a biome layer"
+		app.status_ok = false
+		return false
+	}
+	e, ok := hm.colorset_edit_init_solve(img)
+	if !ok {
+		app.status = "colorset solve: grid has no opaque pixels"
+		app.status_ok = false
+		return false
+	}
+	app.cs_edit = e
+	cs_edit_select(app, 0)
+	app.status = strings.clone(fmt.tprintf(
+		"colorset solved: 64 k-means colours from %s - edit, then Save As",
+		source,
+	))
+	app.status_ok = true
+	return true
+}
+
 // colorset_pick_save_target resolves where Save As writes: the native dialog
 // (seeded from the box path when it has one, else a generated name), or the
 // typed box path when the session has no picker. owned reports whether the
