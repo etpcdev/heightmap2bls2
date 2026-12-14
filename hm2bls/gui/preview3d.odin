@@ -119,6 +119,11 @@ Voxel_Job :: struct {
 	lake_level_pct: int,
 	full_w:      int,
 	full_h:      int,
+	crop:        bool, // precise crop mode (utils/crop.odin)
+	crop_x:      int,
+	crop_y:      int,
+	crop_w:      int,
+	crop_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
 	// Paint-editor snapshot: heap clone of the edited heightmap RGBA
 	// (worker resizes it, then frees it; never touches App memory).
@@ -140,6 +145,7 @@ Voxel_Job :: struct {
 	cave_ops:        []hm.Cave_Op, // owned snapshot of App.cave_ops when cave_on
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
+	err:         string, // worker-owned error message (crop; freed in voxel_finish)
 	cancel:      bool, // GUI thread sets (atomically) when a newer key supersedes this job
 	cancelled:   bool, // worker sets when it aborted (main reads after join, never commits)
 	verts:       [^]f32, // rl.MemAlloc'd, CPU-filled by the worker
@@ -403,28 +409,94 @@ voxel_worker :: proc(data: rawptr) {
 	if job.use_cm_override && job.cm_rgba != nil {
 		cmov = hm.ImageRGBA{width = job.cm_w, height = job.cm_h, pixel_bytes = 4, rgba = job.cm_rgba}
 	}
-	pv, ok := hm.preview_compute(
-		job.hm_path, job.cm_path, job.cs_path,
-		job.target_w, job.target_l, job.max_z, job.step,
-		job.preset, job.modter_size, job.modter_gran, job.modter_smooth, job.bl_id,
-		job.ground, job.gapfill, job.optimize, job.write_owner,
-		job.modter_wedges,
-		job.print_name,
-		job.flora, job.flora_biome, job.flora_seed, f32(job.flora_density) / 100,
-		job.full_w, job.full_h,
-		ov, job.use_hm_override,
-		cmov, job.use_cm_override,
-		&job.cancel,
-		job.perceptual_colour, job.colour_dither,
-		job.colour_source, job.colour_theme,
-		context.allocator,
-		job.lod, job.budget,
-		job.playable, job.play_step,
-		job.cave_ops,
-		job.water_level,
-		job.rivers, job.river_strength, job.river_width,
-		job.lakes, job.lake_level, job.lake_level_pct,
-	)
+	ok := false
+	if job.crop {
+		params := hm.Generate_Params{
+			hm_path = job.hm_path,
+			cm_path = job.cm_path,
+			cs_path = job.cs_path,
+			target_w = job.target_w,
+			target_l = job.target_l,
+			max_z = job.max_z,
+			step = job.step,
+			bl_id = job.bl_id,
+			do_ground = job.ground,
+			do_gapfill = job.gapfill,
+			do_optimize = job.optimize,
+			preset = job.preset,
+			write_owner = job.write_owner,
+			modter_wedges = job.modter_wedges,
+			modter_size = job.modter_size,
+			modter_gran = job.modter_gran,
+			modter_smooth = job.modter_smooth,
+			print_name = job.print_name,
+			hm_override = ov,
+			use_hm_override = job.use_hm_override,
+			cm_override = cmov,
+			use_cm_override = job.use_cm_override,
+			perceptual_colour = job.perceptual_colour,
+			colour_dither = job.colour_dither,
+			colour_source = job.colour_source,
+			colour_theme = job.colour_theme,
+			colour_seed = 0,
+			lod = job.lod,
+			budget = job.budget,
+			playable = job.playable,
+			play_step = job.play_step,
+			cave_ops = job.cave_ops,
+			water_level = job.water_level,
+			rivers = job.rivers,
+			river_strength = job.river_strength,
+			river_width = job.river_width,
+			lakes = job.lakes,
+			lake_level = job.lake_level,
+			lake_level_pct = job.lake_level_pct,
+			cancel = &job.cancel,
+		}
+		res := hm.crop_compute(params, job.crop_x, job.crop_y, job.crop_w, job.crop_h)
+		ok = res.ok
+		if len(res.err) > 0 {
+			job.err = res.err
+			res.err = ""
+		}
+		if len(res.bricks) > 0 {
+			delete(res.bricks)
+			res.bricks = ""
+		}
+		if res.cancelled {
+			hm.preview_free(&res.pv)
+			job.pv = {}
+			job.ok = false
+			job.cancelled = true
+		} else {
+			job.pv = res.pv
+			job.ok = ok
+		}
+	} else {
+		job.pv, ok = hm.preview_compute(
+			job.hm_path, job.cm_path, job.cs_path,
+			job.target_w, job.target_l, job.max_z, job.step,
+			job.preset, job.modter_size, job.modter_gran, job.modter_smooth, job.bl_id,
+			job.ground, job.gapfill, job.optimize, job.write_owner,
+			job.modter_wedges,
+			job.print_name,
+			job.flora, job.flora_biome, job.flora_seed, f32(job.flora_density) / 100,
+			job.full_w, job.full_h,
+			ov, job.use_hm_override,
+			cmov, job.use_cm_override,
+			&job.cancel,
+			job.perceptual_colour, job.colour_dither,
+			job.colour_source, job.colour_theme,
+			context.allocator,
+			job.lod, job.budget,
+			job.playable, job.play_step,
+			job.cave_ops,
+			job.water_level,
+			job.rivers, job.river_strength, job.river_width,
+			job.lakes, job.lake_level, job.lake_level_pct,
+		)
+		job.ok = ok
+	}
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
 		job.ov_rgba = nil
@@ -437,8 +509,9 @@ voxel_worker :: proc(data: rawptr) {
 		delete(job.cm_rgba)
 		job.cm_rgba = nil
 	}
-	job.pv = pv
-	job.ok = ok
+	if job.cancelled {
+		return
+	}
 	// Abort superseded work before the mesh build: the snapshots are
 	// already freed above, the (possibly partial) grid frees here, and
 	// the main thread discards the job without committing. Covers both
@@ -525,6 +598,11 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.lake_level_pct = app.lake_level_pct
 	job.full_w = full_w
 	job.full_h = full_h
+	job.crop = app.pv_crop
+	job.crop_x = app.pv_crop_x
+	job.crop_y = app.pv_crop_y
+	job.crop_w = app.pv_crop_w
+	job.crop_h = app.pv_crop_h
 	job.shade = app.pv_shade
 	job.colour_source = app.gen_colour
 	job.colour_theme = app.biome_idx
@@ -595,6 +673,16 @@ voxel_finish :: proc(app: ^App) {
 		app.pv_built_key = job.key
 		job.key = "" // ownership moved to pv_built_key
 		if job.ok {
+			app.pv_hint = ""
+			// Re-frame when entering/leaving precise crop or changing the
+			// crop region; same-mode rebuilds keep the user's orbit/zoom.
+			if job.crop != app.pv.precise ||
+				(job.crop && (app.pv.crop_x != job.pv.crop_x ||
+					app.pv.crop_y != job.pv.crop_y ||
+					app.pv.crop_w != job.pv.crop_w ||
+					app.pv.crop_h != job.pv.crop_h)) {
+				app.pv_cam_set = false
+			}
 			hm.preview_free(&app.pv)
 			app.pv = job.pv
 			voxel_commit(app, job.verts, job.norms, job.tex, job.cols,
@@ -602,56 +690,86 @@ voxel_finish :: proc(app: ^App) {
 				job.nverts, job.pitch)
 			app.pal_used = job.pv.used_slots
 			app.pal_dom = job.pv.dom
-			// Estimate line: total = terrain + flora (flora 0 when off,
-			// so the off path reads exactly as before). Split line gains
-			// the flora part only when this job had flora on.
-			total := app.pv.est_bricks + app.pv.est_flora
-			est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
-			if job.flora {
-				est_bytes = app.pv.est_bricks * app.pv.line_bytes +
-					app.pv.est_flora * app.pv.flora_line_bytes +
-					hm.header_bytes_for(total)
-			}
-			delete(app.est_text)
-			app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
-				total, hm.format_bytes(est_bytes, context.temp_allocator)))
-			// LOD / budget extras: appended only when active, so the line
-			// reads exactly as before for default settings.
-			lod_extra := ""
-			if app.pv.lod_pct > 0 {
-				lod_extra = fmt.tprintf(" · LOD %.0f%% cells", app.pv.lod_pct)
-			}
-			res_extra := ""
-			if app.pv.eff_w > 0 && (app.pv.eff_w != app.pv.full_w || app.pv.eff_h != app.pv.full_h) {
-				res_extra = fmt.tprintf(" · eff %dx%d", app.pv.eff_w, app.pv.eff_h)
-			}
-			delete(app.est_break)
-			cave_extra := ""
-			if app.pv.est_cave > 0 {
-				cave_extra = fmt.tprintf(" · cave %d", app.pv.est_cave)
-			}
-			if job.flora {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s · flora %d%s%s",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, app.pv.est_flora, res_extra, lod_extra))
+			if app.pv.precise {
+				delete(app.est_text)
+				app.est_text = strings.clone(fmt.tprintf("Precise crop: %d bricks exact",
+					app.pv.crop_bricks))
+				cave_txt := ""
+				if app.pv.est_cave > 0 {
+					cave_txt = fmt.tprintf(" · cave %d", app.pv.est_cave)
+				}
+				delete(app.est_break)
+				app.est_break = strings.clone(fmt.tprintf(
+					"region %d,%d %dx%d of %dx%d · terrain bricks exact (no flora)%s",
+					app.pv.crop_x, app.pv.crop_y, app.pv.crop_w, app.pv.crop_h,
+					app.pv.crop_grid_w, app.pv.crop_grid_h, cave_txt))
+				delete(app.stat_text)
+				cstat := fmt.tprintf("h %d-%d · mean %.1f · column-top mesh (game orientation)",
+					app.pv.hmin, app.pv.hmax, app.pv.hmean)
+				if app.pv.play.active {
+					r := app.pv.play
+					verdict := "route ok" if r.route_ok else "NO route"
+					cstat = fmt.tprintf("%s · play %s · cliffs %.1f%% (%d cells, limit %dpl)",
+						cstat, verdict, r.cliff_after_pct, r.cliff_after_cells, r.climb_limit)
+				}
+				app.stat_text = strings.clone(cstat)
 			} else {
-				app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s%s%s",
-					app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, res_extra, lod_extra))
+				// Estimate line: total = terrain + flora (flora 0 when off,
+				// so the off path reads exactly as before). Split line gains
+				// the flora part only when this job had flora on.
+				total := app.pv.est_bricks + app.pv.est_flora
+				est_bytes := app.pv.est_bricks * app.pv.line_bytes + app.pv.header_bytes
+				if job.flora {
+					est_bytes = app.pv.est_bricks * app.pv.line_bytes +
+						app.pv.est_flora * app.pv.flora_line_bytes +
+						hm.header_bytes_for(total)
+				}
+				delete(app.est_text)
+				app.est_text = strings.clone(fmt.tprintf("Est: ~%d bricks · ~%s",
+					total, hm.format_bytes(est_bytes, context.temp_allocator)))
+				// LOD / budget extras: appended only when active, so the line
+				// reads exactly as before for default settings.
+				lod_extra := ""
+				if app.pv.lod_pct > 0 {
+					lod_extra = fmt.tprintf(" · LOD %.0f%% cells", app.pv.lod_pct)
+				}
+				res_extra := ""
+				if app.pv.eff_w > 0 && (app.pv.eff_w != app.pv.full_w || app.pv.eff_h != app.pv.full_h) {
+					res_extra = fmt.tprintf(" · eff %dx%d", app.pv.eff_w, app.pv.eff_h)
+				}
+				delete(app.est_break)
+				cave_extra := ""
+				if app.pv.est_cave > 0 {
+					cave_extra = fmt.tprintf(" · cave %d", app.pv.est_cave)
+				}
+				if job.flora {
+					app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s · flora %d%s%s",
+						app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, app.pv.est_flora, res_extra, lod_extra))
+				} else {
+					app.est_break = strings.clone(fmt.tprintf("top %d · fill %d · back %d%s%s%s",
+						app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, res_extra, lod_extra))
+				}
+				delete(app.stat_text)
+				stat := fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
+					app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop)
+				if app.pv.play.active {
+					// Playability report line: route verdict + flagged cliff cells
+					// and percent at the active climb limit.
+					r := app.pv.play
+					verdict := "route ok" if r.route_ok else "NO route"
+					stat = fmt.tprintf("%s · play %s · cliffs %.1f%% (%d cells, limit %dpl)",
+						stat, verdict, r.cliff_after_pct, r.cliff_after_cells, r.climb_limit)
+				}
+				app.stat_text = strings.clone(stat)
 			}
-			delete(app.stat_text)
-			stat := fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
-				app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop)
-			if app.pv.play.active {
-				// Playability report line: route verdict + flagged cliff cells
-				// and percent at the active climb limit.
-				r := app.pv.play
-				verdict := "route ok" if r.route_ok else "NO route"
-				stat = fmt.tprintf("%s · play %s · cliffs %.1f%% (%d cells, limit %dpl)",
-					stat, verdict, r.cliff_after_pct, r.cliff_after_cells, r.climb_limit)
-			}
-			app.stat_text = strings.clone(stat)
 		} else {
 			hm.preview_free(&job.pv)
-			app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
+			if len(job.err) > 0 {
+				app.pv_hint = job.err
+				job.err = "" // ownership moved to pv_hint (leaked like other hints)
+			} else {
+				app.pv_hint = "preview failed (check heightmap/colormap/colorset)"
+			}
 		}
 	}
 	delete(job.hm_path)
@@ -669,6 +787,9 @@ voxel_finish :: proc(app: ^App) {
 	}
 	if job.cave_ops != nil {
 		delete(job.cave_ops)
+	}
+	if len(job.err) > 0 {
+		delete(job.err)
 	}
 	free(job)
 }
@@ -813,11 +934,18 @@ flora_warn_suffix :: proc(app: ^App) -> string {
 // Left-drag orbits, wheel zooms, right-drag pans on the ground plane.
 voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 	draw_rect_outline(r, col_border)
-	inner := Rect{x = r.x + 1, y = r.y + 76, w = r.w - 2, h = r.h - 77}
+	header_h := 76 if !app.pv_crop else 96
+	inner := Rect{x = r.x + 1, y = r.y + header_h, w = r.w - 2, h = r.h - header_h - 1}
 	if inner.w < 50 || inner.h < 50 {
 		return
 	}
-	draw_label("3D voxel preview (steps, not slopes)", r.x + 8, r.y + 4, col_text_dim)
+	title := "3D voxel preview (steps, not slopes)"
+	title_col := col_text_dim
+	if app.pv_crop {
+		title = "PRECISE CROP — exact .bls bricks (game grid)"
+		title_col = col_accent
+	}
+	draw_label(title, r.x + 8, r.y + 4, title_col)
 	checkbox(ui, Rect{x = r.x + r.w - 92, y = r.y + 2, w = 84, h = 16}, "Shade", &app.pv_shade,
 		tip = "Shade 3D faces for a depth cue (helps read white maps).")
 	checkbox(ui, Rect{x = r.x + r.w - 92 - 70, y = r.y + 2, w = 70, h = 16}, "Raw", &app.pv_show_raw,
@@ -826,23 +954,52 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 		tip = "Show the colourset palette overlay in the 3D viewport corner.")
 	checkbox(ui, Rect{x = r.x + r.w - 92 - 210, y = r.y + 2, w = 66, h = 16}, "Water", &app.pv_show_water,
 		tip = "Show a translucent water plane at the water level (view only).")
+	checkbox(ui, Rect{x = r.x + r.w - 92 - 280, y = r.y + 2, w = 66, h = 16}, "Crop", &app.pv_crop,
+		tip = "Precise crop: compute the region at full pipeline resolution (exact .bls bricks).")
+	est_y := r.y + 22
+	if app.pv_crop {
+		cy := r.y + 20
+		cx := r.x + 8
+		draw_label("X", cx, cy + 2, col_text_dim)
+		cx += 14
+		_ = int_box(ui, ID_CROP_X, Rect{x = cx, y = cy, w = 46, h = 18}, &app.pv_crop_x,
+			tip = "Crop X origin in generation-grid cells (game orientation; pixels for classic/Layered, base cells for Full).")
+		cx += 50
+		draw_label("Y", cx, cy + 2, col_text_dim)
+		cx += 14
+		_ = int_box(ui, ID_CROP_Y, Rect{x = cx, y = cy, w = 46, h = 18}, &app.pv_crop_y,
+			tip = "Crop Y origin in generation-grid cells (game orientation).")
+		cx += 50
+		draw_label("W", cx, cy + 2, col_text_dim)
+		cx += 16
+		_ = int_box(ui, ID_CROP_W, Rect{x = cx, y = cy, w = 46, h = 18}, &app.pv_crop_w,
+			tip = "Crop width in generation-grid cells (snapped outward to alignment; max 128x128 cells).")
+		cx += 50
+		draw_label("H", cx, cy + 2, col_text_dim)
+		cx += 14
+		_ = int_box(ui, ID_CROP_H, Rect{x = cx, y = cy, w = 46, h = 18}, &app.pv_crop_h,
+			tip = "Crop height in generation-grid cells (snapped outward to alignment; max 128x128 cells).")
+		cx += 54
+		draw_label("crop cells (x,y,w,h) · snapped to preset alignment", cx, cy + 2, col_text_dim)
+		est_y = r.y + 42
+	}
 	tip_rect(ui, inner, "3D preview: left-drag orbit, right-drag pan, mouse wheel zoom.")
 	// Estimate reads orange past 350k, red past 1M (+ warning suffix);
 	// the exact save size beside it always stays normal text.
 	est := app.est_text if app.est_text != "" else "Est: --"
 	size := app.size_text if app.size_text != "" else "Save: --"
 	eline := fmt.tprintf("%s%s%s", est, est_warn_suffix(app), flora_warn_suffix(app))
-	draw_label(eline, r.x + 8, r.y + 22, est_line_color(app))
+	draw_label(eline, r.x + 8, est_y, est_line_color(app))
 	c_eline := strings.clone_to_cstring(eline, context.temp_allocator)
 	ew := fmeasure(c_eline)
-	draw_label(size, r.x + 8 + ew + 16, r.y + 22, col_text)
+	draw_label(size, r.x + 8 + ew + 16, est_y, col_text)
 	// Breakdown of the estimate (parts sum to ~N by construction).
 	brk := app.est_break if app.est_break != "" else "top -- · fill -- · back --"
-	draw_label(brk, r.x + 8, r.y + 40, col_text_dim)
+	draw_label(brk, r.x + 8, est_y + 18, col_text_dim)
 	// Terrain sparkline: 16 histogram bars + min/max/mean/steep text.
 	// Flat maps read as one tall bar, spiky maps spread across bins.
 	stx := r.x + 8
-	sty := r.y + 58
+	sty := est_y + 36
 	hmax_bin := 0
 	for b in app.pv.hist {
 		hmax_bin = max(hmax_bin, b)
@@ -947,9 +1104,23 @@ voxel_draw :: proc(ui: ^UI, app: ^App, r: Rect) {
 		pal_draw(app, inner)
 	}
 	rl.EndScissorMode()
-	if !app.pv_has_model {
+	if app.pv_crop {
+		// Clear mode indicator: accent border + corner tag inside the pane.
+		rl.DrawRectangleLinesEx(
+			rl.Rectangle{f32(inner.x), f32(inner.y), f32(inner.w), f32(inner.h)},
+			2,
+			col_accent,
+		)
+		tag := "PRECISE CROP"
+		c_tag := strings.clone_to_cstring(tag, context.temp_allocator)
+		tw := fmeasure(c_tag)
+		draw_rect(Rect{x = inner.x + inner.w - tw - 20, y = inner.y + 6, w = tw + 12, h = 20}, rl.Color{20, 21, 25, 220})
+		draw_label(tag, inner.x + inner.w - tw - 14, inner.y + 8, col_accent)
+	}
+	if !app.pv_has_model || (app.pv_crop && app.pv_hint != "") {
 		hint := app.pv_hint if app.pv_hint != "" else "loading preview…"
-		draw_label(hint, inner.x + 8, inner.y + 8, col_text_dim)
+		hc := col_text_dim if !app.pv_has_model else col_warn
+		draw_label(hint, inner.x + 8, inner.y + 8, hc)
 	}
 	if app.pv_busy {
 		draw_label("rebuilding preview…", inner.x + 8, inner.y + 8, col_text_dim)

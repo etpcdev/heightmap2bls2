@@ -104,6 +104,14 @@ Gen_Opts :: struct {
 	lakes:          bool,
 	lake_level:     int,
 	lake_level_pct: int,
+	// crop mode: region in generation-grid cells (game orientation; pixels
+	// for classic/Layered, base cells for Full) + exact-brick crop output.
+	// Appended last so earlier fields keep their order.
+	crop_x:        int,
+	crop_y:        int,
+	crop_w:        int,
+	crop_h:        int,
+	has_crop:      bool,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -390,6 +398,7 @@ usage :: proc() {
 	fmt.println("hm2bls-cli: headless heightmap2bls driver (byte-identical to GUI Generate)")
 	fmt.println("Usage:")
 	fmt.println("  hm2bls-cli gen --hm H [--cm C | --colour-source biome|material] --cs S --out O [options]")
+	fmt.println("  hm2bls-cli crop --hm H [--cm C | --colour-source biome|material] --cs S --out O --crop X Y W H [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
 	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--theme2 NAME] [--blend N] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]")
@@ -445,6 +454,7 @@ usage :: proc() {
 	fmt.println("  --lakes/--no-lakes (off; flatten basins below water plane to water bricks)")
 	fmt.println("  --lake-level N (-1 = auto; water plane in plates, -1 = --lake-pct / --water)")
 	fmt.println("  --lake-pct N (15; auto water plane percentile 0..100 when --water Auto)")
+	fmt.println("  --crop X Y W H (crop/precise-preview region in generation cells, game grid; writes only that region's bricks)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
@@ -557,6 +567,27 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 	i := 0
 	for i < len(args) {
 		a := args[i]
+		if a == "--crop" {
+			if i + 4 >= len(args) {
+				fmt.println("error: --crop needs 4 integers: X Y W H")
+				return false
+			}
+			if !parse_int_flag(&o.crop_x, "--crop X", args[i+1]) {
+				return false
+			}
+			if !parse_int_flag(&o.crop_y, "--crop Y", args[i+2]) {
+				return false
+			}
+			if !parse_int_flag(&o.crop_w, "--crop W", args[i+3]) {
+				return false
+			}
+			if !parse_int_flag(&o.crop_h, "--crop H", args[i+4]) {
+				return false
+			}
+			o.has_crop = true
+			i += 5
+			continue
+		}
 		need_val := a == "--hm" || a == "--cm" || a == "--cs" || a == "--out" ||
 			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
@@ -952,7 +983,7 @@ report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
 }
 
 // gen_params_from_opts maps CLI opts onto the pipeline params (shared by
-// run_gen and the fuzz harness so both drive the exact same path).
+// run_gen, run_crop and the fuzz harness so all drive the exact same path).
 gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 	return hm.Generate_Params{
 		hm_path = o.hm_path,
@@ -1034,6 +1065,64 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		report_times(&t, el)
 	}
 	return 0 if ok else 1
+}
+
+run_crop :: proc(o: Gen_Opts) -> int {
+	if o.hm_path == "" || o.cs_path == "" || o.out_path == "" ||
+		(o.colour_source == .File && o.cm_path == "") {
+		if o.colour_source == .File {
+			fmt.println("error: crop needs --hm, --cm, --cs and --out (or --colour-source biome|material to skip --cm)")
+		} else {
+			fmt.println("error: crop needs --hm, --cs and --out")
+		}
+		return 2
+	}
+	if !o.has_crop {
+		fmt.println("error: crop needs --crop X Y W H (generation cells, game orientation)")
+		return 2
+	}
+	t: hm.Gen_Times
+	p := gen_params_from_opts(o)
+	if o.times {
+		p.times = &t
+	}
+	wall := time.now()
+	res := hm.crop_compute(p, o.crop_x, o.crop_y, o.crop_w, o.crop_h)
+	defer hm.crop_result_destroy(&res)
+	el := time.since(wall)
+	if !res.ok {
+		fmt.printf("error: %s\n", res.err if len(res.err) > 0 else "cancelled")
+		return 1
+	}
+	cs, cs_ok := hm.load_colorset(o.cs_path)
+	if !cs_ok {
+		fmt.printf("error: cannot load colorset: %s\n", o.cs_path)
+		return 1
+	}
+	defer hm.colorset_destroy(&cs)
+	if !hm.write_bls_file(o.out_path, cs, hm.BLS_DESCRIPTION, res.bricks, res.brick_count) {
+		fmt.printf("error: cannot write output: %s\n", o.out_path)
+		return 1
+	}
+	fmt.printf(
+		"%d bricks (crop %d,%d %dx%d -> snapped %d,%d %dx%d of %dx%d) -> %s\n",
+		res.brick_count,
+		o.crop_x,
+		o.crop_y,
+		o.crop_w,
+		o.crop_h,
+		res.x,
+		res.y,
+		res.w,
+		res.h,
+		res.grid_w,
+		res.grid_h,
+		o.out_path,
+	)
+	if o.times {
+		report_times(&t, el)
+	}
+	return 0
 }
 
 // run_make mirrors gui procgen_apply + Generate with the override seam:
@@ -1598,6 +1687,12 @@ main :: proc() {
 			os.exit(2)
 		}
 		os.exit(run_gen(o))
+	case "crop":
+		o, ok := setup_opts(rest)
+		if !ok {
+			os.exit(2)
+		}
+		os.exit(run_crop(o))
 	case "make":
 		o, ok := setup_opts(rest)
 		if !ok {

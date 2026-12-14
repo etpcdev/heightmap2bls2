@@ -52,6 +52,11 @@ ID_SIGN_COUNT :: 24
 ID_REPORT_PATH :: 25
 ID_WATER_MAIN :: 60 // water level slider/number on the main panel
 ID_WATER_MAKE :: 61 // ... and on the Make tab (same App state)
+// Precise-crop region fields in the 3D pane header (x/y/w/h, game cells).
+ID_CROP_X   :: 62
+ID_CROP_Y   :: 63
+ID_CROP_W   :: 64
+ID_CROP_H   :: 65
 ID_RIVER_STRENGTH :: 70
 ID_RIVER_WIDTH    :: 71
 ID_LAKE_PCT       :: 72
@@ -224,6 +229,13 @@ App :: struct {
 	pv_span:      f32, // max horizontal world extent (drives custom far plane)
 	pv_cam_set:   bool,
 	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
+	// Precise crop preview (session-local view mode; see utils/crop.odin):
+	// region coords are generation-grid cells (game orientation).
+	pv_crop:      bool,
+	pv_crop_x:    int,
+	pv_crop_y:    int,
+	pv_crop_w:    int,
+	pv_crop_h:    int,
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	font:         rl.Font, // system monospace (see font.odin; ok=false = default)
 	font_ok:      bool,
@@ -484,6 +496,8 @@ new_app :: proc() -> App {
 		proc_mask = .None,
 		folio_open = {true, true, true},
 		pv_shade = true,
+		pv_crop_w = 64,
+		pv_crop_h = 64,
 		pv_show_pal = true,
 		pv_show_water = false,
 		water_auto = true,
@@ -2285,7 +2299,7 @@ water_level_row :: proc(ui: ^UI, app: ^App, id: int, row: Rect) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d",
+	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -2297,6 +2311,11 @@ preview_key :: proc(app: ^App) -> string {
 		app.cave_on, app.cave_seq,
 		hm.water_level_encode(app.water_auto, app.water_pct),
 		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct)
+	if app.pv_crop {
+		return fmt.tprintf("%s|crop:%d|%d,%d,%d,%d",
+			base, int(app.preset), app.pv_crop_x, app.pv_crop_y, app.pv_crop_w, app.pv_crop_h)
+	}
+	return base
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -2627,7 +2646,7 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	}
 	// Fresh preview estimate only (stale/absent skips: the pipeline
 	// guard still refuses mid-run, same as before).
-	if !app.pv_busy && app.pv_built_key == app.pv_key && app.pv.est_bricks > hm.MAX_BRICKS {
+	if !app.pv_busy && app.pv_built_key == app.pv_key && !app.pv.precise && app.pv.est_bricks > hm.MAX_BRICKS {
 		return strings.clone(fmt.tprintf("too many bricks (est. %d, limit %d): shrink Width/Height",
 			app.pv.est_bricks, hm.MAX_BRICKS)), false
 	}
