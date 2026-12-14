@@ -116,28 +116,26 @@ saved `Linecount` for LOD, budget, and budget+LOD (verified below).
 
 `feat/wave2` adds `Colour_Source` (`File` / `Auto_Biome` / `Auto_Material`,
 auto grids synthesised from the heights via `synth_colours` with no colormap
-input), `Color_Map_Opts` (`map_colors_opts`: perceptual CIELAB + ordered
-dither) and colour post-processing (`postprocess_colours`: hillshade /
-slope_tint). The merged pipeline keeps the `classic_prepare` refactor and
-extends it:
+input) and `Color_Map_Opts` (`map_colors_opts`: perceptual CIELAB + blue-noise
+threshold dither); the retired hillshade/slope-tint post-process is gone. The
+merged pipeline keeps the `classic_prepare` refactor and extends it:
 
 * `classic_prepare` maps colours through `map_colors_opts` with the run's
   `Color_Map_Opts`. For `File` it maps the loaded/override colour grid; for
   the auto sources it synthesises a colour grid from the 0..1 source heights
   (`synth_colours(hf, w, h, colour_source, colour_theme, colour_seed)`) and
-  maps that — no `cm_img` is loaded or needed. Hillshade / slope_tint run via
-  `postprocess_colours` on the finalised plate grid BEFORE the X mirror, so
-  preview and save derive the same shade per source cell (exactly the wave2
-  ordering).
+  maps that — no `cm_img` is loaded or needed. Mapping (and dither thresholds)
+  run before the X mirror, so preview and save derive the same colours per
+  source cell.
 * Budget: the candidate count (`budget_count_at`) and the generated run both
   skip the colormap load for auto sources; when the budget downscales, only
   the heightmap is reloaded at the chosen size and the auto colour grid is
   synthesised at that size inside `classic_prepare`. `File` reloads both.
-* Full keeps wave2's ordering (`map_colors_opts` / `synth_colours`, colour
-  FX on the cell grid before the mirror, tiler); `lod` and `budget` are
-  no-ops for Full/Layered-LOD as before.
+* Full keeps wave2's ordering (`map_colors_opts` / `synth_colours` on the
+  cell grid before the mirror, tiler); `lod` and `budget` are no-ops for
+  Full/Layered-LOD as before.
 * `preview_compute` carries both parameter sets (`perceptual_colour`,
-  `colour_dither`, `hillshade`, `slope_tint`, `colour_source`, `colour_theme`,
+  `colour_dither`, `colour_source`, `colour_theme`,
   then `allocator`, `lod`, `budget`). Its exact LOD/budget mirror builds the
   same `Generate_Params` (colour source + FX included), so preview == save
   for File, Auto-biome and Auto-material with FX off/on and with lod/budget.
