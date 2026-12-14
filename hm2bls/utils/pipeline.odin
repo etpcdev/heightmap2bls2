@@ -133,9 +133,7 @@ Generate_Params :: struct {
 	// so earlier field order stays merge-clean). Off = byte-identical legacy
 	// output.
 	perceptual_colour: bool, // nearest colour in CIELAB instead of Euclidean RGBA
-	colour_dither:     bool, // ordered 8x8 Bayer dither between two nearest slots
-	hillshade:         bool, // baked NW lighting + valley AO on the colour grid
-	slope_tint:        bool, // altitude/slope tint (green low / rock steep / snow high)
+	colour_dither:     bool, // blue-noise threshold dither between two nearest slots
 	// Colour source for this run. File = the loaded colormap or an in-memory
 	// colour override; Auto_Biome / Auto_Material synthesise the colour grid
 	// from the loaded heights (synth_colours): no colormap file is needed.
@@ -326,9 +324,8 @@ cp_grid_destroy :: proc(g: ^Cp_Grid) {
 // classic_prepare builds the classic/Layered generation grid from loaded
 // images: colour mapping (File grid or auto-synthesised from the source
 // heights, through the shared colour options), height finalisation
-// (resize_z/clamp/ground), colour post-processing (hillshade / slope tint,
-// BEFORE the X mirror so preview and save agree per source cell), the game
-// X-axis mirror and the gapfill tower counts.
+// (resize_z/clamp/ground), the game X-axis mirror and the gapfill tower
+// counts.
 classic_prepare :: proc(
 	p: Generate_Params,
 	cs: Colorset,
@@ -404,23 +401,6 @@ classic_prepare :: proc(
 	if preset_is_modter(p.preset) {
 		cube, _ := modter_set(modter_valid_size(p.modter_size))
 		small = cube
-	}
-	if p.hillshade || p.slope_tint {
-		// Baked colour post-processing on the final pixel grid, before the
-		// X mirror: preview keeps the unmirrored grid, so both agree per
-		// source cell. Heights are the finalized plate grid; pitch is the
-		// small brick's world footprint (Layered: its cell size).
-		postprocess_colours(
-			indices,
-			heights,
-			w,
-			h,
-			f32(small.shape_x) * 0.5,
-			cs,
-			cm_opts,
-			p.hillshade,
-			p.slope_tint,
-		)
 	}
 	// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
 	// camera looking along -Y, and in that view screen-right is -X while
@@ -734,21 +714,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		hf_cell := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
 		cc := modter_reduce_colours(px, w, h, cw, ch, scale, context.temp_allocator)
 		surf := modter_prepare_heights(hf_cell, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
-		if p.hillshade || p.slope_tint {
-			// Colour post-processing runs before the X mirror so preview and
-			// save derive the same shade per source cell (see COLOR_FX.md).
-			postprocess_colours(
-				cc,
-				surf,
-				cw,
-				ch,
-				modter_step_px(full_gran),
-				cs,
-				cm_opts,
-				p.hillshade,
-				p.slope_tint,
-			)
-		}
 		// Same X-axis fix as the classic path, applied to the cell grid before
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
