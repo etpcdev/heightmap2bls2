@@ -49,6 +49,7 @@ Flora_Placement :: struct {
 	at:      [2]i32, // anchor stud column
 	terrain: Flora_Terrain, // local context under the anchor
 	bricks:  int, // brick lines the asset contributed
+	bytes:   int, // byte length of those brick lines
 }
 
 // flora_seed derives the scatter seed from a host seed (paint-seed pattern).
@@ -279,9 +280,14 @@ flora_scatter :: proc(
 			inside := at.x + a.bounds_min.x >= lo.x && at.y + a.bounds_min.y >= lo.y && at.x + a.bounds_max.x <= hi.x && at.y + a.bounds_max.y <= hi.y
 			if fitted && inside && a2b.occupancy_fits_asset(occ, &a, origin) {
 				a2b.occupancy_add_asset(occ, &a, origin)
+				old_n := len(save.bricks)
 				a2b.save_add_asset(save, &a, origin)
 				placed += 1
 				if fs.c.placements != nil {
+					blen := 0
+					for b in save.bricks[old_n:] {
+						blen += flora_brick_line_len(b, fs.c.bl_id, fs.c.write_owner)
+					}
 					append(
 						fs.c.placements,
 						Flora_Placement {
@@ -290,6 +296,7 @@ flora_scatter :: proc(
 							at = at,
 							terrain = flora_terrain_at(&fs.habitat, at.x, at.y),
 							bricks = len(a.bricks),
+							bytes = blen,
 						},
 					)
 				}
@@ -359,8 +366,8 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 // error: same rectangle as flora_emit, heights aside).
 FLORA_EST_WINDOW :: 128
 FLORA_EST_GRID   :: 3
-FLORA_EST_MARGIN :: 32
-FLORA_EST_WHOLE  :: 256
+FLORA_EST_MARGIN :: 64
+FLORA_EST_WHOLE  :: 512
 
 Flora_Estimate :: struct {
 	bricks:     int, // extrapolated full-map flora brick count
@@ -482,15 +489,25 @@ flora_estimate :: proc(
 	}
 
 	// Sampled path: core windows on a 3x3 grid, each scattered with an
-	// apron; only bricks fully inside the core count.
-	win := i32(min(FLORA_EST_WINDOW, min(int(map_w), int(map_h))))
-	nx := FLORA_EST_GRID if map_w > win else 1
-	ny := FLORA_EST_GRID if map_h > win else 1
+	// apron; only bricks fully inside the core count. The window size is
+	// capped so the 3x3 cores never overlap: with the old fixed 128 a map
+	// like 257x257 placed cores at 0/64/128, double-counting the overlap
+	// and under-predicting by ~44%. nx/ny are the windows needed at the
+	// maximum size, then win shrinks to fit map/nx and map/ny exactly.
+	nx_w := (int(map_w) + FLORA_EST_WINDOW - 1) / FLORA_EST_WINDOW
+	ny_w := (int(map_h) + FLORA_EST_WINDOW - 1) / FLORA_EST_WINDOW
+	nx := min(FLORA_EST_GRID, max(nx_w, 1))
+	ny := min(FLORA_EST_GRID, max(ny_w, 1))
+	win_i := min(FLORA_EST_WINDOW, min(int(map_w) / nx, int(map_h) / ny))
+	win := i32(max(win_i, 1))
 	margin := i32(FLORA_EST_MARGIN)
 	total_bricks := 0
 	byte_sum := 0
 	core_area := i64(0)
 	windows := 0
+	placements: [dynamic]Flora_Placement
+	defer delete(placements)
+	fs.c.placements = &placements
 	for jy in 0 ..< ny {
 		cy0 := i32(jy) * (map_h - win) / i32(max(ny - 1, 1)) if ny > 1 else 0
 		for jx in 0 ..< nx {
@@ -506,13 +523,18 @@ flora_estimate :: proc(
 			a2b.occupancy_init(&occ)
 			s: a2b.Save
 			a2b.save_init(&s, fs.acs)
+			clear(&placements)
 			flora_scatter(&fs, &s, &occ, a2b.Biome(biome), lo, hi, seed_w, ctx.density)
-			for b in s.bricks {
-				sz := a2b.brick_size(b)
-				if b.pos.x >= core[0] && b.pos.y >= core[1] &&
-					b.pos.x + sz.x <= core[2] && b.pos.y + sz.y <= core[3] {
-					total_bricks += 1
-					byte_sum += flora_brick_line_len(b, bl_id, write_owner)
+			// Count assets by their ANCHOR being inside the core, not bricks
+			// fully inside it: an asset placed in the core may extend past the
+			// core edge, and whole-map scatter counts it once. Requiring every
+			// brick inside the core dropped those boundary assets and made
+			// small windows read far low (the 257^2 under-estimate).
+			for p in placements {
+				if p.at.x >= core[0] && p.at.y >= core[1] &&
+					p.at.x < core[2] && p.at.y < core[3] {
+					total_bricks += p.bricks
+					byte_sum += p.bytes
 				}
 			}
 			a2b.save_destroy(&s)
