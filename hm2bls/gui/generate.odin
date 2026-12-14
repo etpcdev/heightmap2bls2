@@ -58,6 +58,7 @@ Gen_Job :: struct {
 	ok:        bool,
 	cancel:    bool, // GUI thread sets (atomically); pipeline polls
 	cancelled: bool, // worker sets when the abort flag shortened the run
+	addon_warn: string, // missing add-on warning snapshotted at launch (owned)
 }
 
 // output_mtime_ns returns path's modification time in Unix nanoseconds (0
@@ -195,6 +196,12 @@ first_run_hint :: proc(app: ^App, allocator := context.allocator) -> string {
 	if len(app.out_path) == 0 {
 		return strings.clone("no output path - type one in the Output row", allocator)
 	}
+	// Advisory, not a setup failure: a non-default preset whose add-on pack
+	// is not in Blockland's Add-Ons folder still generates, but its bricks
+	// would be missing in game. Unknown roots stay silent.
+	if w := hm.addon_warning(&app.addon, allocator); len(w) > 0 {
+		return w
+	}
 	return ""
 }
 
@@ -207,6 +214,7 @@ gen_launch :: proc(app: ^App) {
 	job.cs_path = strings.clone(app.cs_path)
 	job.out_path = strings.clone(app.out_path)
 	job.print_name = strings.clone(app.print_name)
+	job.addon_warn = hm.addon_warning(&app.addon, context.allocator)
 	job.params = hm.Generate_Params{
 		hm_path       = job.hm_path,
 		cm_path       = job.cm_path,
@@ -341,6 +349,9 @@ gen_free_job :: proc(job: ^Gen_Job) {
 	delete(job.cs_path)
 	delete(job.out_path)
 	delete(job.print_name)
+	if len(job.addon_warn) > 0 {
+		delete(job.addon_warn)
+	}
 	if job.hm_rgba != nil {
 		delete(job.hm_rgba)
 	}
@@ -383,8 +394,15 @@ gen_finish :: proc(app: ^App) {
 	} else if job.use_hm || job.use_cm {
 		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
 	}
+	// A successful run with a missing add-on pack keeps the warning first in
+	// the status line so it is not lost (amber, not a hard failure).
+	warn_ok := job.ok
+	if job.ok && len(job.addon_warn) > 0 {
+		short = strings.concatenate({job.addon_warn, " - ", short}, context.temp_allocator)
+		warn_ok = false
+	}
 	app.status = strings.clone(short)
-	app.status_ok = job.ok
+	app.status_ok = warn_ok
 
 	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).
 	delete(app.size_text)

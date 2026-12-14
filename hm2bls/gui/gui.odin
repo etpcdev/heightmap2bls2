@@ -302,6 +302,10 @@ App :: struct {
 	preset_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 	preset_sel:       int, // keyboard-highlighted menu row (arrows + Enter)
 
+	// Add-on dependency check cache (see gui/addons.odin + utils/addons.odin)
+	addon:     hm.Addon_Report, // Blockland root/Add-Ons scan for the current preset
+	addon_key: string, // preset|cs_path|out_path the report was built for (owned)
+
 	// QOL bundle (see help.odin + generate.odin)
 	help_open:   bool, // Help panel visible (F1 / footer button)
 	help_sel:    int, // Help panel section
@@ -951,6 +955,10 @@ app_free :: proc(app: ^App) {
 	}
 	delete(app.ow_path)
 	delete(app.gen_wrote_path)
+	hm.addon_report_destroy(&app.addon)
+	if len(app.addon_key) > 0 {
+		delete(app.addon_key)
+	}
 	// P3 editor tool state: brush image + typed path.
 	if app.img_brush_img.rgba != nil {
 		delete(app.img_brush_img.rgba)
@@ -1116,6 +1124,7 @@ frame :: proc(app: ^App) {
 	screen_h := int(rl.GetScreenHeight())
 
 	refresh_previews(app)
+	addon_refresh(app)
 	gen_poll(app)
 	update_poll(app)
 	// Destructive buttons: a click anywhere else disarms the pending press.
@@ -1499,6 +1508,13 @@ frame :: proc(app: ^App) {
 		}
 	}
 	row.y += ROW_RADIO
+	// Add-on dependency warning sits right under the preset buttons, where
+	// the pack is chosen; pressing Generate still proceeds (warning only).
+	if w := hm.addon_warning(&app.addon, context.temp_allocator); len(w) > 0 {
+		row.y += 6
+		draw_label_fit(w, row.x, row.y, row.w, col_warn)
+		row.y += 16 + 6
+	}
 	// Scroll content ends here (modTer radios): record the unscrolled
 	// height for next frame's clamp, end the clip, draw the scrollbar.
 	app.panel_content_h = f32(row.y + int(app.panel_scroll) - 72)
@@ -2164,6 +2180,10 @@ draw_preview :: proc(
 // caller assigns it straight to app.status). Messages name the recovery
 // action, not just the fault: a fresh install has no idea where a
 // Blockland folder is supposed to live.
+//
+// A missing non-default add-on pack is deliberately NOT a failure here: it
+// is an advisory warning shown by first_run_hint / the panel / Help, and
+// gen_launch snapshots it into the status line while Generate still runs.
 preflight :: proc(app: ^App) -> (string, bool) {
 	if app.gen_busy {
 		return "generation already running (Cancel first)", false

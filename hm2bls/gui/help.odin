@@ -25,16 +25,18 @@ Help_Section :: enum {
 	Tabs,
 	Shortcuts,
 	Selection,
+	Addons,
 	Troubleshooting,
 	Update,
 	Status_Log,
 }
 
-HELP_SECTIONS := [7]string{
+HELP_SECTIONS := [8]string{
 	"Quick start",
 	"Tabs",
 	"Shortcuts",
 	"Selection",
+	"Add-ons",
 	"Troubleshooting",
 	"Update",
 	"Status log",
@@ -168,6 +170,25 @@ HELP_SELECTION := [?]Help_Line{
 	{"before a heavy flora run to keep it predictable.", false},
 }
 
+HELP_ADDONS := [?]Help_Line{
+	{"Brick presets and add-ons", true},
+	{"Default uses the base game bricks and needs no add-on.", false},
+	{"Mini needs Brick_4n8brickH.zip; MiniTall needs", false},
+	{"Brick_4n8brickT.zip. ModTer Layered/Full needs the", false},
+	{"Basic, Ramps and 4x packs; current Blockland ships", false},
+	{"those built-in (detected via the base/ folder).", false},
+	{"Install: copy the zips from the release addons/ folder", false},
+	{"into Blockland/Add-Ons and enable them in game.", false},
+	{"Detection", true},
+	{"The Blockland root comes from Colorset", false},
+	{"(.../config/server/colorSet.txt) or Output (.../saves/).", false},
+	{"Add-Ons folders and .zip names match case-insensitively;", false},
+	{"an extracted pack folder also counts as present.", false},
+	{"If the root is unknown the app stays quiet instead of", false},
+	{"warning. A missing pack is only a warning: Generate still", false},
+	{"runs, but the bricks will be missing in game until enabled.", false},
+}
+
 HELP_TROUBLE := [?]Help_Line{
 	{"Generate button is grey", true},
 	{"Preflight is failing. Press it anyway to get the reason in", false},
@@ -190,6 +211,9 @@ HELP_TROUBLE := [?]Help_Line{
 	{"Overwrite warning", true},
 	{"The output .bls is newer than the inputs: press Generate", false},
 	{"again within a few seconds to confirm the overwrite.", false},
+	{"Add-on warning shown", true},
+	{"Copy the named .zip into Blockland/Add-Ons and enable", false},
+	{"it in game; Generate still runs. See Help > Add-ons.", false},
 }
 
 HELP_UPDATE := [?]Help_Line{
@@ -328,6 +352,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 		y = help_draw_status(app, br, y)
 	} else if sec == int(Help_Section.Update) {
 		y = help_draw_update(app, br, y)
+	} else if sec == int(Help_Section.Addons) {
+		y = help_draw_addons(app, br, y)
 	} else {
 		lines := HELP_QUICK[:]
 		switch Help_Section(sec) {
@@ -339,6 +365,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 			lines = HELP_SHORTCUTS[:]
 		case .Selection:
 			lines = HELP_SELECTION[:]
+		case .Addons:
+			lines = HELP_ADDONS[:]
 		case .Troubleshooting:
 			lines = HELP_TROUBLE[:]
 		case .Update:
