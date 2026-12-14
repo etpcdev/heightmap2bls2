@@ -522,11 +522,22 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 			b := pc.pbot
 			for _ in 0 ..< pc.fillers {
+				// the ladder never puts a full rung below plate 0 (its own rule),
+				// and the piece's band is above every rung, so no clamp is needed
+				// — a clamp here is what used to push a cube into the piece
 				b -= pstep
-				if b < 0 {
-					b = 0
-				}
 				brick_line(&bb, cube.ui_name, bx, by, brick_z(b, pstep), 0, ci, p.bl_id, p.write_owner, prt)
+				brick_count += 1
+			}
+			if pc.fill_last >= 0 {
+				// one partial class cube closing the last (sub-step) band, so the
+				// ladder never overshoots into the piece's own band
+				ld := modter_plan_def(
+					&plan,
+					Modter_Piece{size = pc.size, kind = MT_CUBE, class = pc.fill_last},
+				)
+				lh := ld.shape_z
+				brick_line(&bb, ld.ui_name, bx, by, brick_z(b - lh, lh), 0, ci, p.bl_id, p.write_owner, prt)
 				brick_count += 1
 			}
 			def := modter_plan_def(&plan, pc)
