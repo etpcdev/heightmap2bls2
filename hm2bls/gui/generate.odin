@@ -254,6 +254,7 @@ gen_launch :: proc(app: ^App) {
 		flora_biome   = app.biome_idx,
 		flora_seed    = hm.flora_seed(app.proc_seed),
 		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
+		water_level   = hm.water_level_encode(app.water_auto, app.water_pct),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither     = app.colour_dither,
 		playable          = app.playable,

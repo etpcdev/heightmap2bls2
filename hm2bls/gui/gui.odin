@@ -50,6 +50,8 @@ ID_PRESET   :: 22
 ID_SIGN_PRINT :: 23
 ID_SIGN_COUNT :: 24
 ID_REPORT_PATH :: 25
+ID_WATER_MAIN :: 60 // water level slider/number on the main panel
+ID_WATER_MAKE :: 61 // ... and on the Make tab (same App state)
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
 ID_ARM_PRESET_DEL :: 30
@@ -144,6 +146,12 @@ App :: struct {
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
+	// Water level map setting (persisted via Settings.water_level encoding,
+	// see utils/water.odin): Auto = legacy 5% percentile sea; an explicit
+	// percent of the height range feeds the flora habitat gates, the live
+	// flora estimate and the 3D preview water plane.
+	water_auto: bool,
+	water_pct:  int,
 	perceptual_colour: bool, // CIELAB nearest colour mapping
 	colour_dither:     bool, // blue-noise threshold dither
 	playable:          bool, // playability pass (carved stair route + cliff report)
@@ -192,6 +200,7 @@ App :: struct {
 	pv_has_raw:   bool,
 	pv_show_raw:  bool, // Raw toggle: pre-mapping colours in the 3D view
 	pv_show_pal:  bool, // palette overlay in the 3D viewport corner
+	pv_show_water: bool, // Water toggle: translucent water plane at the water level (view-only)
 	cs_pal:       hm.Colorset_Grouped, // DIV columns for the overlay
 	cs_pal_key:   string, // cs_path the overlay was built from
 	pal_used:     int, // distinct slots hit by the live mapping
@@ -464,6 +473,9 @@ new_app :: proc() -> App {
 		folio_open = {true, true, true},
 		pv_shade = true,
 		pv_show_pal = true,
+		pv_show_water = false,
+		water_auto = true,
+		water_pct = hm.WATER_AUTO_DISPLAY_PCT,
 		pal_dom = {-1, -1, -1},
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
@@ -528,6 +540,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
+	app.water_auto = true
+	app.water_pct = hm.WATER_AUTO_DISPLAY_PCT
 	app.perceptual_colour = false
 	app.colour_dither = false
 	app.playable = false
@@ -633,6 +647,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		pv_shade = app.pv_shade,
 		flora = app.flora,
 		flora_density = app.flora_density,
+		water_level = hm.water_level_encode(app.water_auto, app.water_pct),
 		proc_mask = int(app.proc_mask),
 		proc_age = clamp(app.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		perceptual_colour = app.perceptual_colour,
@@ -720,6 +735,9 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	} else {
 		app.flora_density = 100
 	}
+	wl := hm.water_level_decode(s.water_level)
+	app.water_auto = wl.auto
+	app.water_pct = wl.pct
 	if s.preset >= 0 && s.preset <= 4 {
 		app.preset = hm.Brick_Preset(s.preset)
 	}
@@ -1529,6 +1547,8 @@ frame :: proc(app: ^App) {
 		tip = "Rescale heights to span this many plates. 0/Auto = no rescale.",
 		auto_tip = "Auto: keep the original height range (no rescale).")
 	row.y += ROW_LABEL_BOX
+	water_level_row(&ui, app, ID_WATER_MAIN, row)
+	row.y += ROW_LABEL_BOX
 	if is_modter {
 		if is_full {
 			g := hm.modter_gran_valid(app.modter_gran)
@@ -2178,10 +2198,40 @@ status_history_poll :: proc(app: ^App) {
 	}
 }
 
+// water_level_row draws the shared Water level control: Auto checkbox (legacy
+// 5% percentile sea) + percent-of-height slider + number box. Editing either
+// widget switches to an explicit level. Used on the main panel and Make tab
+// (distinct focus ids, same App state).
+water_level_row :: proc(ui: ^UI, app: ^App, id: int, row: Rect) {
+	draw_label("Water level (%, Auto = legacy sea)", row.x, row.y - 18, col_text_dim)
+	x := row.x
+	auto := app.water_auto
+	checkbox(ui, Rect{x = x, y = row.y + 4, w = 64, h = 16}, "Auto", &auto)
+	if auto != app.water_auto {
+		app.water_auto = auto
+		if app.water_pct < 0 || app.water_pct > hm.WATER_LEVEL_PCT_MAX {
+			app.water_pct = hm.WATER_AUTO_DISPLAY_PCT
+		}
+	}
+	x += 64 + 8
+	box_w := 56
+	track := Rect{x = x, y = row.y, w = row.x + row.w - 8 - box_w - x, h = row.h}
+	box := Rect{x = track.x + track.w + 8, y = row.y, w = box_w, h = row.h}
+	pct := clamp(app.water_pct, 0, hm.WATER_LEVEL_PCT_MAX)
+	moved := slider_int(ui, id, track, &pct, 0, hm.WATER_LEVEL_PCT_MAX, app.water_auto)
+	typed := int_box(ui, id, box, &pct, 0, hm.WATER_LEVEL_PCT_MAX, true, true)
+	if moved || typed {
+		app.water_auto = false
+		app.water_pct = clamp(pct, 0, hm.WATER_LEVEL_PCT_MAX)
+	} else if !app.water_auto {
+		app.water_pct = pct
+	}
+}
+
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -2190,7 +2240,8 @@ preview_key :: proc(app: ^App) -> string {
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither,
 		int(app.gen_colour), app.lod, app.budget, app.playable, app.play_step,
-		app.cave_on, app.cave_seq)
+		app.cave_on, app.cave_seq,
+		hm.water_level_encode(app.water_auto, app.water_pct))
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
