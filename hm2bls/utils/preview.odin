@@ -68,6 +68,18 @@ Preview :: struct {
 	water_plate:  int, // sea level in preview-grid plates (valid when water_valid)
 	water_valid:  bool,
 	pitch:        f32, // world units per preview cell (water plane extents)
+	// Precise crop preview (utils/crop.odin): true when this grid came from
+	// the exact crop pipeline. crop_x/y/w/h are the snapped region in
+	// generation-grid cells (game orientation, post-mirror), crop_bricks the
+	// exact emitted brick count, crop_grid_w/h the full generation grid size.
+	precise:      bool,
+	crop_x:       int,
+	crop_y:       int,
+	crop_w:       int,
+	crop_h:       int,
+	crop_bricks:  int,
+	crop_grid_w:  int,
+	crop_grid_h:  int,
 }
 
 preview_free :: proc(p: ^Preview) {
