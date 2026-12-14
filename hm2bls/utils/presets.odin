@@ -87,6 +87,9 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
+	// Output extras (all default off; old presets load false = legacy
+	// bytes unchanged). no_collide_flora makes flora/decor bricks collision 0.
+	no_collide_flora: bool,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

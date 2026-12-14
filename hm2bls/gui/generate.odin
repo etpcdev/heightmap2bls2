@@ -222,6 +222,7 @@ gen_launch :: proc(app: ^App) {
 		do_optimize   = app.optimize,
 		lod           = app.lod,
 		budget        = app.budget,
+		no_collide_flora = app.no_collide_flora,
 		preset        = app.preset,
 		write_owner   = app.write_owner,
 		modter_wedges = app.modter_wedges,

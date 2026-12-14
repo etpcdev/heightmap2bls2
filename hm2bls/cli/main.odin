@@ -54,6 +54,7 @@ Gen_Opts :: struct {
 	times:         bool,
 	lod:           bool, // adaptive multi-size LOD (classic presets)
 	budget:        int, // brick-budget autopilot target (0 = off)
+	no_collide_flora: bool, // flora/decor bricks emit collision 0
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	proc_size:     int,
@@ -107,6 +108,7 @@ default_opts :: proc() -> Gen_Opts {
 		times = false,
 		lod = false,
 		budget = 0,
+		no_collide_flora = false,
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
@@ -220,6 +222,7 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.colour_source = hm.colour_source_from_int(s.colour_source)
 	o.lod = s.lod
 	o.budget = s.budget
+	o.no_collide_flora = s.no_collide_flora
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -257,6 +260,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		colour_source = int(o.colour_source),
 		lod = o.lod,
 		budget = o.budget,
+		no_collide_flora = o.no_collide_flora,
 	}
 }
 
@@ -327,6 +331,7 @@ usage :: proc() {
 	fmt.println("  --budget N (0 = off; brick-budget autopilot: lowers effective resolution to fit N)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
+	fmt.println("  --no-collide-flora/--collide-flora (off; flora/decor bricks emit collision 0)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
 	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
 	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
@@ -590,6 +595,10 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.flora = true
 		case "--no-flora":
 			o.flora = false
+		case "--no-collide-flora":
+			o.no_collide_flora = true
+		case "--collide-flora":
+			o.no_collide_flora = false
 		case "--perceptual":
 			o.perceptual_colour = true
 		case "--no-perceptual":
@@ -698,6 +707,7 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 		lod = o.lod,
 		budget = o.budget,
+		no_collide_flora = o.no_collide_flora,
 	}
 }
 
@@ -843,6 +853,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		slope_tint = o.slope_tint,
 		lod = o.lod,
 		budget = o.budget,
+		no_collide_flora = o.no_collide_flora,
 	}
 	if o.times {
 		p.times = &t

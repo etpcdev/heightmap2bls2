@@ -33,6 +33,10 @@ Flora_Ctx :: struct {
 	biome:       int, // theme index, same IDs as a2b.Biome (0..37)
 	seed:        u64,
 	density:     f32, // 0..1 thinning multiplier (callers clamp to [0.01, 1])
+	// Non-collidable decor layer: when true every flora brick emits
+	// collision 0 (walk-through), regardless of its own no_collide flag.
+	// Off = legacy flags (byte-identical output).
+	no_collide: bool,
 	// Optional out: placed bricks dipping below the terrain surface
 	// (should always stay 0; see the check at the end of flora_emit).
 	surface_violations: ^int,
@@ -156,7 +160,13 @@ flora_scatter_end :: proc(fs: ^Flora_Scatter) {
 // flora_write_brick appends one placed asset brick as a host brick line
 // (own colorFx/shapeFx and raycast/collision/render flags; small plants
 // are no-collide).
-flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_owner: bool) {
+flora_write_brick :: proc(
+	bb: ^strings.Builder,
+	b: a2b.Brick,
+	bl_id: int,
+	write_owner: bool,
+	no_collide_all := false,
+) {
 	wpos := a2b.brick_world_center(b)
 	brick_line_ex(
 		bb,
@@ -172,7 +182,7 @@ flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_
 		int(b.color_fx),
 		int(b.shape_fx),
 		!b.no_raycast,
-		!b.no_collide,
+		!(b.no_collide || no_collide_all),
 		!b.no_render,
 	)
 }
@@ -351,7 +361,7 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	}
 
 	for b in s.bricks {
-		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner)
+		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner, fs.c.no_collide)
 		bricks += 1
 	}
 

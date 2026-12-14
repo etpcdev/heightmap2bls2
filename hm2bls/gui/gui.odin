@@ -127,6 +127,7 @@ App :: struct {
 	optimize:    bool,
 	lod:         bool, // adaptive multi-size LOD (classic presets)
 	budget:      int, // brick-budget autopilot target (0 = off)
+	no_collide_flora: bool, // flora/decor bricks emit collision 0
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
@@ -463,6 +464,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.optimize = false
 	app.lod = false
 	app.budget = 0
+	app.no_collide_flora = false
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
@@ -535,6 +537,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		optimize = app.optimize,
 		lod = app.lod,
 		budget = app.budget,
+		no_collide_flora = app.no_collide_flora,
 		write_owner = app.write_owner,
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
@@ -601,6 +604,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.optimize = s.optimize
 	app.lod = s.lod
 	app.budget = max(s.budget, 0)
+	app.no_collide_flora = s.no_collide_flora
 	app.write_owner = s.write_owner
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour

@@ -150,6 +150,10 @@ Generate_Params :: struct {
 	// pipeline lowers the effective resolution (and reports what it chose) so
 	// the exact brick count lands at or under the target; see utils/budget.odin.
 	budget:          int,
+	// Non-collidable decor layer: flora (and other decor) bricks emit
+	// collision 0 so players walk through them; terrain bricks stay solid.
+	// Off = legacy output byte-identical.
+	no_collide_flora: bool,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -1072,6 +1076,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			biome = p.flora_biome,
 			seed = p.flora_seed,
 			density = clamp(p.flora_density, 0.01, 1),
+			no_collide = p.no_collide_flora,
 			surface_violations = &violations,
 		}
 		fb := strings.builder_make(context.temp_allocator)
