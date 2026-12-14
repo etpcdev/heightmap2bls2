@@ -42,6 +42,17 @@ HELP_SECTIONS := [8]string{
 	"Status log",
 }
 
+HELP_SECTION_TIPS := [8]string{
+	"Quick start: load inputs, map settings and Generate.",
+	"Tabs: what the Height, Colour, Make and Flora editor tabs do.",
+	"Shortcuts: every keyboard shortcut in the app.",
+	"Selection: box/lasso, copy/cut/paste and float workflow.",
+	"Add-ons: which brick packs each preset needs and live detection.",
+	"Troubleshooting: common failures and how to fix them.",
+	"Update: opt-in automatic update check and latest result.",
+	"Status log: recent footer status messages (newest first).",
+}
+
 // Help_Line is one logical line; head lines draw in the bright text colour
 // as section headings. Text is word-wrapped to the panel width at draw time.
 Help_Line :: struct {
@@ -308,6 +319,20 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 	_help_mouse = ui.mouse_pos
 	r := help_rect()
 	if interactive {
+		// Help controls are custom-drawn in the deferred draw pass, so their
+		// tooltips are registered here while the real pointer is available.
+		tip_rect(ui, help_close_rect(r), "Close the Help panel (F1 or Esc).")
+		for i in 0 ..< len(HELP_SECTIONS) {
+			tip_rect(ui, help_section_rect(r, i), HELP_SECTION_TIPS[i])
+		}
+		if app.help_sel == int(Help_Section.Update) {
+			tip_rect(ui, help_update_toggle_rect(r),
+				"Toggle the opt-in update check: asks GitHub once per launch and remembers the choice.")
+			if app.upd_out.newer {
+				tip_rect(ui, help_update_open_rect(r), "Open the release page in your browser.")
+				tip_rect(ui, help_update_copy_rect(r), "Copy the release link to the clipboard.")
+			}
+		}
 		if ui.mouse_clicked {
 			help_click(app)
 		}

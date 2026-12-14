@@ -1009,15 +1009,21 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 		app.biome_menu_open = !app.biome_menu_open
 		app.biome_menu_sec = false
 		if app.biome_menu_open {
+			app.preset_menu_open = false
 			app.biome_sel = clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)
 		}
 	}
+	tip_rect(ui, app.biome_btn_rect, "Choose the Make/Auto-biome theme. Arrow keys move (Left/Right picks a column), Enter selects, Esc closes.")
 	y += 30
 
 	// Seed row: int_box + Dice (sliders are useless across 1e9 values).
 	draw_label("Seed", r.x + 8, y + 4, col_text_dim)
-	int_box(ui, ID_PROC_SEED, Rect{x = r.x + 72, y = y, w = 130, h = 24}, &app.proc_seed, 0, PROC_SEED_MAX, true)
-	if button(ui, Rect{x = r.x + 210, y = y, w = 80, h = 24}, "Dice", col_field_bg, col_text) {
+	seed_box := Rect{x = r.x + 72, y = y, w = 130, h = 24}
+	int_box(ui, ID_PROC_SEED, seed_box, &app.proc_seed, 0, PROC_SEED_MAX, true,
+		tip = "Noise and colour seed. Same seed + sliders + mask = same map.")
+	tip_rect(ui, Rect{x = r.x + 8, y = y, w = 64, h = 24}, "Noise and colour seed. Same seed + sliders + mask = same map.")
+	if button(ui, Rect{x = r.x + 210, y = y, w = 80, h = 24}, "Dice", col_field_bg, col_text,
+		tip = "Randomise the Make seed.") {
 		app.proc_seed = rand.int_range(0, PROC_SEED_MAX + 1)
 	}
 	y += 30
@@ -1025,6 +1031,11 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	// Size buttons (square maps).
 	draw_label("Size", r.x + 8, y + 4, col_text_dim)
 	sizes := [3]int{256, 512, 1024}
+	size_tips := [3]string{
+		"Generate a 256x256 map (fastest, coarsest detail).",
+		"Generate a 512x512 map (balanced default).",
+		"Generate a 1024x1024 map (finest detail, heaviest).",
+	}
 	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 72 + i * 72, y = y, w = 68, h = 24}
 		bg := col_field_bg
@@ -1033,7 +1044,7 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, fmt.tprintf("%d", sizes[i]), bg, fg) {
+		if button(ui, b, fmt.tprintf("%d", sizes[i]), bg, fg, tip = size_tips[i]) {
 			app.proc_size = sizes[i]
 		}
 	}
@@ -1042,6 +1053,13 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	// Continental mask presets: two rows (Off/Island/Archipelago, then
 	// Peninsula/Continent), full names where they fit.
 	draw_label("Mask", r.x + 8, y + 4, col_text_dim)
+	mask_tips := [5]string{
+		"Continental mask Off: no mask (free fBm landforms).",
+		"Continental mask Island: one central island mass.",
+		"Island chain (archipelago) mask.",
+		"Peninsula mask: land mass jutting from one edge.",
+		"Continent mask: broad landmass across the map.",
+	}
 	mw1 := (r.w - 72 - 8 - 8) / 3
 	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 72 + i * (mw1 + 4), y = y, w = mw1, h = 24}
@@ -1051,7 +1069,7 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, hm.PROC_MASK_NAMES[i], bg, fg) {
+		if button(ui, b, hm.PROC_MASK_NAMES[i], bg, fg, tip = mask_tips[i]) {
 			app.proc_mask = hm.Proc_Mask(i)
 		}
 	}
@@ -1066,24 +1084,30 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, hm.PROC_MASK_NAMES[mi], bg, fg) {
+		if button(ui, b, hm.PROC_MASK_NAMES[mi], bg, fg, tip = mask_tips[mi]) {
 			app.proc_mask = hm.Proc_Mask(mi)
 		}
 	}
 	y += 30
 
-	paint_slider_row(ui, "Scale", &app.proc_scale, ID_PROC_SCALE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SCALE_MIN, PROC_SCALE_MAX, 72)
+	paint_slider_row(ui, "Scale", &app.proc_scale, ID_PROC_SCALE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SCALE_MIN, PROC_SCALE_MAX, 72,
+		tip = "Terrain feature scale 1-8 (larger = broader landforms).")
 	y += 30
-	paint_slider_row(ui, "Octaves", &app.proc_octaves, ID_PROC_OCT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_OCT_MIN, PROC_OCT_MAX, 72)
+	paint_slider_row(ui, "Octaves", &app.proc_octaves, ID_PROC_OCT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_OCT_MIN, PROC_OCT_MAX, 72,
+		tip = "fBm noise octaves 1-8 (more = finer detail).")
 	y += 30
-	paint_slider_row(ui, "Erosion", &app.proc_erosion, ID_PROC_ER, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_ER_MIN, PROC_ER_MAX, 72)
+	paint_slider_row(ui, "Erosion", &app.proc_erosion, ID_PROC_ER, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_ER_MIN, PROC_ER_MAX, 72,
+		tip = "Hydraulic erosion strength 0-60.")
 	y += 30
-	paint_slider_row(ui, "Age", &app.proc_age, ID_PROC_AGE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_AGE_MIN, PROC_AGE_MAX, 72)
+	paint_slider_row(ui, "Age", &app.proc_age, ID_PROC_AGE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_AGE_MIN, PROC_AGE_MAX, 72,
+		tip = "Flow/river erosion age 0-60 (0 = classic droplets, >0 = rivers).")
 	y += 30
-	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
+	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72,
+		tip = "Water table 0-100 (50 neutral, 100 flooded).")
 	y += 30
 
-	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent if !app.bm_busy else col_danger, col_white) {
+	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent if !app.bm_busy else col_danger, col_white,
+		tip = "Cancel the running Make generation." if app.bm_busy else "Generate height + biome grids from the Make settings (replaces both; single undo).") {
 		if app.bm_busy {
 			biome_cancel(app)
 		} else {
@@ -1091,7 +1115,8 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 		}
 	}
 	y += 34
-	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text,
+		tip = "Undo the last Make generation (heights + biome layer).") {
 		if app.bm_busy {
 			app.status = "biome paint running (Cancel first)"
 			app.status_ok = false
@@ -1124,12 +1149,15 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 // flora estimate from the preview, and a short help pair.
 flora_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	y := y0
-	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "Flora (trees & rocks)", &app.flora)
+	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "Flora (trees & rocks)", &app.flora,
+		tip = "Scatter brick-built trees and rocks on the generated terrain (runs after terrain edits).")
 	y += 30
-	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "No-collide decor (walk through)", &app.no_collide_flora)
+	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "No-collide decor (walk through)", &app.no_collide_flora,
+		tip = "Emit flora/decor bricks with collision off so the player can walk through them.")
 	y += 30
 
-	paint_slider_row(ui, "Density", &app.flora_density, ID_FLORA_DENSITY, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, SLIDER_FLORA_DENSITY_MIN, SLIDER_FLORA_DENSITY_MAX, 72)
+	paint_slider_row(ui, "Density", &app.flora_density, ID_FLORA_DENSITY, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, SLIDER_FLORA_DENSITY_MIN, SLIDER_FLORA_DENSITY_MAX, 72,
+		tip = "Flora density percent 1-100 (lower thins the scattered trees and rocks).")
 	y += 30
 
 	cur := hm.BIOME_TABLE[clamp(app.biome_idx, 0, hm.BIOME_COUNT - 1)].name
@@ -1936,13 +1964,14 @@ paint_set_open :: proc(app: ^App, open: bool) {
 // column. The box stays authoritative (free typing, even transient 0);
 // the slider thumb just clamps for display, like the map-dimension rows.
 // label_w reserves the label gutter (wider for "Altitude").
-paint_slider_row :: proc(ui: ^UI, label: string, value: ^int, id: int, r: Rect, lo, hi: int, label_w := 48) {
+paint_slider_row :: proc(ui: ^UI, label: string, value: ^int, id: int, r: Rect, lo, hi: int, label_w := 48, tip := "") {
 	draw_label(label, r.x, r.y + (r.h - 16) / 2, col_text_dim)
 	box_w := 56
 	slider := Rect{x = r.x + label_w, y = r.y, w = r.w - label_w - 4 - box_w, h = r.h}
 	box := Rect{x = slider.x + slider.w + 4, y = r.y, w = box_w, h = r.h}
-	slider_int(ui, id, slider, value, lo, hi, false)
-	int_box(ui, id, box, value, lo, hi, true)
+	slider_int(ui, id, slider, value, lo, hi, false, tip = tip)
+	int_box(ui, id, box, value, lo, hi, true, tip = tip)
+	tip_rect(ui, r, tip)
 }
 
 // paint_canvas draws the editable heightmap fitted into the canvas rect
@@ -2121,13 +2150,18 @@ biome_folders :: proc(ui: ^UI, app: ^App, r: Rect, y: int, list_h: int) -> int {
 	ui.clip_on = true
 	ui.clip = view
 	yy := y - int(app.folio_scroll)
+	folder_tips := [3]string{
+		"Collapse/expand the Natural biome group.",
+		"Collapse/expand the Exotic biome group.",
+		"Collapse/expand the Worlds biome group.",
+	}
 	for g in 0 ..< 3 {
 		mark := "-" if app.folio_open[g] else "+"
 		hbg := col_accent if app.folio_open[g] else col_field_bg
 		hfg := col_white if app.folio_open[g] else col_text_dim
 		if button(ui, Rect{x = r.x + 8, y = yy, w = r.w - 16, h = 24},
 			fmt.tprintf("[%s] %s (%d)", mark, FOLIO_NAMES[g], his[g] - los[g]),
-			hbg, hfg) {
+			hbg, hfg, tip = folder_tips[g]) {
 			app.folio_open[g] = !app.folio_open[g]
 		}
 		yy += 26
@@ -2159,7 +2193,8 @@ biome_grid :: proc(ui: ^UI, app: ^App, r: Rect, y: int, lo, hi: int) -> int {
 				bg = col_accent
 				fg = col_white
 			}
-			if button(ui, b, e.name, bg, fg) {
+			if button(ui, b, e.name, bg, fg,
+				tip = "Select this biome theme for colour painting, Auto-biome and Make.") {
 				app.biome_idx = bi
 			}
 			rl.DrawRectangle(c.int(b.x + 5), c.int(b.y + 6), 12, 12,
@@ -2410,6 +2445,13 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 
 	// Tool row: Box / Ellipse / Lasso / Move arm the tool, Brush disarms.
 	tool_names := [5]string{"Box", "Ellipse", "Lasso", "Move", "Brush"}
+	tool_tips := [5]string{
+		"Box selection (M): drag a rectangular region on the canvas.",
+		"Ellipse selection: drag an elliptical region on the canvas.",
+		"Lasso selection (L): draw a freehand region on the canvas.",
+		"Move selection/float (V): drag inside the pending float.",
+		"Brush mode: selection tools off; drag paints on the canvas.",
+	}
 	tool_w := (r.w - 16 - 16) / 5
 	for i in 0 ..< 5 {
 		b := Rect{x = r.x + 8 + i * (tool_w + 4), y = yy, w = tool_w, h = 24}
@@ -2421,7 +2463,7 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		}
 		bg := col_accent if on else col_field_bg
 		fg := col_white if on else col_text_dim
-		if button(ui, b, tool_names[i], bg, fg) {
+		if button(ui, b, tool_names[i], bg, fg, tip = tool_tips[i]) {
 			if i < 4 {
 				s.kind = Sel_Kind(i + 1)
 				s.armed = true
@@ -2445,19 +2487,26 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 
 	// Mode row: how the next drag combines with the existing mask.
 	op_names := [4]string{"Replace", "Add", "Sub", "Inter"}
+	op_tips := [4]string{
+		"Replace the existing selection with the new region.",
+		"Add the new region to the existing selection.",
+		"Subtract the new region from the existing selection.",
+		"Intersect: keep only the overlap with the existing selection.",
+	}
 	for i in 0 ..< 4 {
 		b := Rect{x = r.x + 8 + i * (tool_w + 4), y = yy, w = tool_w, h = 24}
 		on := s.op == Sel_Op(i)
 		bg := col_accent if on else col_field_bg
 		fg := col_white if on else col_text_dim
-		if button(ui, b, op_names[i], bg, fg) {
+		if button(ui, b, op_names[i], bg, fg, tip = op_tips[i]) {
 			s.op = Sel_Op(i)
 		}
 	}
 	yy += 30
 
 	old_feather := s.feather
-	paint_slider_row(ui, "Feather", &s.feather, ID_SEL_FEATHER, Rect{x = r.x + 8, y = yy, w = r.w - 16, h = 24}, 0, SEL_FEATHER_MAX, 64)
+	paint_slider_row(ui, "Feather", &s.feather, ID_SEL_FEATHER, Rect{x = r.x + 8, y = yy, w = r.w - 16, h = 24}, 0, SEL_FEATHER_MAX, 64,
+		tip = "Soften selection edges by this many pixels (also re-softens a pending float).")
 	if s.feather != old_feather && s.floating && s.float_m != nil {
 		// Live re-soften: the pending float (re)grows under the new
 		// radius, so Feather visibly works after cut/copy too.
@@ -2467,10 +2516,15 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 
 	// Action rows: Cut / Copy / Paste, then Stamp / Cancel / Delete.
 	act_names := [3]string{"Cut", "Copy", "Paste"}
+	act_tips := [3]string{
+		"Cut the selected pixels into the clipboard float (Ctrl+X).",
+		"Copy the selected pixels into the clipboard float (Ctrl+C).",
+		"Paste the clipboard float at the cursor (Ctrl+V).",
+	}
 	act_w := (r.w - 16 - 8) / 3
 	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
-		if button(ui, b, act_names[i], col_field_bg, col_text) {
+		if button(ui, b, act_names[i], col_field_bg, col_text, tip = act_tips[i]) {
 			if i == 0 {
 				sel_do_capture(app, t, true)
 			} else if i == 1 {
@@ -2482,6 +2536,11 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 	}
 	yy += 30
 	fin_names := [3]string{"Stamp", "Cancel", "Delete"}
+	fin_tips := [3]string{
+		"Stamp the pending selection float into the grid (Enter).",
+		"Cancel the pending float, keeping the selection mask (Esc).",
+		"Delete the selected pixels from the active grid.",
+	}
 	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
 		// Stamp glows orange while a float is pending (paste/cut) so
@@ -2489,7 +2548,7 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 		hilite := i == 0 && s.floating
 		bg := col_warn if hilite else col_field_bg
 		fg := col_white if hilite else col_text
-		if button(ui, b, fin_names[i], bg, fg) {
+		if button(ui, b, fin_names[i], bg, fg, tip = fin_tips[i]) {
 			if i == 0 {
 				sel_do_stamp(app, t)
 			} else if i == 1 {
@@ -2503,9 +2562,14 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 
 	// All / Invert / None row.
 	set_names := [3]string{"All", "Invert", "None"}
+	set_tips := [3]string{
+		"Select the whole active grid (Ctrl+A).",
+		"Invert the current selection mask.",
+		"Deselect everything (Ctrl+D).",
+	}
 	for i in 0 ..< 3 {
 		b := Rect{x = r.x + 8 + i * (act_w + 4), y = yy, w = act_w, h = 24}
-		if button(ui, b, set_names[i], col_field_bg, col_text) {
+		if button(ui, b, set_names[i], col_field_bg, col_text, tip = set_tips[i]) {
 			if i == 0 {
 				sel_do_all(app, t)
 			} else if i == 1 {
@@ -2519,10 +2583,12 @@ sel_tool_block :: proc(ui: ^UI, app: ^App, r: Rect, y: int, t: Sel_Target) -> in
 
 	// Stamp library row: capture the active selection or open the library.
 	stamp_w := (r.w - 16 - 8) / 2
-	if button(ui, Rect{x = r.x + 8, y = yy, w = stamp_w, h = 24}, "Save as stamp...", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 8, y = yy, w = stamp_w, h = 24}, "Save as stamp...", col_field_bg, col_text,
+		tip = "Save the active selection (heights+h16+colour) as a named stamp in the library.") {
 		stamp_modal_open(app, ui, true)
 	}
-	if button(ui, Rect{x = r.x + 8 + stamp_w + 8, y = yy, w = stamp_w, h = 24}, "Stamps...", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 8 + stamp_w + 8, y = yy, w = stamp_w, h = 24}, "Stamps...", col_field_bg, col_text,
+		tip = "Open the stamp library: preview, rename, delete, and Place on canvas to paste at an anchor.") {
 		stamp_modal_open(app, ui, false)
 	}
 	yy += 30
@@ -2949,7 +3015,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 
 	draw_label("Paint editor", r.x + 8, r.y + 6, col_white)
 	close_r := Rect{x = r.x + r.w - 36, y = r.y + 4, w = 28, h = 22}
-	if button(ui, close_r, "X", col_field_bg, col_text) {
+	if button(ui, close_r, "X", col_field_bg, col_text,
+		tip = "Close the paint editor column (Esc also undocks when nothing else is open).") {
 		paint_set_open(app, false)
 		return
 	}
@@ -2958,6 +3025,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	// Height | Colour | Make | Flora tabs (Height/Colour share Size/Str
 	// rows; Make/Flora draw their own content below).
 	tab_names := [4]string{"Height", "Colour", "Make", "Flora"}
+	tab_tips := [4]string{
+		"Height tab: sculpt the heightmap with brushes, stamps, mirror, image brush and the height curve.",
+		"Colour tab: paint the colormap or generate the biome layer, colorset tools and selection.",
+		"Make tab: procedural height + colour map generator with theme, mask, erosion and sea.",
+		"Flora tab: scatter brick-built trees and rocks on the terrain.",
+	}
 	for i in 0 ..< 4 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
@@ -2966,7 +3039,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, tab_names[i], bg, fg) {
+		if button(ui, b, tab_names[i], bg, fg, tip = tab_tips[i]) {
 			app.paint_target = Paint_Target(i)
 		}
 	}
@@ -2982,13 +3055,22 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		flora_tab(ui, app, r, y)
 		return
 	}
-	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX)
+	paint_slider_row(ui, "Size", &app.paint_size, ID_PAINT_SIZE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_SIZE_MIN, PAINT_SIZE_MAX, 48,
+		tip = "Brush radius in image pixels (the mouse wheel over the canvas also changes size).")
 	y += 30
-	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX)
+	paint_slider_row(ui, "Str", &app.paint_strength, ID_PAINT_STR, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_STR_MIN, PAINT_STR_MAX, 48,
+		tip = "Brush strength: plates per dab at the centre (Ctrl+wheel over canvas; Flat ignores it).")
 	y += 30
 
 	if app.paint_target == .Height {
 		mode_names := [5]string{"Raise", "Lower", "Smudge", "Noise", "Flat"}
+		mode_tips := [5]string{
+			"Raise heights under the brush.",
+			"Lower heights under the brush.",
+			"Smudge heights toward the local average along the stroke.",
+			"Noise: add random height variation under the brush.",
+			"Flat: stamp a constant brightness toward the Altitude target (strength ignored).",
+		}
 		mode_w := (r.w - 16 - 16) / 5
 		for i in 0 ..< 5 {
 			b := Rect{x = r.x + 8 + i * (mode_w + 4), y = y, w = mode_w, h = 24}
@@ -2998,7 +3080,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				bg = col_accent
 				fg = col_white
 			}
-			if button(ui, b, mode_names[i], bg, fg) {
+			if button(ui, b, mode_names[i], bg, fg, tip = mode_tips[i]) {
 				app.paint_mode = Paint_Mode(i)
 			}
 		}
@@ -3006,6 +3088,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 
 		// Footprint shapes for Raise/Lower/Noise (Smudge/Flat stay round).
 		shape_names := [4]string{"Disc", "Blob", "Ridge", "Clust"}
+		shape_tips := [4]string{
+			"Disc footprint: classic round soft airbrush.",
+			"Blob footprint: union of four per-stroke lobes.",
+			"Ridge footprint: elongated along a per-stroke direction.",
+			"Clust footprint: seeded scatter of small lobes (patchy).",
+		}
 		shape_w := (r.w - 16 - 12) / 4
 		for i in 0 ..< 4 {
 			b := Rect{x = r.x + 8 + i * (shape_w + 4), y = y, w = shape_w, h = 24}
@@ -3015,7 +3103,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				bg = col_accent
 				fg = col_white
 			}
-			if button(ui, b, shape_names[i], bg, fg) {
+			if button(ui, b, shape_names[i], bg, fg, tip = shape_tips[i]) {
 				app.brush_shape = Brush_Shape(i)
 			}
 		}
@@ -3023,19 +3111,22 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		y = draw_stamp_row(ui, app, r, y)
 
 		if app.paint_mode == .Flat {
-			paint_slider_row(ui, "Altitude", &app.paint_flat, ID_PAINT_FLAT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_FLAT_MIN, PAINT_FLAT_MAX, 84)
+			paint_slider_row(ui, "Altitude", &app.paint_flat, ID_PAINT_FLAT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_FLAT_MIN, PAINT_FLAT_MAX, 84,
+				tip = "Target brightness 0-255 for Flat mode (Z/255 plateau).")
 			y += 30
 		}
 		y = draw_mirror_row(ui, app, r, y)
 		y = draw_image_brush_row(ui, app, r, y)
 
-		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text,
+			tip = "Undo the last height stroke or edit (Ctrl+Z).") {
 			if !paint_undo_op(app) {
 				app.status = "nothing to undo"
 				app.status_ok = false
 			}
 		}
-		if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text,
+			tip = "Redo the last undone height edit (Ctrl+Y or Ctrl+Shift+Z).") {
 			if !paint_redo_op(app) {
 				app.status = "nothing to redo"
 				app.status_ok = false
@@ -3043,10 +3134,12 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		y += 30
 
-		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text,
+			tip = "Save the edited heightmap and its paired height data as a PNG.") {
 			paint_export(app)
 		}
-		if button(ui, Rect{x = r.x + 126, y = y, w = 84, h = 24}, "Curve...", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 126, y = y, w = 84, h = 24}, "Curve...", col_field_bg, col_text,
+			tip = "Open the height curve editor to remap heights (monotone 0..1; Apply = one undo step).") {
 			curve_modal_open(app)
 		}
 		if app.edited {
@@ -3084,6 +3177,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	// --- Colour tab: File grid (load + brush) vs Biome layer (generate)
 	// The source radio picks which grid Generate + preview consume.
 	src_names := [2]string{"File", "Biome"}
+	src_tips := [2]string{
+		"Colour source File: edit the loaded colormap grid with the brush and selection tools.",
+		"Colour source Biome: the generated auto-biome layer (Auto-biome/Make fills it; selection works).",
+	}
 	for i in 0 ..< 2 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
@@ -3092,7 +3189,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, src_names[i], bg, fg) {
+		if button(ui, b, src_names[i], bg, fg, tip = src_tips[i]) {
 			// Switching grids drops the colour selection (contract: one
 			// Selection per source; a File-space mask must never stamp
 			// Biome pixels or vice versa).
@@ -3118,14 +3215,16 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 
 	if app.colour_source == .Biome {
 		// --- Biome view: theme, Auto-biome, single undo, Clear, export
-		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_danger if app.bm_busy else col_field_bg, col_white if app.bm_busy else col_text) {
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Cancel" if app.bm_busy else "Auto-biome", col_danger if app.bm_busy else col_field_bg, col_white if app.bm_busy else col_text,
+			tip = "Cancel the running biome paint." if app.bm_busy else "Generate the biome layer from heights using the selected Make theme.") {
 			if app.bm_busy {
 				biome_cancel(app)
 			} else {
 				autobiome_apply(app)
 			}
 		}
-		if button(ui, Rect{x = r.x + 126, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 126, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text,
+			tip = "Undo the last biome layer change (Ctrl+Z).") {
 			if app.bm_busy {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
@@ -3134,7 +3233,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 				app.status_ok = false
 			}
 		}
-		if arm_button(ui, &app.arm, ID_ARM_BIOME_CLEAR, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", "Clear?") {
+		if arm_button(ui, &app.arm, ID_ARM_BIOME_CLEAR, Rect{x = r.x + 214, y = y, w = 80, h = 24}, "Clear", "Clear?",
+			tip = "Clear the biome layer and return Colour source to File (press twice to confirm).") {
 			if app.bm_busy {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
@@ -3147,7 +3247,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		}
 		y += 30
 
-		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+		if button(ui, Rect{x = r.x + 8, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text,
+			tip = "Save the generated biome layer as a PNG.") {
 			if app.bm_busy {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
@@ -3156,7 +3257,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			}
 		}
 		ramp_lbl := "Ramp... *" if hm.biome_ramp_override_active(app.biome_idx) else "Ramp..."
-		if button(ui, Rect{x = r.x + 126, y = y, w = 88, h = 24}, ramp_lbl, col_field_bg, col_warn if hm.biome_ramp_override_active(app.biome_idx) else col_text) {
+		if button(ui, Rect{x = r.x + 126, y = y, w = 88, h = 24}, ramp_lbl, col_field_bg, col_warn if hm.biome_ramp_override_active(app.biome_idx) else col_text,
+			tip = "Open the colour-ramp editor for the selected theme (session override; * = active).") {
 			ramp_edit_show(app)
 		}
 		if app.bm_edited {
@@ -3176,11 +3278,15 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			app.biome_menu_open = !app.biome_menu_open
 			app.biome_menu_sec = true
 			if app.biome_menu_open {
+				app.preset_menu_open = false
 				app.biome_sel = sec
 			}
 		}
+		tip_rect(ui, app.biome_btn_rect,
+			"Choose the secondary highland theme for altitude blending (Band % > 0 enables it).")
 		y += 30
-		paint_slider_row(ui, "Band %", &app.biome_blend, ID_BIOME_BLEND, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, 0, hm.BIOME_BLEND_MAX, 72)
+		paint_slider_row(ui, "Band %", &app.biome_blend, ID_BIOME_BLEND, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, 0, hm.BIOME_BLEND_MAX, 72,
+			tip = "Altitude band width percent for blending the primary theme (lowlands) to the secondary theme (highlands); 0 = off.")
 		y += 30
 		draw_label("band 0 = off; lowland primary -> highland secondary", r.x + 8, y, col_text_dim)
 		y += 20
@@ -3216,6 +3322,10 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	y = draw_mirror_row(ui, app, r, y)
 	y = draw_image_brush_row(ui, app, r, y)
 	bmode_names := [2]string{"Scatter", "Solid"}
+	bmode_tips := [2]string{
+		"Scatter: patchy biome dabs blended with the theme palette and neighbours.",
+		"Solid: flat opaque base coat of the selected biome colour.",
+	}
 	for i in 0 ..< 2 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
 		bg := col_field_bg
@@ -3224,7 +3334,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(ui, b, bmode_names[i], bg, fg) {
+		if button(ui, b, bmode_names[i], bg, fg, tip = bmode_tips[i]) {
 			app.biome_mode = Biome_Mode(i)
 		}
 	}
@@ -3238,19 +3348,22 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	y = biome_folders(ui, app, r, y, max(100, favail - 352 - SEL_CANVAS_RESERVE))
 	y += 5 // breathing room between the folder scroll and Undo row
 
-	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text,
+		tip = "Undo the last colour stroke or edit (Ctrl+Z).") {
 		if !biome_undo_op(app) {
 			app.status = "nothing to undo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 92, y = y, w = 80, h = 24}, "Redo", col_field_bg, col_text,
+		tip = "Redo the last undone colour edit (Ctrl+Y or Ctrl+Shift+Z).") {
 		if !biome_redo_op(app) {
 			app.status = "nothing to redo"
 			app.status_ok = false
 		}
 	}
-	if button(ui, Rect{x = r.x + 180, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 180, y = y, w = 110, h = 24}, "Export PNG", col_field_bg, col_text,
+		tip = "Save the edited colormap as a PNG.") {
 		biome_export(app)
 	}
 	if app.cm_edited {

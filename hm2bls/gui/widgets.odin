@@ -30,6 +30,10 @@ UI :: struct {
 	clip_on:        bool, // scroll-clip active: widgets outside clip ignore mouse
 	clip:           Rect, // live region (screen coords) while clip_on
 	modal:          bool, // a modal (Help) owns the keyboard this frame
+	// Tooltip registration gate: background panels run with this set while
+	// a modal/popup owns input so no stale hint appears behind it; modal
+	// widget passes clear it so their own controls get tooltips.
+	tip_blocked:    bool,
 	// Tab navigation: every numeric box registers its id in draw order, so
 	// Tab/Shift+Tab walk the panel in the order the eye reads it (see
 	// int_box + tab_nav in gui.odin). Fixed capacity: no per-frame alloc.
@@ -210,7 +214,7 @@ arm_update :: proc(ui: ^UI, arm: ^Arm_State) {
 // arm_button is a destructive button that needs two presses: the first
 // arms it (red, armed_label like "Clear?"), the second within ARM_SECS
 // returns true. Never loses data on a single press.
-arm_button :: proc(ui: ^UI, arm: ^Arm_State, id: int, r: Rect, label, armed_label: string) -> bool {
+arm_button :: proc(ui: ^UI, arm: ^Arm_State, id: int, r: Rect, label, armed_label: string, tip := "") -> bool {
 	hover := point_in(ui.mouse_pos, r) && ui_live(ui, r)
 	armed := arm.id == id
 	bg := col_field_bg
@@ -225,6 +229,7 @@ arm_button :: proc(ui: ^UI, arm: ^Arm_State, id: int, r: Rect, label, armed_labe
 	draw_rect(r, bg)
 	draw_rect_outline(r, col_border)
 	draw_text_centred(r, armed_label if armed else label, fg)
+	tip_rect(ui, r, tip)
 	if hover && ui.mouse_released {
 		if armed {
 			arm.id = 0
@@ -281,6 +286,7 @@ button :: proc(
 	hovered_bg := col_field_bg,
 	text_color := col_text,
 	hover_bg := col_accent_hover,
+	tip := "",
 ) -> bool {
 	hover := point_in(ui.mouse_pos, r) && ui_live(ui, r)
 	bg := hovered_bg
@@ -290,11 +296,12 @@ button :: proc(
 	draw_rect(r, bg)
 	draw_rect_outline(r, col_border)
 	draw_text_centred(r, text, text_color)
+	tip_rect(ui, r, tip)
 	return hover && ui.mouse_released
 }
 
 // checkbox draws a 16x16 box with a label to its right; toggles value on click.
-checkbox :: proc(ui: ^UI, r: Rect, label: string, value: ^bool) {
+checkbox :: proc(ui: ^UI, r: Rect, label: string, value: ^bool, tip := "") {
 	box := Rect{x = r.x, y = r.y, w = 16, h = 16}
 	hover := point_in(ui.mouse_pos, box) && ui_live(ui, r)
 	click := hover && ui.mouse_released
@@ -310,6 +317,7 @@ checkbox :: proc(ui: ^UI, r: Rect, label: string, value: ^bool) {
 	draw_rect(box, bg)
 	draw_rect_outline(box, border)
 	draw_label(label, r.x + 22, r.y)
+	tip_rect(ui, r, tip)
 
 	if click {
 		value^ = !value^
@@ -320,8 +328,9 @@ checkbox :: proc(ui: ^UI, r: Rect, label: string, value: ^bool) {
 //  - id: unique widget id used for focus tracking
 //  - cursor: caret position (in bytes; ASCII paths), persisted by the caller
 // returns true if the text was edited this frame.
-text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int) -> bool {
+text_box :: proc(ui: ^UI, id: int, r: Rect, text: ^string, cursor: ^int, tip := "") -> bool {
 	pad_x := 4
+	tip_rect(ui, r, tip)
 	inner_w := r.w - 2 * pad_x
 
 	edited := false
@@ -490,7 +499,9 @@ int_box :: proc(
 	hi := 0,
 	has_range := false,
 	clamp_typed := true,
+	tip := "",
 ) -> bool {
+	tip_rect(ui, r, tip)
 	// Effective range for the typed value (see clamp_typed above).
 	lo2, hi2, has_range2 := num_typed_range(lo, hi, has_range, clamp_typed)
 	pad_x := 4
@@ -678,7 +689,8 @@ _slider_drag_id: int
 // a click inside the track starts the drag, mouse release ends it.
 // The int_box next to it stays authoritative: typed values (even out of range)
 // are kept, the thumb just clamps for display.
-slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabled: bool) -> bool {
+slider_int :: proc(ui: ^UI, id: int, r: Rect, value: ^int, min, max: int, disabled: bool, tip := "") -> bool {
+	tip_rect(ui, r, tip)
 	// A modal (Help, the colourset editor) suppresses drag bookkeeping in the
 	// panels behind it: the modal's own pass restores the real mouse state and
 	// must keep its drag across frames (the panels would otherwise clear it
@@ -774,6 +786,8 @@ slider_num_row :: proc(
 	min, max: int,
 	allow_auto: bool,
 	clamp_typed := true,
+	tip := "",
+	auto_tip := "",
 ) -> bool {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	x := row.x
@@ -815,6 +829,14 @@ slider_num_row :: proc(
 		if allow_auto && value^ != 0 {
 			last_manual^ = value^
 		}
+	}
+	// One description over the label + row; the Auto checkbox carries its
+	// own hint when the caller distinguishes it.
+	if len(tip) > 0 {
+		tip_rect(ui, Rect{x = row.x, y = row.y - 18, w = row.w, h = row.h + 18}, tip)
+	}
+	if allow_auto && len(auto_tip) > 0 {
+		tip_rect(ui, Rect{x = row.x, y = row.y + 4, w = 64, h = 16}, auto_tip)
 	}
 
 	return changed
