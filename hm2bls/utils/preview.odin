@@ -43,6 +43,10 @@ Preview :: struct {
 	eff_w:        int,
 	eff_h:        int,
 	lod_pct:      f32,
+	// Playability report (zero/active=false when the pass is off). When on,
+	// the preview grid has the carved route applied and the exact rebuild
+	// path below makes est_bricks equal the save.
+	play:         Play_Report,
 }
 
 preview_free :: proc(p: ^Preview) {
@@ -143,6 +147,11 @@ preview_compute :: proc(
 	// budget search, same prepare, same merge count as generate.
 	lod := false,
 	budget := 0,
+	// Playability pass (utils/playability.odin): off by default so the
+	// estimate math below is untouched. On applies the same carve to the
+	// preview grid and triggers the exact classic rebuild so preview == save.
+	playable := false,
+	play_step := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
@@ -308,6 +317,23 @@ preview_compute :: proc(
 		for v, i in hf {
 			heights[i] = int(math.round(f64(v)))
 		}
+	}
+	play_rep: Play_Report
+	if playable {
+		// Same pitch/quantum rules as generate (see pipeline.odin):
+		// classic = small brick footprint / Step lattice; Layered = cube
+		// footprint / cube step; Full = base cell gran / fixed 10-plate quantum.
+		pitch_studs := small.shape_x
+		quantum := max(step, 1)
+		if is_modter {
+			if is_full {
+				pitch_studs = full_gran
+				quantum = MODTER_QUANTUM
+			} else {
+				quantum = small.shape_z
+			}
+		}
+		play_rep = playability_apply(heights, pw, ph, pitch_studs, play_step, quantum)
 	}
 	if preview_cancelled(cancel) {
 		return {}, false
@@ -580,6 +606,7 @@ preview_compute :: proc(
 	full_heights: []int
 	full_w, full_h := 0, 0
 	full_plan: Modter_Plan
+	full_play_rep: Play_Report
 	full_cancelled := false
 	if is_full && fw * fh <= MAX_PIXELS {
 		fw_img: ImageRGBA
@@ -605,6 +632,9 @@ preview_compute :: proc(
 			}
 			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
 			full_heights = modter_prepare_heights(hf_cell, cwf, chf, max_z, full_gran, modter_smooth, context.temp_allocator)
+			if playable {
+				full_play_rep = playability_apply(full_heights, cwf, chf, full_gran, play_step, MODTER_QUANTUM)
+			}
 			// NOTE: no X mirror yet — generate post-processes colours on the
 			// unmirrored grid and mirrors once just before the tiler; the one
 			// mirror below (with cols) matches it. Mirroring here as well
@@ -759,7 +789,8 @@ preview_compute :: proc(
 	// LOD then counts with the real planner. Off = nothing below changes.
 	eff_w, eff_h := fw, fh
 	lod_pct := f32(0)
-	if !is_full && (lod || budget > 0) && (fw * fh <= MAX_PIXELS || budget > 0) {
+	exact_play_rep: Play_Report
+	if !is_full && (lod || budget > 0 || playable) && (fw * fh <= MAX_PIXELS || budget > 0) {
 		bp := Generate_Params{
 			hm_path       = hm_path,
 			cm_path       = cm_path,
@@ -791,6 +822,8 @@ preview_compute :: proc(
 			colour_theme  = colour_theme,
 			lod           = lod,
 			budget        = budget,
+			playable      = playable,
+			play_step     = play_step,
 			cancel        = cancel,
 		}
 		if budget > 0 {
@@ -801,7 +834,7 @@ preview_compute :: proc(
 		if preview_cancelled(cancel) {
 			return {}, false
 		}
-		ec, ep, cerr, eok := classic_exact_count(bp, &cs, eff_w, eff_h, cancel)
+		ec, ep, cerr, eok := classic_exact_count(bp, &cs, eff_w, eff_h, cancel, &exact_play_rep)
 		if !eok && cerr == "cancelled" {
 			return {}, false
 		}
@@ -904,5 +937,6 @@ preview_compute :: proc(
 		line_bytes = lb, header_bytes = hb,
 		full_w = fw, full_h = fh,
 		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
+		play = full_play_rep if full_play_rep.active else exact_play_rep if exact_play_rep.active else play_rep,
 	}, true
 }

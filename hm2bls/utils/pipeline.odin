@@ -150,6 +150,16 @@ Generate_Params :: struct {
 	// pipeline lowers the effective resolution (and reports what it chose) so
 	// the exact brick count lands at or under the target; see utils/budget.odin.
 	budget:          int,
+	// Playability pass (roadmap P3, appended last; default off = byte-identical
+	// output). Computes the climb limit (play_step plates per stud), carves a
+	// monotone stair/ramp shore-to-peak route when needed and reports cliffs.
+	// See utils/playability.odin and heightmap2bls/PLAYABILITY.md.
+	playable:        bool,
+	play_step:       int, // plates per stud (PLAY_STEP_DEFAULT = 3)
+	// Optional result sink for the playability report (nil = skip). Used by
+	// the playcheck proof and callers that want the route/cliff counts
+	// without parsing the status string.
+	play_out:        ^Play_Report,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -308,6 +318,7 @@ Cp_Grid :: struct {
 	stacks:  []int,
 	pitch_x: f32,
 	pitch_y: f32,
+	play:    Play_Report,
 }
 
 cp_grid_destroy :: proc(g: ^Cp_Grid) {
@@ -405,6 +416,20 @@ classic_prepare :: proc(
 		cube, _ := modter_set(modter_valid_size(p.modter_size))
 		small = cube
 	}
+	play_rep: Play_Report
+	if p.playable {
+		// One cell's horizontal world pitch is the small brick's stud
+		// footprint; the carried height lattice is Step for classic presets
+		// and the cube/step height for ModTer Layered. Runs BEFORE colour
+		// post-processing and the X mirror so preview and save agree per
+		// source cell and the route is graded on source heights.
+		pitch_studs := small.shape_x
+		quantum := max(p.step, 1)
+		if preset_is_modter(p.preset) {
+			quantum = small.shape_z
+		}
+		play_rep = playability_apply(heights, w, h, pitch_studs, p.play_step, quantum)
+	}
 	if p.hillshade || p.slope_tint {
 		// Baked colour post-processing on the final pixel grid, before the
 		// X mirror: preview keeps the unmirrored grid, so both agree per
@@ -439,6 +464,7 @@ classic_prepare :: proc(
 		stacks = stacks,
 		pitch_x = f32(small.shape_x) * 0.5,
 		pitch_y = f32(small.shape_y) * 0.5,
+		play = play_rep,
 	}, "", true
 }
 
@@ -505,6 +531,9 @@ classic_optimize :: proc(
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
+	if p.play_out != nil {
+		p.play_out^ = {}
+	}
 	// Reject nonsensical target dims before touching the resampler: a mixed
 	// negative target size used to reach the image `make` as a negative
 	// slice length and panic (fuzz harness, 2026-12-14). Oversized targets
@@ -667,6 +696,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	pitch_x, pitch_y: f32
 	plan: Modter_Plan
 	defer modter_plan_destroy(&plan)
+	play_report: Play_Report
 	gw, gh := w, h
 	if is_full {
 		// --- map colours (per pixel; Full samples the cell centre later) ---
@@ -734,6 +764,12 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		hf_cell := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
 		cc := modter_reduce_colours(px, w, h, cw, ch, scale, context.temp_allocator)
 		surf := modter_prepare_heights(hf_cell, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
+		if p.playable {
+			// Full: cell pitch is the granularity base cell (studs), and the
+			// tiler's fixed 10-plate quantum is the height lattice. Runs
+			// before colour FX and the X mirror, matching preview.
+			play_report = playability_apply(surf, cw, ch, full_gran, p.play_step, MODTER_QUANTUM)
+		}
 		if p.hillshade || p.slope_tint {
 			// Colour post-processing runs before the X mirror so preview and
 			// save derive the same shade per source cell (see COLOR_FX.md).
@@ -776,6 +812,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		indices = g.indices
 		stacks = g.stacks
 		pitch_x, pitch_y = g.pitch_x, g.pitch_y
+		play_report = g.play
 		if is_modter {
 			cube, wdef := modter_set(modter_valid_size(p.modter_size))
 			small, large = cube, cube
@@ -1117,8 +1154,15 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if lod_on && p.budget <= 0 {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
+	play_note := ""
+	if p.playable {
+		play_note = playability_status_note(play_report)
+	}
+	if p.play_out != nil {
+		p.play_out^ = play_report
+	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1126,5 +1170,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		budget_note,
 		lod_note,
 		flora_note,
+		play_note,
 	), true
 }

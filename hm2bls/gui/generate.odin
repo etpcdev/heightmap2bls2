@@ -237,6 +237,8 @@ gen_launch :: proc(app: ^App) {
 		colour_dither     = app.colour_dither,
 		hillshade         = app.hillshade,
 		slope_tint        = app.slope_tint,
+		playable          = app.playable,
+		play_step         = app.play_step,
 		colour_source = app.gen_colour,
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)

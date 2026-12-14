@@ -109,6 +109,8 @@ Voxel_Job :: struct {
 	colour_dither:     bool,
 	hillshade:         bool,
 	slope_tint:        bool,
+	playable:          bool,
+	play_step:         int,
 	full_w:      int,
 	full_h:      int,
 	shade:       bool, // bake face shading into vertex colours (depth cue)
@@ -370,6 +372,7 @@ voxel_worker :: proc(data: rawptr) {
 		job.colour_source, job.colour_theme,
 		context.allocator,
 		job.lod, job.budget,
+		job.playable, job.play_step,
 	)
 	if job.ov_rgba != nil {
 		delete(job.ov_rgba)
@@ -462,6 +465,8 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.colour_dither = app.colour_dither
 	job.hillshade = app.hillshade
 	job.slope_tint = app.slope_tint
+	job.playable = app.playable
+	job.play_step = app.play_step
 	job.full_w = full_w
 	job.full_h = full_h
 	job.shade = app.pv_shade
@@ -569,8 +574,17 @@ voxel_finish :: proc(app: ^App) {
 					app.pv.est_top, app.pv.est_fill, app.pv.est_back, res_extra, lod_extra))
 			}
 			delete(app.stat_text)
-			app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
-				app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop))
+			stat := fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
+				app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop)
+			if app.pv.play.active {
+				// Playability report line: route verdict + flagged cliff cells
+				// and percent at the active climb limit.
+				r := app.pv.play
+				verdict := "route ok" if r.route_ok else "NO route"
+				stat = fmt.tprintf("%s · play %s · cliffs %.1f%% (%d cells, limit %dpl)",
+					stat, verdict, r.cliff_after_pct, r.cliff_after_cells, r.climb_limit)
+			}
+			app.stat_text = strings.clone(stat)
 		} else {
 			hm.preview_free(&job.pv)
 			app.pv_hint = "preview failed (check heightmap/colormap/colorset)"

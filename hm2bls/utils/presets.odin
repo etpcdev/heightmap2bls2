@@ -87,6 +87,11 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
+	// Playability pass (appended last; old files load false = off, and
+	// play_step 0 is mapped to PLAY_STEP_DEFAULT on apply). See
+	// utils/playability.odin.
+	playable:      bool,
+	play_step:     int, // plates per stud (PLAY_STEP_DEFAULT = 3)
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
