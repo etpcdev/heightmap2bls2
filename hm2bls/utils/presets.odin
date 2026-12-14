@@ -92,6 +92,22 @@ Settings :: struct {
 	// SETTINGS_VERSION: old files load as 0/0 = blend off.
 	biome_sec:   int,
 	biome_blend: int,
+	// Output extras (all default off; old presets load false/empty = legacy
+	// bytes unchanged). no_collide_flora makes flora/decor bricks collision 0.
+	no_collide_flora: bool,
+	// Print-text signs (utils/signs.odin): the sign print token (default
+	// "Letters/A"), landmark count, and enabled flag. Old files load false /
+	// empty; apply maps empty to the default token and count 0 to 3.
+	signs:      bool,
+	sign_print: string,
+	sign_count: int,
+	// Generation report card (utils/report.odin): JSON and/or HTML next to
+	// the save (report_path "" = derive from out_path). Old files load off.
+	report_json: bool,
+	report_html: bool,
+	report_path: string,
+	// Auto thumbnail: optional PNG next to the save (old files load off).
+	thumbnail: bool,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

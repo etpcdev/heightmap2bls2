@@ -41,6 +41,8 @@ Gen_Job :: struct {
 	cs_path:    string,
 	out_path:   string,
 	print_name: string,
+	sign_print: string,
+	report_path: string,
 
 	// owned override grids (painted heights / colours), nil when unused
 	hm_rgba: []u8,
@@ -215,6 +217,8 @@ gen_launch :: proc(app: ^App) {
 	job.out_path = strings.clone(app.out_path)
 	job.print_name = strings.clone(app.print_name)
 	job.addon_warn = hm.addon_warning(&app.addon, context.allocator)
+	job.sign_print = strings.clone(app.sign_print)
+	job.report_path = strings.clone(app.report_path)
 	job.params = hm.Generate_Params{
 		hm_path       = job.hm_path,
 		cm_path       = job.cm_path,
@@ -230,6 +234,14 @@ gen_launch :: proc(app: ^App) {
 		do_optimize   = app.optimize,
 		lod           = app.lod,
 		budget        = app.budget,
+		no_collide_flora = app.no_collide_flora,
+		signs         = app.signs,
+		sign_print    = job.sign_print,
+		sign_count    = app.sign_count,
+		report_json   = app.report_json,
+		report_html   = app.report_html,
+		report_path   = job.report_path,
+		thumbnail     = app.thumbnail,
 		preset        = app.preset,
 		write_owner   = app.write_owner,
 		modter_wedges = app.modter_wedges,
@@ -352,6 +364,8 @@ gen_free_job :: proc(job: ^Gen_Job) {
 	if len(job.addon_warn) > 0 {
 		delete(job.addon_warn)
 	}
+	delete(job.sign_print)
+	delete(job.report_path)
 	if job.hm_rgba != nil {
 		delete(job.hm_rgba)
 	}

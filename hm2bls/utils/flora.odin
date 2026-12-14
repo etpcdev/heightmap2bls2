@@ -18,6 +18,15 @@ import a2b "../asset2bls"
 // map edge fails its fit (relief / clearance) and is skipped.
 FLORA_OFFMAP_Z :: 1 << 24
 
+// Flora_Block is a pre-reserved brick footprint (e.g. a print signpost)
+// written in Blockland's stud/plate grid cells: min corner (x, y studs;
+// z plates) plus size (studs x/y, plates z). flora_emit seeds its occupancy
+// with these before scattering so plants never grow through a sign.
+Flora_Block :: struct {
+	x, y, z:    i32,
+	sx, sy, sz: i32,
+}
+
 // Flora_Ctx carries what flora_emit needs from generate's locals.
 Flora_Ctx :: struct {
 	heights:     []int, // final height grid (plates; see is_full)
@@ -33,6 +42,13 @@ Flora_Ctx :: struct {
 	biome:       int, // theme index, same IDs as a2b.Biome (0..37)
 	seed:        u64,
 	density:     f32, // 0..1 thinning multiplier (callers clamp to [0.01, 1])
+	// Non-collidable decor layer: when true every flora brick emits
+	// collision 0 (walk-through), regardless of its own no_collide flag.
+	// Off = legacy flags (byte-identical output).
+	no_collide: bool,
+	// Pre-reserved brick footprints (signposts); flora placements touching
+	// them are rejected through the normal occupancy check.
+	blocked: []Flora_Block,
 	// Optional out: placed bricks dipping below the terrain surface
 	// (should always stay 0; see the check at the end of flora_emit).
 	surface_violations: ^int,
@@ -156,7 +172,13 @@ flora_scatter_end :: proc(fs: ^Flora_Scatter) {
 // flora_write_brick appends one placed asset brick as a host brick line
 // (own colorFx/shapeFx and raycast/collision/render flags; small plants
 // are no-collide).
-flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_owner: bool) {
+flora_write_brick :: proc(
+	bb: ^strings.Builder,
+	b: a2b.Brick,
+	bl_id: int,
+	write_owner: bool,
+	no_collide_all := false,
+) {
 	wpos := a2b.brick_world_center(b)
 	brick_line_ex(
 		bb,
@@ -172,7 +194,7 @@ flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_
 		int(b.color_fx),
 		int(b.shape_fx),
 		!b.no_raycast,
-		!b.no_collide,
+		!(b.no_collide || no_collide_all),
 		!b.no_render,
 	)
 }
@@ -325,6 +347,15 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	occ: a2b.Occupancy
 	a2b.occupancy_init(&occ)
 	defer a2b.occupancy_destroy(&occ)
+	for bl in fs.c.blocked {
+		for z in 0 ..< bl.sz {
+			for y in 0 ..< bl.sy {
+				for x in 0 ..< bl.sx {
+					occ.cells[a2b.Cell{bl.x + x, bl.y + y, bl.z + z}] = {}
+				}
+			}
+		}
+	}
 	s: a2b.Save
 	a2b.save_init(&s, fs.acs)
 	defer a2b.save_destroy(&s)
@@ -351,7 +382,7 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	}
 
 	for b in s.bricks {
-		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner)
+		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner, fs.c.no_collide)
 		bricks += 1
 	}
 

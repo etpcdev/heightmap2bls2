@@ -1126,6 +1126,8 @@ flora_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	y := y0
 	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "Flora (trees & rocks)", &app.flora)
 	y += 30
+	checkbox(ui, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 20}, "No-collide decor (walk through)", &app.no_collide_flora)
+	y += 30
 
 	paint_slider_row(ui, "Density", &app.flora_density, ID_FLORA_DENSITY, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, SLIDER_FLORA_DENSITY_MIN, SLIDER_FLORA_DENSITY_MAX, 72)
 	y += 30

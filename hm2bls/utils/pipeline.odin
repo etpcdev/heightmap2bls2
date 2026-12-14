@@ -148,6 +148,28 @@ Generate_Params :: struct {
 	// pipeline lowers the effective resolution (and reports what it chose) so
 	// the exact brick count lands at or under the target; see utils/budget.odin.
 	budget:          int,
+	// Non-collidable decor layer: flora (and other decor) bricks emit
+	// collision 0 so players walk through them; terrain bricks stay solid.
+	// Off = legacy output byte-identical.
+	no_collide_flora: bool,
+	// Print-text signs (utils/signs.odin): place brick-built signposts with
+	// the chosen print texture token at terrain peaks, or at one chosen
+	// source-image location. Off = no sign bricks (byte-identical output).
+	signs:         bool,
+	sign_print:    string, // print texture token (default "Letters/A")
+	sign_count:    int, // landmark sign count (default 3; clamped 1..64)
+	sign_at_set:   bool, // chosen location mode (exactly one sign)
+	sign_at_x:     int, // source-image column
+	sign_at_y:     int, // source-image row
+	// Generation report card (utils/report.odin): optional JSON/HTML report
+	// derived from the emitted brick lines, written after the save. Off =
+	// no extra files, save bytes unchanged.
+	report_json:   bool,
+	report_html:   bool,
+	report_path:   string, // explicit base path ("" = next to the save)
+	// Auto thumbnail (utils/thumbnail.odin): optional deterministic PNG next
+	// to the save (map.bls -> map.png). Off = no extra file, bytes unchanged.
+	thumbnail:     bool,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -485,6 +507,12 @@ classic_optimize :: proc(
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
+	reporting := p.report_json || p.report_html
+	report_local_times: Gen_Times
+	times_sink := p.times
+	if reporting && times_sink == nil {
+		times_sink = &report_local_times
+	}
 	// Reject nonsensical target dims before touching the resampler: a mixed
 	// negative target size used to reach the image `make` as a negative
 	// slice length and panic (fuzz harness, 2026-12-14). Oversized targets
@@ -570,8 +598,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		return fmt.tprintf("cannot load colorset: %s", p.cs_path), false
 	}
 	defer colorset_destroy(&cs)
-	if p.times != nil {
-		p.times.load = time.duration_seconds(time.since(t0))
+	if times_sink != nil {
+		times_sink.load = time.duration_seconds(time.since(t0))
 	}
 	if gen_cancelled(p) {
 		return "cancelled", false
@@ -636,6 +664,23 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			"invalid print name '%s': must be one word without quotes or control characters",
 			p.print_name,
 		), false
+	}
+	if p.signs {
+		if len(p.sign_print) == 0 || !print_name_valid(p.sign_print) {
+			return fmt.tprintf(
+				"invalid sign print name '%s': must be one word without quotes or control characters",
+				p.sign_print,
+			), false
+		}
+		if p.sign_at_set && (p.sign_at_x < 0 || p.sign_at_y < 0 || p.sign_at_x >= w || p.sign_at_y >= h) {
+			return fmt.tprintf(
+				"invalid sign location (%d,%d): outside the %dx%d grid",
+				p.sign_at_x,
+				p.sign_at_y,
+				w,
+				h,
+			), false
+		}
 	}
 	// --- generation grid ---
 	// Ownership: `indices`/`heights`/`stacks` are always the generation grid
@@ -761,8 +806,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if gen_cancelled(p) {
 		return "cancelled", false
 	}
-	if p.times != nil {
-		p.times.mapping = time.duration_seconds(time.since(t1))
+	if times_sink != nil {
+		times_sink.mapping = time.duration_seconds(time.since(t1))
 	}
 	t2 := time.now()
 
@@ -1003,11 +1048,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// Full scatters over the tiler's CELL grid (shape_x = granularity), so the
 	// world rectangle stays pixel-count * 4 studs at every granularity; the
 	// slope mask is the plan's per-cell kind (non-cube = sloped).
-	flora_n := 0
-	flora_viol := 0
-	flora_note := ""
-	if p.flora {
-		sloped: []bool
+	// Shared by flora and print signs (signs skip sloped cells).
+	sloped: []bool
+	if p.flora || p.signs {
 		if is_full {
 			sloped = make([]bool, gw * gh)
 			modter_plan_sloped(&plan, sloped)
@@ -1017,6 +1060,71 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				sloped[i] = wedge_angle[i] >= 0
 			}
 		}
+	}
+	defer if sloped != nil {
+		delete(sloped)
+	}
+	// Sign placements are planned before flora so their brick footprints can
+	// be reserved in the flora occupancy (no plant grows through a signpost).
+	sign_ctx: Sign_Ctx
+	sign_placements: [dynamic]Sign_Placement
+	defer delete(sign_placements)
+	if p.signs {
+		scale := 1
+		if is_full {
+			scale = modter_gran_scale(full_gran)
+		}
+		scell := p.modter_size
+		if is_full {
+			scell = full_gran
+		}
+		sshape_x, sshape_z, sis_full := flora_shapes(p.preset, scell)
+		sign_ctx = Sign_Ctx{
+			heights = heights,
+			indices = indices,
+			w = gw,
+			h = gh,
+			src_w = w,
+			src_h = h,
+			cell_scale = scale,
+			shape_x = sshape_x,
+			shape_z = sshape_z,
+			is_full = sis_full,
+			sloped = sloped,
+			cs = &cs,
+			bl_id = p.bl_id,
+			write_owner = p.write_owner,
+			print_name = p.sign_print,
+			count = p.sign_count,
+			at_set = p.sign_at_set,
+			at_x = p.sign_at_x,
+			at_y = p.sign_at_y,
+			no_collide = p.no_collide_flora,
+		}
+		sign_placements = signs_plan(sign_ctx)
+	}
+	sign_blocks: [dynamic]Flora_Block
+	defer delete(sign_blocks)
+	if p.flora && len(sign_placements) > 0 {
+		for pl in sign_placements {
+			append(&sign_blocks, Flora_Block{x = i32(pl.px), y = i32(pl.py), z = i32(pl.top), sx = 1, sy = 1, sz = SIGN_POST_Z})
+			append(
+				&sign_blocks,
+				Flora_Block{
+					x = i32(pl.px),
+					y = i32(pl.py),
+					z = i32(pl.top + SIGN_POST_Z),
+					sx = 1,
+					sy = 1,
+					sz = SIGN_PRINT_Z,
+				},
+			)
+		}
+	}
+	flora_n := 0
+	flora_viol := 0
+	flora_note := ""
+	if p.flora {
 		violations := 0
 		fcell := p.modter_size
 		if is_full {
@@ -1037,6 +1145,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			biome = p.flora_biome,
 			seed = p.flora_seed,
 			density = clamp(p.flora_density, 0.01, 1),
+			no_collide = p.no_collide_flora,
+			blocked = sign_blocks[:],
 			surface_violations = &violations,
 		}
 		fb := strings.builder_make(context.temp_allocator)
@@ -1051,7 +1161,13 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				brick_count,
 			)
 		}
-		delete(sloped)
+	}
+
+	// --- print-text signs (optional; after flora so the save order is stable) ---
+	sign_n := 0
+	if p.signs {
+		sign_n = signs_emit_placed(&bb, sign_ctx, sign_placements[:])
+		brick_count += sign_n
 	}
 
 	if gen_cancelled(p) {
@@ -1059,8 +1175,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	// --- write file (create parent dir if needed) ---
-	if p.times != nil {
-		p.times.emit = time.duration_seconds(time.since(t2))
+	if times_sink != nil {
+		times_sink.emit = time.duration_seconds(time.since(t2))
 	}
 	t3 := time.now()
 	if dir := filepath.dir(p.out_path); dir != "" && dir != "." {
@@ -1071,19 +1187,93 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if !write_bls_file(p.out_path, cs, BLS_DESCRIPTION, strings.to_string(bb), brick_count) {
 		return fmt.tprintf("cannot write output: %s", p.out_path), false
 	}
-	if p.times != nil {
-		p.times.write = time.duration_seconds(time.since(t3))
+	if times_sink != nil {
+		times_sink.write = time.duration_seconds(time.since(t3))
+	}
+
+	// --- optional generation report card (JSON and/or HTML) ---
+	report_note := ""
+	if reporting {
+		size := i64(0)
+		if fi, serr := os.stat(p.out_path, context.temp_allocator); serr == nil {
+			size = i64(fi.size)
+		}
+		base_theme := p.colour_theme
+		if p.colour_source == .File && p.flora {
+			base_theme = p.flora_biome
+		}
+		biomes := report_make_biomes(heights, gw, gh, base_theme)
+		times := times_sink^ if times_sink != nil else Gen_Times{}
+		stats := report_analyze(
+			strings.to_string(bb),
+			p.out_path,
+			size,
+			heights,
+			gw,
+			gh,
+			base_theme,
+			biomes,
+			pitch_x,
+			pitch_y,
+			brick_count - flora_n - sign_n,
+			flora_n,
+			sign_n,
+			times,
+			context.temp_allocator,
+		)
+		delete(biomes)
+		jp, hp := report_resolve_paths(
+			p.out_path,
+			p.report_path,
+			p.report_json,
+			p.report_html,
+			context.temp_allocator,
+		)
+		if p.report_json && len(jp) > 0 {
+			if dir := filepath.dir(jp); dir != "" && dir != "." && !os.exists(dir) {
+				os.make_directory(dir)
+			}
+			if !report_write_json(jp, &stats) {
+				return fmt.tprintf("cannot write report: %s", jp), false
+			}
+			report_note = fmt.tprintf(" (report %s)", jp)
+		}
+		if p.report_html && len(hp) > 0 {
+			if dir := filepath.dir(hp); dir != "" && dir != "." && !os.exists(dir) {
+				os.make_directory(dir)
+			}
+			if !report_write_html(hp, &stats) {
+				return fmt.tprintf("cannot write report: %s", hp), false
+			}
+			if len(report_note) == 0 {
+				report_note = fmt.tprintf(" (report %s)", hp)
+			}
+		}
+	}
+
+	// --- optional auto thumbnail next to the save ---
+	thumb_note := ""
+	if p.thumbnail {
+		tp := thumbnail_path(p.out_path, context.temp_allocator)
+		if !thumbnail_write(tp, &cs, heights, indices, gw, gh) {
+			return fmt.tprintf("cannot write thumbnail: %s", tp), false
+		}
+		thumb_note = fmt.tprintf(" (thumbnail %s)", tp)
 	}
 
 	if p.flora {
 		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
+	}
+	sign_note := ""
+	if p.signs {
+		sign_note = fmt.tprintf(" (signs %d)", sign_n)
 	}
 	lod_note := ""
 	if lod_on && p.budget <= 0 {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1091,5 +1281,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		budget_note,
 		lod_note,
 		flora_note,
+		sign_note,
+		report_note,
+		thumb_note,
 	), true
 }
