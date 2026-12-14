@@ -13,7 +13,7 @@ import hm "../utils"
 // utils/image_brush.odin; the brush/stroke wiring lives in paint.odin +
 // paint_mirror.odin.
 
-ID_IMG_BRUSH_PATH :: 50
+ID_IMG_BRUSH_PATH :: 53 // unique (50-52 are ramp editor boxes)
 
 // draw_mirror_row draws the shared symmetry toggle + axis choice. Returns
 // the y below the row. Default-off: off keeps the old stroke path intact.

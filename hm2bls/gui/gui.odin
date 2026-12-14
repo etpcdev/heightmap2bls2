@@ -240,6 +240,8 @@ App :: struct {
 	gen_colour:     hm.Colour_Source,
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
+	biome_sec:      int, // secondary theme index for transition blending
+	biome_blend:    int, // blend band width percent (0 = off)
 	cm_painting:    bool, // colour stroke in progress
 	cm_last_x:      int,
 	cm_last_y:      int,
@@ -285,6 +287,7 @@ App :: struct {
 	proc_sea:     int, // water table 0..100 (50 neutral, 100 flooded)
 	proc_mask:    hm.Proc_Mask, // continental mask preset (default None/off)
 	biome_menu_open: bool, // Make-tab theme dropdown expanded (drawn last)
+	biome_menu_sec:  bool, // theme menu targets the secondary (blend) theme
 	biome_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 	folio_open:      [3]bool, // Colour-tab biome folders expanded (Natural/Exotic/Worlds)
 	folio_scroll:    f32, // Colour-tab folder list scroll offset (px)
@@ -472,6 +475,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_gran = 4
 	app.modter_smooth = 0
 	app.height_curve = hm.height_curve_default()
+	app.biome_sec = 0
+	app.biome_blend = 0
 	app.pv_shade = true
 	app.proc_mask = .None
 	app.proc_age = 0
@@ -549,6 +554,8 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		height_curve = app.height_curve,
 		colour_source = int(app.gen_colour),
 		update_check = int(app.update_mode),
+		biome_sec = app.biome_sec,
+		biome_blend = app.biome_blend,
 	}
 }
 
@@ -612,6 +619,12 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	app.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	app.height_curve = hm.height_curve_normalized(s.height_curve)
+	if s.biome_sec >= 0 && s.biome_sec < hm.BIOME_COUNT {
+		app.biome_sec = s.biome_sec
+	} else {
+		app.biome_sec = 0
+	}
+	app.biome_blend = clamp(s.biome_blend, 0, hm.BIOME_BLEND_MAX)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade

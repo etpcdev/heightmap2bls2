@@ -54,6 +54,8 @@ Gen_Opts :: struct {
 	budget:        int, // brick-budget autopilot target (0 = off)
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
+	theme2:        int, // secondary theme for biome transition blending
+	blend_width:   int, // blend band width percent (0 = off)
 	proc_size:     int,
 	proc_seed:     int,
 	proc_scale:    int,
@@ -104,6 +106,8 @@ default_opts :: proc() -> Gen_Opts {
 		lod = false,
 		budget = 0,
 		theme = 0,
+		theme2 = 0,
+		blend_width = 0,
 		proc_size = 512,
 		proc_seed = 1234,
 		proc_scale = 1,
@@ -214,6 +218,12 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.colour_source = hm.colour_source_from_int(s.colour_source)
 	o.lod = s.lod
 	o.budget = s.budget
+	if s.biome_sec >= 0 && s.biome_sec < hm.BIOME_COUNT {
+		o.theme2 = s.biome_sec
+	} else {
+		o.theme2 = 0
+	}
+	o.blend_width = clamp(s.biome_blend, 0, 100)
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -249,6 +259,8 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		colour_source = int(o.colour_source),
 		lod = o.lod,
 		budget = o.budget,
+		biome_sec = o.theme2,
+		biome_blend = o.blend_width,
 	}
 }
 
@@ -293,7 +305,7 @@ usage :: proc() {
 	fmt.println("Usage:")
 	fmt.println("  hm2bls-cli gen --hm H [--cm C | --colour-source biome|material] --cs S --out O [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
-	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
+	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--theme2 NAME] [--blend N] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
@@ -325,7 +337,8 @@ usage :: proc() {
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
 	fmt.println("floracheck options: --size N (160)  --seed N (1234)  --z N (300)  --cs S (shipped default)")
-	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
+	fmt.println("Make options: --theme NAME|N (Grasslands)  --theme2 NAME|N (secondary blend theme)")
+	fmt.println("  --blend N (0..100 band width % of height range; 0 = off)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --age 0..60 (0; flow/river hydraulic erosion age; 0 = classic droplets)")
 	fmt.println("  --mask none|island|archipelago|peninsula|continent (none)")
@@ -424,7 +437,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
-			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
+			a == "--theme" || a == "--theme2" || a == "--blend" ||
+			a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--age" ||
 			a == "--mask" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
@@ -510,6 +524,24 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.theme = t
+		case "--theme2":
+			t, ok := parse_theme(val)
+			if !ok {
+				fmt.printf("error: unknown secondary theme '%s' (try: hm2bls-cli biomes)\n", val)
+				return false
+			}
+			o.theme2 = t
+		case "--blend":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --blend needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 0 || n > hm.BIOME_BLEND_MAX {
+				fmt.printf("error: --blend needs 0..%d (got '%s')\n", hm.BIOME_BLEND_MAX, val)
+				return false
+			}
+			o.blend_width = n
 		case "--size":
 			if !parse_int_flag(&o.proc_size, a, val) {
 				return false
@@ -782,7 +814,8 @@ run_make :: proc(o: Gen_Opts) -> int {
 	}
 	defer delete(cm_img.rgba)
 	pt: hm.Paint_Times
-	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt, height_ref)
+	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt, height_ref,
+		hm.Biome_Blend{secondary = o.theme2, width = o.blend_width})
 	el_paint := time.since(t_proc)
 	if o.cm_out != "" {
 		if !hm.save_image_png(o.cm_out, cm_img) {
@@ -875,7 +908,8 @@ run_paint :: proc(o: Gen_Opts) -> int {
 	defer delete(out.rgba)
 	wall := time.now()
 	pt: hm.Paint_Times
-	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba, nil, &pt)
+	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba, nil, &pt, 1,
+		hm.Biome_Blend{secondary = o.theme2, width = o.blend_width})
 	el_paint := time.since(wall)
 	t_png := time.now()
 	if !hm.save_image_png(o.out_path, out) {
@@ -883,11 +917,20 @@ run_paint :: proc(o: Gen_Opts) -> int {
 		return 1
 	}
 	el_png := time.since(t_png)
+	theme_cap := hm.BIOME_TABLE[o.theme].name
+	if o.blend_width > 0 {
+		theme_cap = fmt.tprintf(
+			"%s + %s, %d%% band",
+			theme_cap,
+			hm.BIOME_TABLE[clamp(o.theme2, 0, hm.BIOME_COUNT - 1)].name,
+			o.blend_width,
+		)
+	}
 	fmt.printf(
 		"painted %dx%d (%s) -> %s in %.2fs\n",
 		img.width,
 		img.height,
-		hm.BIOME_TABLE[o.theme].name,
+		theme_cap,
 		o.out_path,
 		time.duration_seconds(el_paint) + time.duration_seconds(el_png),
 	)
@@ -939,7 +982,8 @@ synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
 		pixel_bytes = 4,
 		rgba = make([]u8, size * size * 4),
 	}
-	hm.biome_paint(hs, size, size, o.theme, o.proc_seed, img.rgba, nil, nil, height_ref)
+	hm.biome_paint(hs, size, size, o.theme, o.proc_seed, img.rgba, nil, nil, height_ref,
+		hm.Biome_Blend{secondary = o.theme2, width = o.blend_width})
 	return img, true
 }
 
@@ -1224,6 +1268,34 @@ main :: proc() {
 					os.exit(2)
 				}
 				o.theme = t
+				i += 2
+			case "--theme2":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --theme2 needs a value")
+					os.exit(2)
+				}
+				t, ok := parse_theme(rest[i+1])
+				if !ok {
+					fmt.printf("error: unknown secondary theme '%s'\n", rest[i+1])
+					os.exit(2)
+				}
+				o.theme2 = t
+				i += 2
+			case "--blend":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --blend needs a value")
+					os.exit(2)
+				}
+				n, ok := strconv.parse_int(rest[i+1])
+				if !ok {
+					fmt.println("error: --blend needs an integer")
+					os.exit(2)
+				}
+				if n < 0 || n > hm.BIOME_BLEND_MAX {
+					fmt.printf("error: --blend needs 0..%d\n", hm.BIOME_BLEND_MAX)
+					os.exit(2)
+				}
+				o.blend_width = n
 				i += 2
 			case "--seed":
 				if i + 1 >= len(rest) {

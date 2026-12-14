@@ -87,6 +87,11 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
+	// Biome transition blending (P3): secondary theme index and transition
+	// band width percent (0 = off). Appended without bumping
+	// SETTINGS_VERSION: old files load as 0/0 = blend off.
+	biome_sec:   int,
+	biome_blend: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

@@ -112,6 +112,9 @@ HELP_TABS := [?]Help_Line{
 	{"Colour view extras", true},
 	{"Auto-biome paints the whole layer, Export PNG saves it,", false},
 	{"Clear drops it. Undo steps one generation at a time.", false},
+	{"Blend picks a secondary theme; Band % sets the altitude", false},
+	{"transition width (0 = off; primary lowlands -> secondary", false},
+	{"highlands, mixed continuously across the band).", false},
 }
 
 HELP_SHORTCUTS := [?]Help_Line{
