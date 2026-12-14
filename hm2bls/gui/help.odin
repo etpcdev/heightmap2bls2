@@ -26,15 +26,17 @@ Help_Section :: enum {
 	Shortcuts,
 	Selection,
 	Troubleshooting,
+	Update,
 	Status_Log,
 }
 
-HELP_SECTIONS := [6]string{
+HELP_SECTIONS := [7]string{
 	"Quick start",
 	"Tabs",
 	"Shortcuts",
 	"Selection",
 	"Troubleshooting",
+	"Update",
 	"Status log",
 }
 
@@ -187,6 +189,18 @@ HELP_TROUBLE := [?]Help_Line{
 	{"again within a few seconds to confirm the overwrite.", false},
 }
 
+HELP_UPDATE := [?]Help_Line{
+	{"Automatic update check", true},
+	{"When enabled, the app asks GitHub once per launch whether a", false},
+	{"newer release exists. Off by default; the choice is remembered.", false},
+	{"Privacy", true},
+	{"The request carries only the User-Agent hm2bls2/<version> and", false},
+	{"an Accept header. GitHub necessarily sees your IP address.", false},
+	{"No account, token, usage data, or file contents are sent.", false},
+	{"Failures are silent: offline, DNS and server errors change", false},
+	{"nothing and are never retried in the same launch.", false},
+}
+
 // help_rect centres the modal, clamped to the window.
 help_rect :: proc() -> Rect {
 	sw := int(rl.GetScreenWidth())
@@ -240,6 +254,9 @@ help_click :: proc(app: ^App) {
 			app.help_scroll = 0
 			return
 		}
+	}
+	if help_update_click(app, r) {
+		return
 	}
 	if !point_in(mouse_pos_help(), r) {
 		app.help_open = false
@@ -306,6 +323,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 	sec := clamp(app.help_sel, 0, len(HELP_SECTIONS) - 1)
 	if sec == int(Help_Section.Status_Log) {
 		y = help_draw_status(app, br, y)
+	} else if sec == int(Help_Section.Update) {
+		y = help_draw_update(app, br, y)
 	} else {
 		lines := HELP_QUICK[:]
 		switch Help_Section(sec) {
@@ -319,6 +338,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 			lines = HELP_SELECTION[:]
 		case .Troubleshooting:
 			lines = HELP_TROUBLE[:]
+		case .Update:
+			lines = HELP_QUICK[:]
 		case .Status_Log:
 			lines = HELP_QUICK[:]
 		}

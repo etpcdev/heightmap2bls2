@@ -74,6 +74,11 @@ Settings :: struct {
 	// without bumping SETTINGS_VERSION: old files load as 0 = File, the
 	// classic behaviour. Out-of-range values are clamped to File on apply.
 	colour_source: int,
+	// Opt-in update check: 0 = never asked, 1 = enabled, 2 = disabled.
+	// Appended last without a SETTINGS_VERSION bump: old files load as 0
+	// (unasked) on purpose, so upgrading asks once for consent. The GUI
+	// maps anything else to Unasked (see utils/update.odin).
+	update_check: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
