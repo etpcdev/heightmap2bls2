@@ -91,6 +91,147 @@ _wfaces_open :: proc(angle, dx, dy: int) -> bool {
 	return (dx == s1x && dy == s1y) || (dx == s2x && dy == s2y)
 }
 
+// modter_ascale_rot rotates a direction by the brick angle (the same
+// clockwise-from-above convention as modter_wedge_angle / modter_ramp_angle).
+modter_angle_rot :: proc(dx, dy, angle: int) -> (int, int) {
+	x, y := dx, dy
+	for _ in 0 ..< (angle % 4 + 4) % 4 {
+		x, y = y, -x
+	}
+	return x, y
+}
+
+// modter_edge_reach is how high a piece's BODY stands at its edge facing the
+// direction (dx, dy), taken as the MINIMUM along that edge. It is the height
+// a neighbour's column must reach for the two to stay contiguous: a cube
+// fills its whole edge up to its top, a ramp only reaches its top on the high
+// side (it tapers to its toe everywhere else), a wedge/CornerB are full on
+// their two closed sides only, and CornerA/CornerC taper to their bottom on
+// every edge.
+//
+// This is the quantity the filler census and every seal test must use instead
+// of the neighbour's nominal surface height: on a steep slope the neighbour is
+// usually a ramp or a corner whose body at the shared edge sits a whole rise
+// below its surface, and a slot between the two is exactly the exposed
+// underside the in-game report showed.
+modter_edge_reach :: proc(pc: Modter_Piece, dx, dy: int) -> int {
+	top := pc.pbot + pc.rise
+	switch pc.kind {
+	case MT_CUBE:
+		return top
+	case MT_RAMP:
+		// local +X is the high edge; the fall direction is -localX
+		lx, ly := modter_angle_rot(1, 0, pc.angle)
+		if dx == lx && dy == ly {
+			return top
+		}
+		return pc.pbot
+	case MT_WEDGE:
+		lx, ly := modter_angle_rot(1, 0, pc.angle)
+		mx, my := modter_angle_rot(0, 1, pc.angle)
+		if (dx == lx && dy == ly) || (dx == mx && dy == my) {
+			return top
+		}
+		return pc.pbot
+	case MT_CORNER:
+		if pc.variant == MT_CB {
+			// box minus the top -X-Y tetra: the +localX and +localY faces are
+			// the full quads, the other two taper to the bottom
+			lx, ly := modter_angle_rot(1, 0, pc.angle)
+			mx, my := modter_angle_rot(0, 1, pc.angle)
+			if (dx == lx && dy == ly) || (dx == mx && dy == my) {
+				return top
+			}
+		}
+		return pc.pbot
+	}
+	return pc.pbot
+}
+
+// modter_fill_pick returns the tallest FLAT class of `size` whose rise fits in
+// `room` plates and is no taller than one full step: the rung a filler ladder
+// uses when the band under a piece is not a whole step. -1 when nothing fits
+// (the size's quantum is coarser than the room, e.g. a 10-plate band at 64x).
+modter_fill_pick :: proc(size, room: int) -> (cls: int, rise: int) {
+	step := modter_step(size)
+	tbl := modter_pieces(size)
+	cls = -1 // nothing fits unless a class below the room is found
+	for c in 0 ..< 5 {
+		if c == MT_HSTEEP {
+			continue // a steep cube is TALLER than the piece's own band
+		}
+		if tbl.cube[c].ui_name == "" {
+			continue
+		}
+		r := modter_corner_rise(size, c)
+		if r <= 0 || r > room || r > step {
+			continue
+		}
+		if r > rise {
+			cls, rise = c, r
+		}
+	}
+	return cls, rise
+}
+
+// modter_fill_pick_min returns the SMALLEST flat class of `size` — the last
+// resort rung when nothing fits above plate 0.
+modter_fill_pick_min :: proc(size: int) -> (cls: int, rise: int) {
+	tbl := modter_pieces(size)
+	cls, rise = -1, 0
+	for c in 0 ..< 5 {
+		if c == MT_HSTEEP || tbl.cube[c].ui_name == "" {
+			continue
+		}
+		r := modter_corner_rise(size, c)
+		if r <= 0 {
+			continue
+		}
+		if cls < 0 || r < rise {
+			cls, rise = c, r
+		}
+	}
+	return cls, rise
+}
+
+// modter_fill_ladder builds the filler stack under a piece: full-step cubes for
+// as many rungs as the ring needs, then ONE partial class cube closing the last
+// band. `reach` is the LOWEST body height on the piece's ring
+// (modter_edge_reach of the neighbours) — how deep the stack must go.
+//
+// The old rule stacked full-size cubes until the running bottom passed `reach`
+// and clamped a negative bottom to plate 0. That clamp put a full-size cube (up
+// to 160 plates tall at 64x) into the piece's OWN band: two bricks with the same
+// centre, which Blockland silently drops on load. The ladder therefore never
+// rises above the piece's bottom. Full rungs stay at or above plate 0; the last
+// rung is a class cube whose top is contiguous with them, and only when no class
+// fits above the floor does the smallest one sit a little BELOW plate 0 (buried
+// under the map, sealed and non-overlapping — the alternative was the overlap).
+modter_fill_ladder :: proc(size, pbot, reach: int) -> (fillers: int, last: int, ok: bool) {
+	last = -1
+	ok = true
+	step := modter_step(size)
+	if reach == max(int) || reach >= pbot || pbot <= 0 {
+		return 0, -1, true
+	}
+	b := pbot
+	for b - step >= reach && b - step >= 0 {
+		b -= step
+		fillers += 1
+	}
+	if b > reach {
+		cls, rise := modter_fill_pick(size, min(b, step))
+		if cls < 0 {
+			cls, rise = modter_fill_pick_min(size)
+		}
+		if cls >= 0 {
+			last = cls
+			b -= rise
+		}
+	}
+	return fillers, last, b <= reach
+}
+
 // modter_layered_wedges runs the Layered wedge census: caps on convex outer
 // corners (single-pass trigger + open-face chain breaking), returned as a
 // caller-owned array parallel to heights (-1 = cube, else wedge angle).
@@ -327,7 +468,7 @@ modter_full_topkinds :: proc(
 					}
 				}
 			} else if lcount == 2 {
-				// perpendicular pair -> outside diagonal between them
+				// perpendicular lower pair -> the diagonal chamfer: CornerA.
 				ax, ay := lxs[0], lys[0]
 				bx, by := lxs[1], lys[1]
 				if (ax != 0 && by != 0) || (ay != 0 && bx != 0) {
@@ -338,43 +479,36 @@ modter_full_topkinds :: proc(
 					iv1, iok1 := modter_grid_at(heights, w, h, col-dx, row)
 					iv2, iok2 := modter_grid_at(heights, w, h, col, row-dy)
 					inner_ok := (!iok1 || iv1 >= hv) && (!iok2 || iv2 >= hv)
-					// The two outside cardinals must be LEVEL with each
-					// other: that shared level is the CornerA's bottom
-					// plane, so both of its zero-thickness side edges taper
-					// to exactly the neighbours' tops and no slit can open
-					// along either one. (Cardinals that differ stay cubes:
-					// their piece would need a wall on one side, and no
-					// shipped corner expresses that.) The outside diagonal
-					// may sit AT OR BELOW that plane. Equality is the
-					// plateau corner the trigger was calibrated on; below
-					// it is the diagonal plane that dominates smoothed
-					// hillsides — cardinals one step down, the diagonal one
-					// below them, and only the corner point touches the
-					// diagonal cell (a point step, no area; the backing
-					// half's floor seals it). Requiring exact equality here
-					// left the whole (2,2) family as cube tops on every
-					// diagonal slope (~240 cells at smooth 20).
 					av, aok := modter_grid_at(heights, w, h, col+dx, row)
 					bv, bok := modter_grid_at(heights, w, h, col, row+dy)
+					// CornerA is the ONE corner this family places, and only
+					// when its geometry is exact:
+					//
+					//   * the two outside cardinals are LEVEL with each other —
+					//     that shared level is A's bottom plane, so both of its
+					//     zero-thickness open sides taper exactly onto their
+					//     tops and no slit can open along either one;
+					//   * the diagonal sits AT OR BELOW that plane: equality is
+					//     the plateau / convex corner, below it is the descending
+					//     diagonal plane (cardinals one step down, the cell's
+					//     diagonal one below them), which is the common smoothed
+					//     hillside;
+					//   * the rise is an EXACT class: shorter would leave A's
+					//     shelf above the cardinals (its open side over air),
+					//     taller would bury it. No class -> plain cube.
+					//
+					// A's open half-bottom gets its backing cube one step below
+					// (pass 7), and the ring-reach filler ladder (§4.2) seals
+					// what is left. Everything else in this family — a skewed
+					// pair, a drop with no class — stays a cube: a corner placed
+					// on those reads as a lump and cannot be sealed flush (the
+					// in-game "CornerB everywhere, showing up on flat sloped
+					// areas" round).
 					if dok && aok && bok && inner_ok && av == bv && dv <= av {
 						if class := modter_class_for_units(sz, (hv-av)/unit); class >= 0 {
-							// CA owns the convex trigger: its single slope
-							// chamfers the plateau corner down toward the
-							// drop diagonal, which in-game testing found
-							// right for most corners (CC's pyramid read as
-							// the wrong cap there). CA is open-bottom; the
-							// tiler backs it with one cube in the step
-							// below. The wedge stays for classes CA does
-							// not ship (thin air today: every 4x class with
-							// a CA also has a wedge).
 							if pieces.corners[MT_CA][class].ui_name != "" {
 								kind[idx] = MT_CORNER
 								variant[idx] = MT_CA
-								cls[idx] = class
-								angle[idx] = modter_wedge_angle(dx, dy)
-								placed = true
-							} else if pieces.wedge[class].ui_name != "" {
-								kind[idx] = MT_WEDGE
 								cls[idx] = class
 								angle[idx] = modter_wedge_angle(dx, dy)
 								placed = true

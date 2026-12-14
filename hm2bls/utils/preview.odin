@@ -566,6 +566,9 @@ preview_compute :: proc(
 		for pc in src.pieces {
 			pieces_n += 1
 			fillers_n += pc.fillers
+			if pc.fill_last >= 0 {
+				fillers_n += 1 // the partial class cube closing the bottom band
+			}
 			if pc.backing {
 				backing_n += 1
 			}

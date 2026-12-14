@@ -85,7 +85,8 @@ Modter_Piece :: struct {
 	angle:   int,
 	rise:    int, // plates the piece itself is tall
 	pbot:    int, // bottom plate of the piece (= surface - rise)
-	fillers: int, // filler bricks of this size below the piece
+	fillers: int, // full-step filler cubes below the piece
+	fill_last: int, // class of ONE partial filler cube under those (MT_HQ1.., -1 = none)
 	backing: bool, // one cube behind an open-bottom piece (wedge / CA)
 	color:   u8, // colorset index
 }
@@ -358,11 +359,17 @@ modter_base_kinds :: proc(
 		return modter_flat_class_of(sz, step, unit, hv)
 	}
 
-	// --- pass 2: ramp landing + flank toe seal. The landing cell must be a
-	// flat top at the ramp's toe (its zero-area toe edge has to sit on solid
-	// at exactly that level), while a flank only has to be at or above the
-	// toe — a ramp is closed over its whole footprint, so a flank beside a
-	// lower piece is a slope side, not a slit (round 2; see the block below).
+	// --- pass 2: ramp landing + flank toe seal. A ramp's toe edge has zero
+	// area, so what matters at the landing is that the neighbour's SOLID
+	// reaches the toe plane there — not what kind of piece it is. The test is
+	// therefore the neighbour's boundary reach (modter_edge_reach: a cube
+	// reaches its surface, a ramp only its toe, corners their bottom); the
+	// older kind test (cube / CornerB / identical ramp) turned every ramp that
+	// lands on a perpendicular ramp or a corner into a cube, which is a large
+	// part of the "cube steps on slopes" read. A landing that does not reach
+	// the toe is not a hole in itself — the filler ladder below the ramp
+	// reaches the neighbour's body (same reach rule) — but it costs fillers and
+	// reads as a step, so the cell becomes a flat cube instead.
 	for row in 0 ..< h {
 		if modter_tile_cancelled(cancel, row) {
 			return
@@ -377,18 +384,23 @@ modter_base_kinds :: proc(
 			rise := pieces.ramp[cls[idx]].shape_z
 			toe := hv - rise
 			ldx, ldy := modter_ramp_dir(a)
-			lv, lok := at(heights, w, h, col+ldx, row+ldy)
-			_ = lv
 			landing_ok := false
-			if lok {
+			if nv, lok := at(heights, w, h, col+ldx, row+ldy); lok {
 				lidx := (row+ldy)*w + (col+ldx)
-				if kind[lidx] == MT_CUBE {
-					landing_ok = true
-				} else if kind[lidx] == MT_CORNER && variant[lidx] == MT_CB {
-					landing_ok = true
-				} else if kind[lidx] == MT_RAMP && angle[lidx] == a {
-					landing_ok = true
+				nrise := modter_corner_rise(size, cls[lidx])
+				np := Modter_Piece{
+					col   = col + ldx,
+					row   = row + ldy,
+					span  = 1,
+					size  = size,
+					kind  = kind[lidx],
+					class = cls[lidx],
+					variant = variant[lidx],
+					angle = angle[lidx],
+					rise  = nrise,
+					pbot  = nv - nrise,
 				}
+				landing_ok = modter_edge_reach(np, -ldx, -ldy) >= toe
 			}
 			flank_ok := true
 			s1x, s1y, s2x, s2y: int
@@ -599,8 +611,10 @@ modter_tile :: proc(
 		pieces: ^[dynamic]Modter_Piece,
 		owner: []int,
 		w: int,
-		pc: Modter_Piece,
+		pc_in: Modter_Piece,
 	) {
+		pc := pc_in
+		pc.fill_last = -1 // no partial filler until the census says otherwise
 		idx := len(pieces)
 		for dr in 0 ..< pc.span {
 			for dc in 0 ..< pc.span {
@@ -780,8 +794,18 @@ modter_tile :: proc(
 				if toe < 0 {
 					continue // piece bottom would go below plate 0
 				}
-				// Landing ring (the k cells just downhill) must sit at or
-				// above the toe plane, else the toe edge hangs over a slit.
+				// Landing ring (the k cells just downhill) must sit exactly on
+				// the toe plane. `heights[]` holds a cell's surface at its
+				// uphill edge, so a merged block of k cells only fixes the
+				// plane at its own k reference points; the toe is the plane's
+				// k-th step, one cell further. If the terrain does not continue
+				// that step (the landing is higher), the piece would bottom out
+				// BELOW the neighbouring surface — a groove with the brick's
+				// underside showing (the reported "base too low, top lines up"
+				// steep ramp). Reject the merge there; the base pieces, whose
+				// rise is the exact one-cell drop, handle it. A landing lower
+				// than the toe is a second over-dip in the other direction and
+				// is rejected by the same test.
 				land_ok := true
 				for t in 0 ..< k {
 					nc := col + t
@@ -794,7 +818,7 @@ modter_tile :: proc(
 						nc = col + t
 					}
 					if nc < 0 || nc >= w || nr < 0 || nr >= h ||
-						heights[nr*w+nc] < toe {
+						heights[nr*w+nc] != toe {
 						land_ok = false
 						break
 					}
@@ -849,128 +873,15 @@ modter_tile :: proc(
 		}
 	}
 
-	// --- pass 5b: merge uniform DIAGONAL planes into one large CornerA. A 2 x 2
-	// cell block whose four cells are the same diagonal plane — the high cell,
-	// its two orthogonal neighbours one drop below, and the diagonally
-	// opposite cell two drops below — is exactly what a size-2*gran CornerA
-	// spans: rise 2*drop across the block diagonal, its flat open half sitting
-	// on the toe plane (the low cell's height) over a backing cube. This is the
-	// only shipped piece that can express a diagonal plane steeper than the
-	// base size's classes: at gran 4 a 10-plate/cell diagonal is a 4x "no
-	// class" pattern (four cubes), while an 8x CornerA 1/2h (rise 20) covers it.
-	// Larger blocks are NOT valid: the corner's flat half would drop below the
-	// mid cells' surfaces (which are above the toe when k > 2), so the merge is
-	// fixed at span 2.
-	// The piece is open-bottom, so it needs solid below: `pbot >= step` is a
-	// claim-time condition (pass 6.5 would otherwise replace it with a cube),
-	// and the filler/backing census seals it exactly like a base CornerA.
-	if 2 * g <= MODTER_MAX_SIZE {
-		size := 2 * g
-		step := modter_step(size)
-		u := modter_unit(size)
-		for row := 0; row + 2 <= h; row += 2 {
-			if modter_tile_cancelled(cancel, row) {
-				return plan, true
-			}
-			for col := 0; col + 2 <= w; col += 2 {
-				first := row*w + col
-				if owner[first] != 0 {
-					continue
-				}
-				// The four cells must be unclaimed and one colour. Their base
-				// kinds may differ (in a diagonal plane the high cell is a
-				// cube/no-class ramp, the orthogonal neighbours are ramps, the
-				// low cell is a pit/bevel): the plane fit below defines the
-				// surface, and the one CornerA replaces all four pieces.
-				ok := true
-				for dr in 0 ..< 2 {
-					for dc in 0 ..< 2 {
-						i := (row+dr)*w + (col+dc)
-						if owner[i] != 0 || colours[i] != colours[first] {
-							ok = false
-						}
-					}
-				}
-				if !ok {
-					continue
-				}
-				// unique highest cell; the two mid cells one common drop below
-				// it; the diagonal cell two drops below.
-				hi_r, hi_c, hi_n := 0, 0, 0
-				h_hi := heights[first]
-				for dr in 0 ..< 2 {
-					for dc in 0 ..< 2 {
-						hv := heights[(row+dr)*w+(col+dc)]
-						if hv > h_hi {
-							h_hi, hi_r, hi_c, hi_n = hv, dr, dc, 1
-						} else if hv == h_hi {
-							hi_n += 1
-						}
-					}
-				}
-				if hi_n != 1 {
-					continue
-				}
-				drop := 0
-				valid := true
-				low_dr, low_dc := 1 - hi_r, 1 - hi_c
-				for dr in 0 ..< 2 {
-					for dc in 0 ..< 2 {
-						di := dr - hi_r
-						dj := dc - hi_c
-						if di < 0 { di = -di }
-						if dj < 0 { dj = -dj }
-						dist := di + dj
-						diff := h_hi - heights[(row+dr)*w+(col+dc)]
-						if dist == 0 {
-							continue
-						}
-						if dist == 1 {
-							if drop == 0 {
-								drop = diff
-							}
-							if diff != drop || drop <= 0 {
-								valid = false
-							}
-						} else if diff != 2*drop {
-							valid = false
-						}
-					}
-				}
-				if !valid || drop <= 0 {
-					continue
-				}
-				rise := 2 * drop
-				c := modter_class_for_units(size, rise / u)
-				if c < 0 || modter_corner_rise(size, c) != rise ||
-					!modter_corner_avail(size, MT_CA, c) {
-					continue
-				}
-				pbot := h_hi - rise
-				if pbot < step {
-					continue // open bottom would need backing below plate 0
-				}
-				claim(&pieces, owner, w, Modter_Piece{
-					col = col,
-					row = row,
-					span = 2,
-					size = size,
-					kind = MT_CORNER,
-					variant = MT_CA,
-					class = c,
-					angle = modter_wedge_angle(low_dc - hi_c, low_dr - hi_r),
-					rise = rise,
-					pbot = pbot,
-					color = colours[first],
-				})
-				for dr in 0 ..< 2 {
-					for dc in 0 ..< 2 {
-						kind[(row+dr)*w+(col+dc)] = MT_CORNER
-					}
-				}
-			}
-		}
-	}
+	// --- pass 5b (removed): the 2x2 diagonal plane used to merge into one
+	// size-2*gran corner. It read as a lump: on a gran-4 map a 10-plate/cell
+	// diagonal became an 8x brick one full size above the terrain's own cell,
+	// three of them sitting next to 4x chamfers (the "oversized CornerB"
+	// report). The per-cell CornerB trigger (modter_full_topkinds) now covers
+	// every diagonal pattern at the base size, so the plane is expressed by
+	// 1x1 pieces: same surface, four bricks instead of one, and the piece size
+	// matches the map's granularity. Nothing else depended on the merge: the
+	// cells stay unclaimed and pass 6 emits them at the base size.
 
 	// --- pass 6: every still-unclaimed cell keeps its base-size piece.
 	for row in 0 ..< h {
@@ -1009,7 +920,7 @@ modter_tile :: proc(
 	// neighbour's drop, so pbot IS that neighbour's surface and the one-cube
 	// lift keeps it >= step: the guard is not reachable today, but it makes
 	// the invariant local instead of a property of the trigger set, and it
-	// runs before the `eff` census so neighbours see the final kinds.
+	// runs before the filler census so neighbours see the final kinds.
 	for &pc in pieces {
 		open_bottom := pc.kind == MT_WEDGE ||
 			(pc.kind == MT_CORNER && pc.variant == MT_CA)
@@ -1026,26 +937,66 @@ modter_tile :: proc(
 		pc.pbot = top - rise
 	}
 
-	// --- pass 7: filler + backing census. `eff` is each cell's effective top
-	// for sealing purposes: its surface, except corner pieces, whose tops are
-	// partial-footprint — a tall neighbour stopping at a corner's surface would
-	// leave a vertical slit alongside the corner body, so corners count as
-	// their bottom (the rule from the original Full gapfill).
-	eff := make([]int, w * h)
-	defer delete(eff)
-	for i in 0 ..< w * h {
-		eff[i] = heights[i]
-	}
-	for pc in pieces {
-		if pc.kind != MT_CORNER {
-			continue
-		}
-		for dr in 0 ..< pc.span {
-			for dc in 0 ..< pc.span {
-				eff[(pc.row+dr)*w+(pc.col+dc)] = pc.pbot
+	// --- the ring reach a piece has to seal against: the LOWEST body height
+	// around its footprint (modter_edge_reach of each ring neighbour, the
+	// shallower of the two axes on a corner contact). Only that height matters:
+	// the neighbour's nominal surface says nothing about what its body covers at
+	// the shared edge, which is where a slot would show.
+	ring_reach :: proc(
+		pieces: []Modter_Piece,
+		owner: []int,
+		w, h, pi: int,
+	) -> int {
+		pc := pieces[pi]
+		nh := max(int)
+		for dr in -1 ..< pc.span + 1 {
+			for dc in -1 ..< pc.span + 1 {
+				if dr >= 0 && dr < pc.span && dc >= 0 && dc < pc.span {
+					continue
+				}
+				nc, nr := pc.col + dc, pc.row + dr
+				if nc < 0 || nc >= w || nr < 0 || nr >= h {
+					continue
+				}
+				qi := owner[nr*w+nc]
+				if qi == 0 || qi - 1 == pi {
+					continue
+				}
+				q := pieces[qi-1]
+				ddx, ddy := 0, 0
+				if dc < 0 {
+					ddx = 1
+				} else if dc >= pc.span {
+					ddx = -1
+				}
+				if dr < 0 {
+					ddy = 1
+				} else if dr >= pc.span {
+					ddy = -1
+				}
+				v := 0
+				if ddx != 0 && ddy != 0 {
+					v = min(modter_edge_reach(q, ddx, 0), modter_edge_reach(q, 0, ddy))
+				} else {
+					v = modter_edge_reach(q, ddx, ddy)
+				}
+				nh = min(nh, v)
 			}
 		}
+		return nh
 	}
+
+	// --- pass 7: filler + backing census. Each piece's ladder must reach below
+	// every neighbour it shares an edge with, or the two columns leave a slot at
+	// the boundary that you can see into — the exposed underside / red backface
+	// reported on steep slopes. The height that matters is the neighbour's BODY
+	// at the shared edge (modter_edge_reach), never its nominal surface: on a
+	// slope the neighbour is a ramp or a corner whose body at that edge sits a
+	// whole rise below its surface, so sealing to the surface alone stopped the
+	// fillers short (the round-2 relaxation made ramps common enough for this to
+	// show). The rule from the original Full gapfill — corners count as their
+	// bottom — is subsumed: every corner's reach IS its bottom except CornerB's
+	// two full sides.
 	bricks := 0
 	for pi in 0 ..< len(pieces) {
 		if pi % 4096 == 0 && modter_tile_cancelled(cancel, 0) {
@@ -1054,33 +1005,10 @@ modter_tile :: proc(
 		pc := &pieces[pi]
 		step := modter_step(pc.size)
 		if do_gapfill {
-			nh := max(int)
-			for dr in -1 ..< pc.span + 1 {
-				for dc in -1 ..< pc.span + 1 {
-					if dr >= 0 && dr < pc.span && dc >= 0 && dc < pc.span {
-						continue
-					}
-					nc, nr := pc.col + dc, pc.row + dr
-					if nc < 0 || nc >= w || nr < 0 || nr >= h {
-						continue
-					}
-					if v := eff[nr*w+nc]; v < nh {
-						nh = v
-					}
-				}
-			}
-			if nh != max(int) {
-				b := pc.pbot
-				for b > nh {
-					b -= step
-					if b < 0 {
-						b = 0
-					}
-					pc.fillers += 1
-					if b == 0 {
-						break
-					}
-				}
+			nh := ring_reach(pieces[:], owner, w, h, pi)
+			if f, last, ok := modter_fill_ladder(pc.size, pc.pbot, nh); ok {
+				pc.fillers = f
+				pc.fill_last = last
 			}
 		}
 		// Open-bottom pieces (wedges, CA tips) need solid behind them. A
@@ -1089,13 +1017,16 @@ modter_tile :: proc(
 		// bottom. Pass 6.5 guarantees pbot >= step for every such piece, so
 		// the backing never steps below plate 0; the guard restates the rule
 		// (and would drop the backing rather than break it).
-		if pc.fillers == 0 && (pc.kind == MT_WEDGE ||
+		if pc.fillers == 0 && pc.fill_last < 0 && (pc.kind == MT_WEDGE ||
 			(pc.kind == MT_CORNER && pc.variant == MT_CA)) {
 			if pc.pbot >= step {
 				pc.backing = true
 			}
 		}
 		bricks += 1 + pc.fillers
+		if pc.fill_last >= 0 {
+			bricks += 1
+		}
 		if pc.backing {
 			bricks += 1
 		}

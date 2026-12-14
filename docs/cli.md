@@ -29,10 +29,13 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   same `--theme/--size/--seed/--scale/--octaves/--erosion/--sea` knobs as
   `make`). Deterministic; prints fixed/sampled/theme-fill counts. Exit 0 ok,
   1 write/load failure, 2 usage (missing `--out`, unknown theme).
-- `modtercheck` — ModTer Full piece census + coverage proof: 14 synthetic
+- `modtercheck` — ModTer Full piece census + geometry proof: 25 synthetic
   fields x 5 granularities x 2 colour modes x gapfill on/off; asserts
   shipped uiNames, footprint/rise geometry, no overlapping positions, exact
-  coverage, plan == emitted count, determinism; exits 1 on failure.
+  coverage, plan == emitted count, determinism, plus the decoded-solid
+  seam/hole and too-steep checks over every cell boundary and all eight
+  slope orientations, plus the filler-ladder overlap check; exits 1.
+  Cube-pattern and angle censuses are printed for diagnosis.
 - `floracheck [--size N] [--seed N] [--cs S] [--z N]` — flora habitat
   acceptance sweep over all 38 biome ids on generated Make-tab terrain:
   no tree-class asset on waterbed/shore sand, gated land counts equal the
