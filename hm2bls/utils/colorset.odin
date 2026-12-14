@@ -1,6 +1,7 @@
 package utils
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -61,12 +62,24 @@ load_colorset :: proc(path: string, allocator := context.allocator) -> (cs: Colo
 		if !r_ok || !g_ok || !b_ok || !a_ok {
 			continue
 		}
+		// A non-finite component cannot be written as a valid palette value
+		// (it printed as NaN/Inf): skip the line like any other bad entry.
+		if math.is_nan(r) || math.is_nan(g) || math.is_nan(b) || math.is_nan(a) ||
+			math.is_inf(r) || math.is_inf(g) || math.is_inf(b) || math.is_inf(a) {
+			continue
+		}
 		if r > 1 || g > 1 || b > 1 || a > 1 {
 			r /= 255
 			g /= 255
 			b /= 255
 			a /= 255
 		}
+		// The save palette is 0..1 per channel: clamp negatives and residual
+		// out-of-range values instead of emitting them verbatim.
+		r = clamp(r, 0, 1)
+		g = clamp(g, 0, 1)
+		b = clamp(b, 0, 1)
+		a = clamp(a, 0, 1)
 		append(&colors, ColorF{r = r, g = g, b = b, a = a})
 		if len(colors) > 64 {
 			fmt.println("colorset has more than 64 colours:", path)
@@ -169,12 +182,20 @@ load_colorset_groups :: proc(path: string, allocator := context.allocator) -> (g
 		if !r_ok || !g_ok || !b_ok || !a_ok {
 			continue
 		}
+		if math.is_nan(r) || math.is_nan(g) || math.is_nan(b) || math.is_nan(a) ||
+			math.is_inf(r) || math.is_inf(g) || math.is_inf(b) || math.is_inf(a) {
+			continue
+		}
 		if r > 1 || g > 1 || b > 1 || a > 1 {
 			r /= 255
 			g /= 255
 			b /= 255
 			a /= 255
 		}
+		r = clamp(r, 0, 1)
+		g = clamp(g, 0, 1)
+		b = clamp(b, 0, 1)
+		a = clamp(a, 0, 1)
 		append(&colors, ColorF{r = r, g = g, b = b, a = a})
 		counts[len(counts)-1] += 1
 		if len(colors) > 64 {

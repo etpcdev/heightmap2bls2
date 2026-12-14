@@ -99,6 +99,22 @@ mirror_columns :: proc(a: []$T, w, h: int) {
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
+	// Reject nonsensical target dims before touching the resampler: a mixed
+	// negative target size used to reach the image `make` as a negative
+	// slice length and panic (fuzz harness, 2026-12-14). Oversized targets
+	// are refused here too so the guard below never has to allocate first.
+	if p.target_w < 0 || p.target_l < 0 {
+		return fmt.tprintf("invalid target size %dx%d (0 = native)", p.target_w, p.target_l), false
+	}
+	if p.target_w > 0 && p.target_l > 0 &&
+		i64(p.target_w) * i64(p.target_l) > i64(MAX_PIXELS) {
+		return fmt.tprintf(
+			"too big: target %dx%d exceeds the %d column limit",
+			p.target_w,
+			p.target_l,
+			MAX_PIXELS,
+		), false
+	}
 	// --- load heightmap (or take the paint-editor override) ---
 	hm_img: ImageRGBA
 	if p.use_hm_override && p.hm_override.rgba != nil {
@@ -208,6 +224,14 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 
 	is_modter := preset_is_modter(p.preset)
 	is_full := p.preset == .ModTerFull
+	// The print name is emitted as a bare token in the brick line; whitespace
+	// or a quote would split/corrupt the line on load. Reject it cleanly.
+	if is_modter && !print_name_valid(p.print_name) {
+		return fmt.tprintf(
+			"invalid print name '%s': must be one word without quotes or control characters",
+			p.print_name,
+		), false
+	}
 	full_gran := modter_gran_valid(p.modter_gran)
 	full_step := modter_step(full_gran)
 	// Ownership: `indices`/`heights` are always the generation grid (pixels
