@@ -937,8 +937,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			}
 			if lod_on {
 				// LOD group anchored here: one column of large bricks for
-				// the whole kx*ky footprint, top quantised to the tallest
-				// covered cell (error in [0, Step] plates).
+				// the whole kx*ky footprint, top quantised inside Step of
+				// every covered cell and minimal stack sealed above plate 0.
 				if ai := lod_plan.anchor[idx]; ai >= 0 {
 					gr := lod_plan.groups[ai]
 					gx := cell_center(gr.col, pitch_x, gr.kx)
