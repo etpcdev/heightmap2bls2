@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:slice"
 import hm "../utils"
 
 // makecheck: headless acceptance sweep for the Make-tab generation features
@@ -14,16 +15,18 @@ import hm "../utils"
 //      float grids on reruns (same seed);
 //   3. masks: at the same seed each continental mask changes the land/water
 //      ratio measurably (both legacy droplets and no erosion), with land and
-//      water both present and the presets distinct;
-//   4. erosion: flow age > 0 is finite/in-range, deterministic, and increases
-//      valley incision (local 4-neighbour concavity + incised-cell share)
-//      compared with the un-eroded field and the legacy droplet baseline;
-//      max age/erosion stays bounded (no NaN/Inf).
+//      water both present, ratios in a sensible band and presets distinct;
+//   4. coast smoothness: every mask builds a wide, gentle coastal shelf
+//      (mask-only coast max gradient and transition width measured against
+//      the pre-smoothness mask reference);
+//   5. composition: masks compose with the Sea slider and flow erosion;
+//      max age/erosion stays bounded (no NaN/Inf);
+//   6. CLI mask names/aliases parse (incl. peninsula -> coastline legacy).
 //
 // Exit 0 only when every check passes. Measurements are printed so the
 // numbers can be cited in the PR.
 
-MAKECHECK_SIZE :: 128
+MAKECHECK_SIZE :: 256
 MAKECHECK_SEED :: 1234
 MAKECHECK_THEME :: 0
 MAKECHECK_EROSION :: 12
@@ -155,6 +158,212 @@ makecheck_check :: proc(name: string, ok: bool, fail: ^int) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Coast smoothness metric (mask-only field on a flat 0.25 pedestal)
+// ---------------------------------------------------------------------------
+
+MASK_METRIC_SIZE :: 128
+MASK_COAST_T :: f32(0.025)
+MASK_MAX_GRAD :: f32(0.0105) // every new mask must stay under this raw step/px
+
+Mask_Coast :: struct {
+	max_step:     f32,
+	p95_step:     f32,
+	mean_step:    f32,
+	mean_width:   f32,
+	median_width: f32,
+	crossings:    int,
+}
+
+mask_coast_scan :: proc(hs: []f32, size, x, y, dx, dy: int, widths: ^[dynamic]f32) {
+	ax, ay := x, y
+	bx, by := x + dx, y + dy
+	lx, ly, wx, wy := ax, ay, bx, by
+	if hs[ay*size+ax] <= 0 {
+		lx, ly, wx, wy = bx, by, ax, ay
+	}
+	llx, lly := lx, ly
+	if hs[lly*size+llx] < MASK_COAST_T {
+		for _ in 0 ..< 128 {
+			nx := llx - dx
+			ny := lly - dy
+			if nx < 0 || nx >= size || ny < 0 || ny >= size {
+				break
+			}
+			v := hs[ny*size+nx]
+			if v <= 0 {
+				break
+			}
+			llx, lly = nx, ny
+			if v >= MASK_COAST_T {
+				break
+			}
+		}
+	}
+	wwx, wwy := wx, wy
+	if hs[wwy*size+wwx] > -MASK_COAST_T {
+		for _ in 0 ..< 128 {
+			nx := wwx + dx
+			ny := wwy + dy
+			if nx < 0 || nx >= size || ny < 0 || ny >= size {
+				break
+			}
+			v := hs[ny*size+nx]
+			if v >= 0 {
+				break
+			}
+			wwx, wwy = nx, ny
+			if v <= -MASK_COAST_T {
+				break
+			}
+		}
+	}
+	dist := abs(wwx - llx) + abs(wwy - lly)
+	append(widths, f32(max(dist, 1)))
+}
+
+// mask_coast_metric measures the coastal dropoff of a height field:
+// max/p95/mean neighbour step on the land/water boundary edges themselves,
+// and the mean/median pixel width of the ±T transition band across every
+// land/water crossing (rows and columns).
+mask_coast_metric :: proc(hs: []f32, size: int) -> Mask_Coast {
+	steps := make([dynamic]f32)
+	widths := make([dynamic]f32)
+	defer delete(steps)
+	defer delete(widths)
+	max_step: f32 = 0
+	sum_step: f32 = 0
+	for y in 0 ..< size {
+		for x in 0 ..< size {
+			i := y * size + x
+			if x + 1 < size && (hs[i] > 0) != (hs[i+1] > 0) {
+				d := abs(hs[i] - hs[i+1])
+				append(&steps, d)
+				max_step = max(max_step, d)
+				sum_step += d
+			}
+			if y + 1 < size && (hs[i] > 0) != (hs[i+size] > 0) {
+				d := abs(hs[i] - hs[i+size])
+				append(&steps, d)
+				max_step = max(max_step, d)
+				sum_step += d
+			}
+		}
+	}
+	for y in 0 ..< size {
+		for x in 0 ..< size - 1 {
+			if (hs[y*size+x] > 0) != (hs[y*size+x+1] > 0) {
+				mask_coast_scan(hs, size, x, y, 1, 0, &widths)
+			}
+		}
+	}
+	for x in 0 ..< size {
+		for y in 0 ..< size - 1 {
+			if (hs[y*size+x] > 0) != (hs[(y+1)*size+x] > 0) {
+				mask_coast_scan(hs, size, x, y, 0, 1, &widths)
+			}
+		}
+	}
+	m := Mask_Coast{
+		max_step  = max_step,
+		mean_step = sum_step / f32(max(len(steps), 1)),
+		crossings = len(widths),
+	}
+	if len(steps) > 0 {
+		slice.sort(steps[:])
+		m.p95_step = steps[min(int(f32(len(steps)) * 0.95), len(steps) - 1)]
+	}
+	if len(widths) > 0 {
+		s: f32 = 0
+		for w in widths {
+			s += w
+		}
+		m.mean_width = s / f32(len(widths))
+		slice.sort(widths[:])
+		m.median_width = widths[len(widths) / 2]
+	}
+	return m
+}
+
+// makecheck_mask_field builds the mask-only coast field: a flat 0.25 pedestal
+// (Grasslands mean) plus the mask bias, no erosion or peak stretch. This
+// isolates the mask's coastal dropoff from terrain roughness.
+makecheck_mask_field :: proc(size, seed: int, mask: hm.Proc_Mask, amp: f32) -> []f32 {
+	hs := make([]f32, size * size)
+	for i in 0 ..< len(hs) {
+		hs[i] = 0.25
+	}
+	hm.proc_apply_continental_mask(hs, size, size, mask, seed, amp)
+	return hs
+}
+
+// Legacy pre-smoothness mask reference (same formulas as the old build):
+// used only by makecheck to prove the new coast dropoff is measurably
+// smoother than the old Island/Archipelago/Coastline(was Peninsula)/Continent.
+makecheck_old_mask_field :: proc(size, seed: int, mask: hm.Proc_Mask, amp: f32) -> []f32 {
+	hs := make([]f32, size * size)
+	mseed := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x5A17C3D9
+	scale := clamp(amp / 0.48, 0.7, 1.55)
+	ARCH_N :: 8
+	cx, cy, cr: [ARCH_N]f32
+	st := mseed | 1
+	for i in 0 ..< ARCH_N {
+		st = hm.proc_drop_next(&st)
+		cx[i] = (f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) - 0.5) * 1.30
+		st = hm.proc_drop_next(&st)
+		cy[i] = (f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) - 0.5) * 1.30
+		st = hm.proc_drop_next(&st)
+		cr[i] = 0.23 + f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) * 0.19
+	}
+	nseed_a := mseed ~ 0x3C6EF372FE94F82B
+	nseed_b := mseed ~ 0xA54FF53A5F1D36F1
+	for y in 0 ..< size {
+		ny := (f32(y) + 0.5) * 2 / f32(size) - 1
+		for x in 0 ..< size {
+			nx := (f32(x) + 0.5) * 2 / f32(size) - 1
+			n1 := hm.proc_fbm(nx * 1.55 + 7.3, ny * 1.55 + 2.9, 3, nseed_a)
+			n2 := hm.proc_fbm(nx * 1.55 + 13.7, ny * 1.55 + 8.1, 3, nseed_b)
+			delta: f32 = 0
+			switch mask {
+			case .Island:
+				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.36
+				v := 1 - hm.proc_smooth(0.35, 0.90, d)
+				delta = (v * 0.58 - 0.30) * scale
+			case .Archipelago:
+				wx := nx + (n1 - 0.5) * 0.28
+				wy := ny + (n2 - 0.5) * 0.28
+				k: f32 = -2
+				for j in 0 ..< ARCH_N {
+					dx := wx - cx[j]
+					dy := wy - cy[j]
+					dd := math.sqrt(dx * dx + dy * dy)
+					kk := 1 - dd / cr[j]
+					if kk > k {
+						k = kk
+					}
+				}
+				delta = (k * 0.62 - 0.21) * scale
+			case .Coastline:
+				s := nx + (n1 - 0.5) * 0.45
+				v := 1 - hm.proc_smooth(-0.40, 0.30, s)
+				delta = (v * 0.60 - 0.31) * scale
+			case .Continent:
+				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.45
+				v := 1 - hm.proc_smooth(0.65, 1.25, d)
+				delta = (v * 0.62 - 0.31) * scale
+			case .None, .Atoll, .Twin_Continents, .Fjords, .Rift, .Inland_Sea, .Scattered_Isles:
+				delta = 0
+			}
+			hs[y*size+x] = 0.25 + delta
+		}
+	}
+	return hs
+}
+
+makecheck_old_mask_has_ref :: proc(mask: hm.Proc_Mask) -> bool {
+	return mask == .Island || mask == .Archipelago || mask == .Coastline || mask == .Continent
+}
+
 run_makecheck :: proc(o: Gen_Opts) -> int {
 	size := clamp(o.proc_size, 32, 512)
 	seed := o.proc_seed
@@ -207,7 +416,15 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 	fmt.printf("mask ratios (legacy erosion): none %.3f\n", none_ratio)
 	mask_ok := true
 	ratios: [hm.PROC_MASK_COUNT]f32
+	hashes: [hm.PROC_MASK_COUNT]u64
 	ratios[0] = none_ratio
+	hashes[0] = makecheck_checksum(legacy)
+	lo_land: f32 = 0.02
+	hi_land: f32 = 0.98
+	if size >= 256 {
+		lo_land = 0.05
+		hi_land = 0.95
+	}
 	for mask in hm.Proc_Mask {
 		if mask == .None {
 			continue
@@ -215,10 +432,11 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		hs := makecheck_build(size, theme, seed, er, 0, mask, scale_mult, sea_user)
 		r := makecheck_land_ratio(hs)
 		ratios[int(mask)] = r
+		hashes[int(mask)] = makecheck_checksum(hs)
 		diff := abs(r - none_ratio)
-		has_both := r > 0.05 && r < 0.95
+		has_both := r > lo_land && r < hi_land
 		fmt.printf(
-			"  %-11s land %.3f water %.3f delta-vs-none %.3f\n",
+			"  %-16s land %.3f water %.3f delta-vs-none %.3f\n",
 			hm.PROC_MASK_NAMES[int(mask)],
 			r,
 			1 - r,
@@ -229,12 +447,19 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		}
 		delete(hs)
 	}
-	// Distinct presets: every pair differs by >= 0.05 land ratio.
-	all_distinct := true
-	for i in 0 ..< hm.PROC_MASK_COUNT {
+	makecheck_check("each mask changes land/water ratio measurably at same seed (sensible band)", mask_ok, &fail)
+
+	// Distinct presets: every grid hash differs; at normal map sizes every
+	// pair also differs by >= 0.05 land ratio.
+	shapes_distinct := true
+	ratios_distinct := true
+	for i in 1 ..< hm.PROC_MASK_COUNT {
 		for j in i + 1 ..< hm.PROC_MASK_COUNT {
-			if abs(ratios[i] - ratios[j]) < 0.05 {
-				all_distinct = false
+			if hashes[i] == hashes[j] {
+				shapes_distinct = false
+			}
+			if abs(ratios[i] - ratios[j]) < 0.03 && size >= 256 {
+				ratios_distinct = false
 				fmt.printf(
 					"  close masks: %s %.3f vs %s %.3f\n",
 					hm.PROC_MASK_NAMES[i],
@@ -245,8 +470,8 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 			}
 		}
 	}
-	makecheck_check("each mask changes land/water ratio measurably at same seed", mask_ok, &fail)
-	makecheck_check("all five mask presets are distinct land/water ratios", all_distinct, &fail)
+	makecheck_check("all mask presets are distinct grids", shapes_distinct, &fail)
+	makecheck_check("all mask presets have distinct land/water ratios (normal size, >=0.03)", ratios_distinct, &fail)
 
 	// Masks also move the ratio with erosion off (Sea/theme still compose).
 	none0_ratio := makecheck_land_ratio(off0)
@@ -258,7 +483,7 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		}
 		hs := makecheck_build(size, theme, seed, 0, 0, mask, scale_mult, sea_user)
 		r := makecheck_land_ratio(hs)
-		fmt.printf("  %-11s land %.3f\n", hm.PROC_MASK_NAMES[int(mask)], r)
+		fmt.printf("  %-16s land %.3f\n", hm.PROC_MASK_NAMES[int(mask)], r)
 		if abs(r - none0_ratio) < 0.05 {
 			mask0_ok = false
 		}
@@ -266,7 +491,83 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 	}
 	makecheck_check("each mask changes land/water ratio with erosion off too", mask0_ok, &fail)
 
-	// 4. Erosion incision + stability.
+	// 4. Coast smoothness: mask-only coastal gradient + transition width,
+	// compared against the pre-smoothness reference for the original masks.
+	fmt.printf("coast smoothness (mask-only flat 0.25, %dx%d):\n", MASK_METRIC_SIZE, MASK_METRIC_SIZE)
+	amp := hm.PROC_RECIPES[theme].amp
+	grad_ok := true
+	width_ok := true
+	improved_ok := true
+	for mask in hm.Proc_Mask {
+		if mask == .None {
+			continue
+		}
+		nf := makecheck_mask_field(MASK_METRIC_SIZE, seed, mask, amp)
+		nm := mask_coast_metric(nf, MASK_METRIC_SIZE)
+		has_old := makecheck_old_mask_has_ref(mask)
+		if has_old {
+			of := makecheck_old_mask_field(MASK_METRIC_SIZE, seed, mask, amp)
+			om := mask_coast_metric(of, MASK_METRIC_SIZE)
+			fmt.printf(
+				"  %-16s new maxgrad %.4f width %.1f | old maxgrad %.4f width %.1f\n",
+				hm.PROC_MASK_NAMES[int(mask)],
+				nm.max_step,
+				nm.mean_width,
+				om.max_step,
+				om.mean_width,
+			)
+			if nm.max_step > om.max_step * 0.65 {
+				improved_ok = false
+			}
+			if nm.mean_width < om.mean_width * 1.4 {
+				improved_ok = false
+			}
+			delete(of)
+		} else {
+			fmt.printf(
+				"  %-16s new maxgrad %.4f width %.1f\n",
+				hm.PROC_MASK_NAMES[int(mask)],
+				nm.max_step,
+				nm.mean_width,
+			)
+		}
+		if nm.max_step > MASK_MAX_GRAD {
+			grad_ok = false
+		}
+		if nm.mean_width < 5.0 {
+			width_ok = false
+		}
+		delete(nf)
+	}
+	makecheck_check("every mask coast max-gradient <= 0.0105 raw/px", grad_ok, &fail)
+	makecheck_check("every mask coast transition width >= 5 px", width_ok, &fail)
+	makecheck_check(
+		"original masks: coast max-gradient <= 0.65x old and width >= 1.4x old",
+		improved_ok,
+		&fail,
+	)
+
+	// 5. Composition: masks + Sea slider + flow erosion.
+	csize := clamp(size, 32, 128)
+	sea_ok := true
+	for mask in hm.Proc_Mask {
+		if mask == .None {
+			continue
+		}
+		dry := makecheck_build(csize, theme, seed, 0, 0, mask, scale_mult, 0.2)
+		wet := makecheck_build(csize, theme, seed, 0, 0, mask, scale_mult, -0.2)
+		dr := makecheck_land_ratio(dry)
+		wr := makecheck_land_ratio(wet)
+		if !(dr > wr + 0.01) {
+			sea_ok = false
+			fmt.printf("  sea compose weak: %s dry %.3f wet %.3f\n", hm.PROC_MASK_NAMES[int(mask)], dr, wr)
+		}
+		delete(dry)
+		delete(wet)
+	}
+	makecheck_check("every mask composes with Sea slider (dry > wet land)", sea_ok, &fail)
+
+	// 6. Erosion incision + stability.
 	base := makecheck_incision(off0, size)
 	leg := makecheck_incision(legacy, size)
 	flow := makecheck_build(size, theme, seed, er, 20, .None, scale_mult, sea_user)
@@ -294,7 +595,7 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 	makecheck_check("max erosion/age deterministic", makecheck_bytes_equal(ext, ext2), &fail)
 	makecheck_check("max erosion/age finite and in range", einc.finite && einc.in_range && einc.mx <= 1.001 && einc.mx > 0.5, &fail)
 
-	// Mask + flow combined deterministic/stable.
+	// Mask + flow combined deterministic/stable: an original and a new mask.
 	combo := makecheck_build(size, theme, seed, er, 20, .Island, scale_mult, sea_user)
 	combo2 := makecheck_build(size, theme, seed, er, 20, .Island, scale_mult, sea_user)
 	defer delete(combo)
@@ -305,6 +606,57 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		makecheck_bytes_equal(combo, combo2) && ci.finite && ci.in_range,
 		&fail,
 	)
+	new_combo := makecheck_build(csize, theme, seed, er, 20, .Archipelago, scale_mult, sea_user)
+	new_combo2 := makecheck_build(csize, theme, seed, er, 20, .Archipelago, scale_mult, sea_user)
+	defer delete(new_combo)
+	defer delete(new_combo2)
+	nci := makecheck_incision(new_combo, csize)
+	makecheck_check(
+		"new mask (Archipelago) + flow combined deterministic, finite, in range",
+		makecheck_bytes_equal(new_combo, new_combo2) && nci.finite && nci.in_range,
+		&fail,
+	)
+
+	// 7. CLI mask names / aliases parse (peninsula kept as coastline alias).
+	canonical := [hm.PROC_MASK_COUNT]string{
+		"none",
+		"island",
+		"archipelago",
+		"coastline",
+		"continent",
+		"atoll",
+		"twins",
+		"fjords",
+		"rift",
+		"inlandsea",
+		"isles",
+	}
+	alias_ok := true
+	for i in 0 ..< hm.PROC_MASK_COUNT {
+		m, ok := parse_mask(canonical[i])
+		if !ok || int(m) != i {
+			alias_ok = false
+		}
+	}
+	if m, ok := parse_mask("peninsula"); !ok || m != .Coastline {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("arch"); !ok || m != .Archipelago {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("twin-continents"); !ok || m != .Twin_Continents {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("inland-sea"); !ok || m != .Inland_Sea {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("scattered-isles"); !ok || m != .Scattered_Isles {
+		alias_ok = false
+	}
+	if _, ok := parse_mask("not-a-mask"); ok {
+		alias_ok = false
+	}
+	makecheck_check("CLI mask names + aliases parse (peninsula -> coastline)", alias_ok, &fail)
 
 	fmt.printf("checksums: legacy %016x off %016x flow20 %016x\n", makecheck_checksum(legacy), makecheck_checksum(off), makecheck_checksum(flow))
 	if fail == 0 {

@@ -1078,19 +1078,27 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	}
 	y += 30
 
-	// Continental mask presets: two rows (Off/Island/Archipelago, then
-	// Peninsula/Continent), full names where they fit.
+	// Continental mask menu: full 2-column grid of every preset (all names
+	// fit the editor width; 6 rows for 11 entries). Selected slot is accent.
 	draw_label("Mask", r.x + 8, y + 4, col_text_dim)
-	mask_tips := [5]string{
+	mask_tips := [hm.PROC_MASK_COUNT]string{
 		"Continental mask Off: no mask (free fBm landforms).",
-		"Continental mask Island: one central island mass.",
-		"Island chain (archipelago) mask.",
-		"Peninsula mask: land mass jutting from one edge.",
-		"Continent mask: broad landmass across the map.",
+		"Continental mask Island: one central island with a wide coastal shelf.",
+		"Archipelago: evenly spread islands with wide shelves and a balanced land ratio.",
+		"Coastline: land on one side of a wavy shoreline (was Peninsula).",
+		"Continent: large landmass with bays, peninsulas and a river-like inlet.",
+		"Atoll: broad ring island around a central lagoon.",
+		"Twin Continents: two separated landmasses with a sea strait.",
+		"Fjords: large landmass cut by broad sea inlets.",
+		"Rift: a wide sea channel splitting the land in two.",
+		"Inland Sea: outer land ring around a central inland sea.",
+		"Scattered Isles: a dozen smaller islands spread across the map.",
 	}
-	mw1 := (r.w - 72 - 8 - 8) / 3
-	for i in 0 ..< 3 {
-		b := Rect{x = r.x + 72 + i * (mw1 + 4), y = y, w = mw1, h = 24}
+	mw := (r.w - 72 - 8 - 4) / 2
+	for i in 0 ..< hm.PROC_MASK_COUNT {
+		col := i % 2
+		row := i / 2
+		b := Rect{x = r.x + 72 + col * (mw + 4), y = y + row * 26, w = mw, h = 24}
 		bg := col_field_bg
 		fg := col_text_dim
 		if int(app.proc_mask) == i {
@@ -1101,22 +1109,7 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 			app.proc_mask = hm.Proc_Mask(i)
 		}
 	}
-	y += 28
-	mw2 := (r.w - 72 - 8 - 4) / 2
-	for i in 0 ..< 2 {
-		mi := i + 3
-		b := Rect{x = r.x + 72 + i * (mw2 + 4), y = y, w = mw2, h = 24}
-		bg := col_field_bg
-		fg := col_text_dim
-		if int(app.proc_mask) == mi {
-			bg = col_accent
-			fg = col_white
-		}
-		if button(ui, b, hm.PROC_MASK_NAMES[mi], bg, fg, tip = mask_tips[mi]) {
-			app.proc_mask = hm.Proc_Mask(mi)
-		}
-	}
-	y += 30
+	y += ((hm.PROC_MASK_COUNT + 1) / 2) * 26 + 4
 
 	paint_slider_row(ui, "Scale", &app.proc_scale, ID_PROC_SCALE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SCALE_MIN, PROC_SCALE_MAX, 72,
 		tip = "Terrain feature scale 1-8 (larger = broader landforms).")

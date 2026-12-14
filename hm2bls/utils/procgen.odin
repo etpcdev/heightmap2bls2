@@ -527,22 +527,88 @@ proc_erode :: proc(h: []f32, w, height, iters: int) {
 // both the low-frequency coastline warp and the archipelago island layout.
 // ---------------------------------------------------------------------------
 
-PROC_MASK_COUNT :: 5
+PROC_MASK_COUNT :: 11
 
 Proc_Mask :: enum {
 	None,
 	Island,
 	Archipelago,
-	Peninsula,
+	Coastline, // was Peninsula: land on one side of a wavy shoreline
 	Continent,
+	Atoll,
+	Twin_Continents,
+	Fjords,
+	Rift,
+	Inland_Sea,
+	Scattered_Isles,
 }
 
 PROC_MASK_NAMES := [PROC_MASK_COUNT]string{
 	"None",
 	"Island",
 	"Archipelago",
-	"Peninsula",
+	"Coastline",
 	"Continent",
+	"Atoll",
+	"Twin Continents",
+	"Fjords",
+	"Rift",
+	"Inland Sea",
+	"Scattered Isles",
+}
+
+// Common coastal shaping: masks build a signed potential s (coast at s = 0,
+// positive = land, negative = sea) and flow it through a wide soft saturation
+// before adding it to the height field. A linear potential + soft saturation
+// gives a broad, constant-grade coastal shelf instead of the old narrow
+// smoothstep cliff (a near-vertical wall at the waterline).
+PROC_MASK_AMP  :: f32(0.56)
+PROC_MASK_BIAS :: f32(-0.24)
+
+proc_mask_soft :: proc(s: f32) -> f32 {
+	return s / math.sqrt(1 + s * s)
+}
+
+// smooth max/min (small k = blend width) avoid hard creases where shapes meet.
+proc_mask_smax :: proc(a, b, k: f32) -> f32 {
+	d := a - b
+	return 0.5 * (a + b + math.sqrt(d * d + k * k))
+}
+
+proc_mask_smin :: proc(a, b, k: f32) -> f32 {
+	d := a - b
+	return 0.5 * (a + b - math.sqrt(d * d + k * k))
+}
+
+// gentle positive-only lift: the shelf keep its coast grade while the land
+// interior rises a little so islands survive erosion (derivative at 0 is 1,
+// so the coastline itself is unchanged).
+proc_mask_raise :: proc(s, k: f32) -> f32 {
+	if s <= 0 {
+		return s
+	}
+	return s + k * s * s
+}
+
+// anisotropic linear cone (ellipse falloff): 1 at centre, 0 at the ellipse
+// edge, 0 outside. ca/sa orient the long axis. Used for bays/peninsulas/
+// fjord inlets; the linear falloff has the gentlest possible max grade for a
+// given depth and radius.
+proc_mask_cone :: proc(nx, ny, cx, cy, rx, ry, ca, sa: f32) -> f32 {
+	dx := nx - cx
+	dy := ny - cy
+	u := dx * ca + dy * sa
+	v := -dx * sa + dy * ca
+	t2 := (u * u) / (rx * rx) + (v * v) / (ry * ry)
+	if t2 >= 1 {
+		return 0
+	}
+	return 1 - math.sqrt(t2)
+}
+
+proc_mask_rand01 :: proc(st: ^u64) -> f32 {
+	st^ = proc_drop_next(st)
+	return f32((st^ >> 11) & 0xFFFFFF) / f32(1 << 24)
 }
 
 // proc_apply_continental_mask biases hs in place toward one continental
@@ -556,21 +622,93 @@ proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, 
 	}
 	mseed := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x5A17C3D9
 	scale := clamp(amp / 0.48, 0.7, 1.55)
-	// Archipelago island centres + radii: fixed count, seeded layout, order
-	// fixed so the field is deterministic.
-	ARCH_N :: 8
-	cx, cy, cr: [ARCH_N]f32
-	{
-		st := mseed | 1
-		for i in 0 ..< ARCH_N {
-			st = proc_drop_next(&st)
-			cx[i] = (f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) - 0.5) * 1.30
-			st = proc_drop_next(&st)
-			cy[i] = (f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) - 0.5) * 1.30
-			st = proc_drop_next(&st)
-			cr[i] = 0.23 + f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) * 0.19
-		}
+	st := mseed | 1
+
+	// Archipelago: 9 sizeable islands on a jittered 3x3 spread so every seed
+	// is evenly populated (old random placement could clump and leave almost
+	// all water). Radii/shelf widths are seeded; order is fixed.
+	ARCH_N :: 9
+	arch_cx, arch_cy, arch_r, arch_w: [ARCH_N]f32
+	for i in 0 ..< ARCH_N {
+		col := i % 3
+		row := i / 3
+		arch_cx[i] = -0.58 + f32(col) * 0.58 + (proc_mask_rand01(&st) - 0.5) * 0.16
+		arch_cy[i] = -0.58 + f32(row) * 0.58 + (proc_mask_rand01(&st) - 0.5) * 0.16
+		arch_r[i] = 0.16 + proc_mask_rand01(&st) * 0.07
+		arch_w[i] = 0.92 + proc_mask_rand01(&st) * 0.10
 	}
+
+	// Scattered isles: 12 mid-small islands on a jittered 4x3 spread,
+	// distinct from the 9 bigger Archipelago islands.
+	ISLE_N :: 12
+	isle_cx, isle_cy, isle_r, isle_w: [ISLE_N]f32
+	for i in 0 ..< ISLE_N {
+		col := i % 4
+		row := i / 4
+		isle_cx[i] = -0.70 + f32(col) * 0.47 + (proc_mask_rand01(&st) - 0.5) * 0.18
+		isle_cy[i] = -0.66 + f32(row) * 0.66 + (proc_mask_rand01(&st) - 0.5) * 0.18
+		isle_r[i] = 0.085 + proc_mask_rand01(&st) * 0.055
+		isle_w[i] = 0.98 + proc_mask_rand01(&st) * 0.12
+	}
+
+	// Twin continents: two large lobes left/right, slight seeded offset.
+	twin_rot := (proc_mask_rand01(&st) - 0.5) * 0.30
+	twin_off := (proc_mask_rand01(&st) - 0.5) * 0.10
+	twin_sep := 0.61 + proc_mask_rand01(&st) * 0.04
+	twin_ct, twin_st := math.cos(twin_rot), math.sin(twin_rot)
+	twin_cx := [2]f32{-twin_sep * twin_ct - twin_off * twin_st, twin_sep * twin_ct + twin_off * twin_st}
+	twin_cy := [2]f32{-twin_sep * twin_st + twin_off * twin_ct, twin_sep * twin_st - twin_off * twin_ct}
+	twin_r := [2]f32{0.52 + proc_mask_rand01(&st) * 0.04, 0.52 + proc_mask_rand01(&st) * 0.04}
+
+	// Continent features: seeded rotation around a core landmass.
+	MASK_CONT_N :: 2
+	bay_cx, bay_cy, bay_rx, bay_ry, bay_ca, bay_sa, bay_d: [MASK_CONT_N]f32
+	pen_cx, pen_cy, pen_rx, pen_ry, pen_ca, pen_sa, pen_d: [MASK_CONT_N]f32
+	cont_rot := (proc_mask_rand01(&st) - 0.5) * 1.20
+	bay_ang := [MASK_CONT_N]f32{0.65, 3.55}
+	pen_ang := [MASK_CONT_N]f32{2.10, 5.05}
+	for i in 0 ..< MASK_CONT_N {
+		a := bay_ang[i] + cont_rot
+		bay_ca[i], bay_sa[i] = math.cos(a), math.sin(a)
+		bay_cx[i], bay_cy[i] = 0.84 * bay_ca[i], 0.84 * bay_sa[i]
+		bay_rx[i] = 0.72 + proc_mask_rand01(&st) * 0.08
+		bay_ry[i] = 0.68 + proc_mask_rand01(&st) * 0.06
+		bay_d[i] = 0.22 + proc_mask_rand01(&st) * 0.04
+		b := pen_ang[i] + cont_rot
+		pen_ca[i], pen_sa[i] = math.cos(b), math.sin(b)
+		pen_cx[i], pen_cy[i] = 0.92 * pen_ca[i], 0.92 * pen_sa[i]
+		pen_rx[i] = 0.66 + proc_mask_rand01(&st) * 0.08
+		pen_ry[i] = 0.58 + proc_mask_rand01(&st) * 0.05
+		pen_d[i] = 0.26 + proc_mask_rand01(&st) * 0.04
+	}
+	// Long river-like inlet cutting from one coast toward the interior
+	// (wide enough for a gentle shelf rather than a slot canyon).
+	inlet_ang := 1.25 + cont_rot
+	inlet_cx := 0.56 * math.cos(inlet_ang)
+	inlet_cy := 0.56 * math.sin(inlet_ang)
+	inlet_rx: f32 = 0.82
+	inlet_ry: f32 = 0.64
+	inlet_ca, inlet_sa := math.cos(inlet_ang), math.sin(inlet_ang)
+	inlet_d: f32 = 0.23
+
+	// Fjords: 3 broad elongated inlets cutting into a large landmass from
+	// different directions (wide enough for a gentle shelf, still fjord-like).
+	FJ_N :: 3
+	fj_cx, fj_cy, fj_rx, fj_ry, fj_ca, fj_sa: [FJ_N]f32
+	fj_rot := (proc_mask_rand01(&st) - 0.5) * 0.50
+	fj_ang := [FJ_N]f32{0.25, 2.55, 4.70}
+	for i in 0 ..< FJ_N {
+		a := fj_ang[i] + fj_rot
+		fj_ca[i], fj_sa[i] = math.cos(a), math.sin(a)
+		fj_cx[i], fj_cy[i] = 0.74 * fj_ca[i], 0.74 * fj_sa[i]
+		fj_rx[i] = 0.72 + proc_mask_rand01(&st) * 0.08 // long radial axis
+		fj_ry[i] = 0.46 + proc_mask_rand01(&st) * 0.05 // broad across
+	}
+
+	// Rift: a broad curved sea channel splitting a landmass in two.
+	rift_rot := (proc_mask_rand01(&st) - 0.5) * 0.90
+	rift_ca, rift_sa := math.cos(rift_rot), math.sin(rift_rot)
+
 	nseed_a := mseed ~ 0x3C6EF372FE94F82B
 	nseed_b := mseed ~ 0xA54FF53A5F1D36F1
 	inv_w := 2 / f32(w)
@@ -580,39 +718,92 @@ proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, 
 		for x in 0 ..< w {
 			i := y * w + x
 			nx := (f32(x) + 0.5) * inv_w - 1
-			n1 := proc_fbm(nx * 1.55 + 7.3, ny * 1.55 + 2.9, 3, nseed_a)
-			n2 := proc_fbm(nx * 1.55 + 13.7, ny * 1.55 + 8.1, 3, nseed_b)
-			delta := f32(0)
+			// Low-frequency (2 octave) coastline noise only: the old 3-octave
+			// high-frequency warp roughened every coast.
+			n1 := proc_fbm(nx * 0.85 + 7.3, ny * 0.85 + 2.9, 2, nseed_a) - 0.5
+			n2 := proc_fbm(nx * 0.85 + 13.7, ny * 0.85 + 8.1, 2, nseed_b) - 0.5
+			s := f32(0)
 			switch mask {
 			case .None:
 				return
 			case .Island:
-				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.36
-				v := 1 - proc_smooth(0.35, 0.90, d)
-				delta = (v * 0.58 - 0.30) * scale
+				d := math.sqrt(nx * nx + ny * ny) + n1 * 0.28
+				s = proc_mask_raise((0.83 - d) / 1.05, 3.0)
 			case .Archipelago:
-				wx := nx + (n1 - 0.5) * 0.28
-				wy := ny + (n2 - 0.5) * 0.28
-				k := f32(-2)
+				wx := nx + n1 * 0.16
+				wy := ny + n2 * 0.16
+				s = f32(-2)
 				for j in 0 ..< ARCH_N {
-					dx := wx - cx[j]
-					dy := wy - cy[j]
+					dx := wx - arch_cx[j]
+					dy := wy - arch_cy[j]
 					dd := math.sqrt(dx * dx + dy * dy)
-					kk := 1 - dd / cr[j]
-					if kk > k {
-						k = kk
-					}
+					si := (arch_r[j] - dd) / arch_w[j]
+					s = proc_mask_smax(s, si, 0.06)
 				}
-				delta = (k * 0.62 - 0.21) * scale
-			case .Peninsula:
-				s := nx + (n1 - 0.5) * 0.45
-				v := 1 - proc_smooth(-0.40, 0.30, s)
-				delta = (v * 0.60 - 0.31) * scale
+				s = proc_mask_raise(s, 8.0)
+			case .Coastline:
+				line := nx * 0.96 + ny * 0.10 + n1 * 0.50 + n2 * 0.16
+				s = proc_mask_raise((0.16 - line) / 1.15, 2.0)
 			case .Continent:
-				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.45
-				v := 1 - proc_smooth(0.65, 1.25, d)
-				delta = (v * 0.62 - 0.31) * scale
+				x2 := nx * nx
+				y2 := ny * ny
+				d := math.sqrt(math.sqrt(x2 * x2 + y2 * y2)) + n1 * 0.25
+				s = (1.08 - d) / 2.00
+				for j in 0 ..< MASK_CONT_N {
+					s += pen_d[j] * proc_mask_cone(nx, ny, pen_cx[j], pen_cy[j], pen_rx[j], pen_ry[j], pen_ca[j], pen_sa[j])
+					s -= bay_d[j] * proc_mask_cone(nx, ny, bay_cx[j], bay_cy[j], bay_rx[j], bay_ry[j], bay_ca[j], bay_sa[j])
+				}
+				s -= inlet_d * proc_mask_cone(nx, ny, inlet_cx, inlet_cy, inlet_rx, inlet_ry, inlet_ca, inlet_sa)
+				s = proc_mask_raise(s, 8.0)
+			case .Atoll:
+				d := math.sqrt(nx * nx + ny * ny) + n1 * 0.15
+				s = proc_mask_raise(0.10 * (1 - abs(d - 0.45) / 0.090), 20.0)
+			case .Twin_Continents:
+				wx := nx + n1 * 0.20
+				wy := ny + n2 * 0.20
+				s = f32(-2)
+				for j in 0 ..< 2 {
+					dx := wx - twin_cx[j]
+					dy := wy - twin_cy[j]
+					dd := math.sqrt(dx * dx + dy * dy)
+					si := (twin_r[j] - dd) / 0.95
+					s = proc_mask_smax(s, si, 0.08)
+				}
+				s = proc_mask_raise(s, 4.0)
+			case .Fjords:
+				d := math.sqrt(nx * nx + ny * ny) + n1 * 0.28
+				s = (1.125 - d) / 1.22
+				for j in 0 ..< FJ_N {
+					s -= 0.40 * proc_mask_cone(nx, ny, fj_cx[j], fj_cy[j], fj_rx[j], fj_ry[j], fj_ca[j], fj_sa[j])
+				}
+				s = proc_mask_raise(s, 3.0)
+			case .Rift:
+				d := math.sqrt(nx * nx + ny * ny) + n1 * 0.28
+				base := (1.12 - d) / 1.70
+				line := abs(nx * rift_sa - ny * rift_ca + n1 * 0.38)
+				band := max(0, 1 - line / 0.795)
+				s = base - 0.82 * band
+				s = proc_mask_raise(s, 4.0)
+			case .Inland_Sea:
+				d := math.sqrt(nx * nx + ny * ny) + n1 * 0.26
+				outer := (1.06 - d) / 1.15
+				ld := math.sqrt((nx - 0.06) * (nx - 0.06) + (ny + 0.04) * (ny + 0.04)) + n2 * 0.14
+				inner := (ld - 0.43) / 0.85
+				s = proc_mask_raise(proc_mask_smin(outer, inner, 0.10), 12.0)
+			case .Scattered_Isles:
+				wx := nx + n1 * 0.14
+				wy := ny + n2 * 0.14
+				s = f32(-2)
+				for j in 0 ..< ISLE_N {
+					dx := wx - isle_cx[j]
+					dy := wy - isle_cy[j]
+					dd := math.sqrt(dx * dx + dy * dy)
+					si := (isle_r[j] - dd) / isle_w[j]
+					s = proc_mask_smax(s, si, 0.06)
+				}
+				s = proc_mask_raise(s, 18.0)
 			}
+			delta := (PROC_MASK_AMP * proc_mask_soft(s) + PROC_MASK_BIAS) * scale
 			hs[i] += delta
 		}
 	}
