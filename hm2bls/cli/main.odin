@@ -64,6 +64,7 @@ Gen_Opts :: struct {
 	report_json:   bool, // generation report card (JSON)
 	report_html:   bool, // generation report card (HTML)
 	report_path:   string, // report base path ("" = next to save)
+	thumbnail:     bool, // auto thumbnail PNG next to save
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	proc_size:     int,
@@ -127,6 +128,7 @@ default_opts :: proc() -> Gen_Opts {
 		report_json = false,
 		report_html = false,
 		report_path = "",
+		thumbnail = false,
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
@@ -251,6 +253,7 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.report_json = s.report_json
 	o.report_html = s.report_html
 	o.report_path = s.report_path
+	o.thumbnail = s.thumbnail
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -295,6 +298,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		report_json = o.report_json,
 		report_html = o.report_html,
 		report_path = o.report_path,
+		thumbnail = o.thumbnail,
 	}
 }
 
@@ -373,6 +377,7 @@ usage :: proc() {
 	fmt.println("  --report/--no-report (off; write <save>.report.json next to the save)")
 	fmt.println("  --report-html/--no-report-html (off; also write <save>.report.html)")
 	fmt.println("  --report-path PATH (report base path; .json/.html suffix picks that file)")
+	fmt.println("  --thumbnail/--no-thumbnail (off; write <save>.png preview next to the save)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
 	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
 	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
@@ -684,6 +689,10 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.report_html = true
 		case "--no-report-html":
 			o.report_html = false
+		case "--thumbnail":
+			o.thumbnail = true
+		case "--no-thumbnail":
+			o.thumbnail = false
 		case "--perceptual":
 			o.perceptual_colour = true
 		case "--no-perceptual":
@@ -802,6 +811,7 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		report_json = o.report_json,
 		report_html = o.report_html,
 		report_path = o.report_path,
+		thumbnail = o.thumbnail,
 	}
 }
 
@@ -957,6 +967,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		report_json = o.report_json,
 		report_html = o.report_html,
 		report_path = o.report_path,
+		thumbnail = o.thumbnail,
 	}
 	if o.times {
 		p.times = &t

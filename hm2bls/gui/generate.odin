@@ -233,6 +233,7 @@ gen_launch :: proc(app: ^App) {
 		report_json   = app.report_json,
 		report_html   = app.report_html,
 		report_path   = job.report_path,
+		thumbnail     = app.thumbnail,
 		preset        = app.preset,
 		write_owner   = app.write_owner,
 		modter_wedges = app.modter_wedges,

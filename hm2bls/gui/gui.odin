@@ -139,6 +139,7 @@ App :: struct {
 	report_html: bool, // report card HTML next to save
 	report_path: string, // report base path ("" = next to save)
 	report_cursor: int,
+	thumbnail: bool, // auto thumbnail PNG next to save
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
@@ -480,6 +481,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.sign_count = hm.SIGN_COUNT_DEF
 	app.report_json = false
 	app.report_html = false
+	app.thumbnail = false
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
@@ -570,6 +572,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		report_json = app.report_json,
 		report_html = app.report_html,
 		report_path = app.report_path,
+		thumbnail = app.thumbnail,
 		write_owner = app.write_owner,
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
@@ -653,6 +656,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.report_html = s.report_html
 	app.report_path = strings.clone(s.report_path)
 	app.report_cursor = len(app.report_path)
+	app.thumbnail = s.thumbnail
 	app.write_owner = s.write_owner
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour
@@ -1521,6 +1525,8 @@ frame :: proc(app: ^App) {
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (JSON next to save)", &app.report_json)
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Report card (HTML)", &app.report_html)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Auto thumbnail (.png next to save)", &app.thumbnail)
 	row.y += ROW_CHECK
 	if app.report_json || app.report_html {
 		draw_label("Report path (blank = next to save)", row.x, row.y, col_text_dim)

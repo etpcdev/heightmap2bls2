@@ -101,6 +101,8 @@ Settings :: struct {
 	report_json: bool,
 	report_html: bool,
 	report_path: string,
+	// Auto thumbnail: optional PNG next to the save (old files load off).
+	thumbnail: bool,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

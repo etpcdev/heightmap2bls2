@@ -169,6 +169,9 @@ Generate_Params :: struct {
 	report_json:   bool,
 	report_html:   bool,
 	report_path:   string, // explicit base path ("" = next to the save)
+	// Auto thumbnail (utils/thumbnail.odin): optional deterministic PNG next
+	// to the save (map.bls -> map.png). Off = no extra file, bytes unchanged.
+	thumbnail:     bool,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -1256,6 +1259,16 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 
+	// --- optional auto thumbnail next to the save ---
+	thumb_note := ""
+	if p.thumbnail {
+		tp := thumbnail_path(p.out_path, context.temp_allocator)
+		if !thumbnail_write(tp, &cs, heights, indices, gw, gh) {
+			return fmt.tprintf("cannot write thumbnail: %s", tp), false
+		}
+		thumb_note = fmt.tprintf(" (thumbnail %s)", tp)
+	}
+
 	if p.flora {
 		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
 	}
@@ -1268,7 +1281,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1278,5 +1291,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		flora_note,
 		sign_note,
 		report_note,
+		thumb_note,
 	), true
 }
