@@ -1073,11 +1073,15 @@ frame :: proc(app: ^App) {
 	row.y += ROW_TO_LABEL
 	is_modter := hm.preset_is_modter(app.preset)
 	is_full := app.preset == hm.Brick_Preset.ModTerFull
-	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true)
+	// Width/Length/Max height take ANY typed value (0 = Auto): the slider
+	// track is only a display range, and the pipeline guards (MAX_PIXELS,
+	// MAX_BRICKS) name the fix when a value is genuinely too big. Step below
+	// stays clamped to its track.
+	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false)
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true)
+	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false)
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true)
+	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false)
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		if is_full {
