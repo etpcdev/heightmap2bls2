@@ -55,6 +55,12 @@ Gen_Opts :: struct {
 	lod:           bool, // adaptive multi-size LOD (classic presets)
 	budget:        int, // brick-budget autopilot target (0 = off)
 	no_collide_flora: bool, // flora/decor bricks emit collision 0
+	signs:         bool, // print-text signposts
+	sign_print:    string, // sign print texture token
+	sign_count:    int, // landmark sign count
+	sign_at_set:   bool, // --sign-at chosen location
+	sign_at_x:     int,
+	sign_at_y:     int,
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	proc_size:     int,
@@ -109,6 +115,12 @@ default_opts :: proc() -> Gen_Opts {
 		lod = false,
 		budget = 0,
 		no_collide_flora = false,
+		signs = false,
+		sign_print = "Letters/A",
+		sign_count = 3,
+		sign_at_set = false,
+		sign_at_x = 0,
+		sign_at_y = 0,
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
@@ -223,6 +235,13 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.lod = s.lod
 	o.budget = s.budget
 	o.no_collide_flora = s.no_collide_flora
+	o.signs = s.signs
+	if len(s.sign_print) > 0 {
+		o.sign_print = s.sign_print
+	}
+	if s.sign_count > 0 {
+		o.sign_count = clamp(s.sign_count, 1, hm.SIGN_COUNT_MAX)
+	}
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -261,6 +280,9 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		lod = o.lod,
 		budget = o.budget,
 		no_collide_flora = o.no_collide_flora,
+		signs = o.signs,
+		sign_print = o.sign_print,
+		sign_count = o.sign_count,
 	}
 }
 
@@ -332,6 +354,10 @@ usage :: proc() {
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
 	fmt.println("  --no-collide-flora/--collide-flora (off; flora/decor bricks emit collision 0)")
+	fmt.println("  --signs/--no-signs (off; print-text signposts at terrain peaks)")
+	fmt.println("  --sign-print NAME (Letters/A; print token on the 1x1 Print sign board)")
+	fmt.println("  --sign-count N (3; landmark signs, 1..64)")
+	fmt.println("  --sign-at X,Y (optional chosen source-image pixel location; one sign)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
 	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
 	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
@@ -439,6 +465,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
+			a == "--sign-print" || a == "--sign-count" || a == "--sign-at" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--age" ||
 			a == "--mask" || a == "--sea" ||
@@ -518,6 +545,34 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.modter_smooth = n
 		case "--print":
 			o.print_name = val
+		case "--sign-print":
+			o.sign_print = val
+		case "--sign-count":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --sign-count needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 1 || n > hm.SIGN_COUNT_MAX {
+				fmt.printf("error: --sign-count needs 1..%d (got '%s')\n", hm.SIGN_COUNT_MAX, val)
+				return false
+			}
+			o.sign_count = n
+		case "--sign-at":
+			comma := strings.index_byte(val, ',')
+			if comma <= 0 || comma >= len(val) - 1 {
+				fmt.printf("error: --sign-at needs X,Y (got '%s')\n", val)
+				return false
+			}
+			xv, xok := strconv.parse_int(val[:comma])
+			yv, yok := strconv.parse_int(val[comma+1:])
+			if !xok || !yok {
+				fmt.printf("error: --sign-at needs X,Y integers (got '%s')\n", val)
+				return false
+			}
+			o.sign_at_set = true
+			o.sign_at_x = xv
+			o.sign_at_y = yv
 		case "--theme":
 			t, ok := parse_theme(val)
 			if !ok {
@@ -599,6 +654,10 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.no_collide_flora = true
 		case "--collide-flora":
 			o.no_collide_flora = false
+		case "--signs":
+			o.signs = true
+		case "--no-signs":
+			o.signs = false
 		case "--perceptual":
 			o.perceptual_colour = true
 		case "--no-perceptual":
@@ -708,6 +767,12 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		lod = o.lod,
 		budget = o.budget,
 		no_collide_flora = o.no_collide_flora,
+		signs = o.signs,
+		sign_print = o.sign_print,
+		sign_count = o.sign_count,
+		sign_at_set = o.sign_at_set,
+		sign_at_x = o.sign_at_x,
+		sign_at_y = o.sign_at_y,
 	}
 }
 
@@ -854,6 +919,12 @@ run_make :: proc(o: Gen_Opts) -> int {
 		lod = o.lod,
 		budget = o.budget,
 		no_collide_flora = o.no_collide_flora,
+		signs = o.signs,
+		sign_print = o.sign_print,
+		sign_count = o.sign_count,
+		sign_at_set = o.sign_at_set,
+		sign_at_x = o.sign_at_x,
+		sign_at_y = o.sign_at_y,
 	}
 	if o.times {
 		p.times = &t

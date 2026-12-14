@@ -87,9 +87,15 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
-	// Output extras (all default off; old presets load false = legacy
+	// Output extras (all default off; old presets load false/empty = legacy
 	// bytes unchanged). no_collide_flora makes flora/decor bricks collision 0.
 	no_collide_flora: bool,
+	// Print-text signs (utils/signs.odin): the sign print token (default
+	// "Letters/A"), landmark count, and enabled flag. Old files load false /
+	// empty; apply maps empty to the default token and count 0 to 3.
+	signs:      bool,
+	sign_print: string,
+	sign_count: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

@@ -46,6 +46,8 @@ ID_RAMP_R   :: 50 // colour-ramp editor channel boxes
 ID_RAMP_G   :: 51
 ID_RAMP_B   :: 52
 ID_PRESET   :: 22
+ID_SIGN_PRINT :: 23
+ID_SIGN_COUNT :: 24
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
 ID_ARM_PRESET_DEL :: 30
@@ -128,6 +130,10 @@ App :: struct {
 	lod:         bool, // adaptive multi-size LOD (classic presets)
 	budget:      int, // brick-budget autopilot target (0 = off)
 	no_collide_flora: bool, // flora/decor bricks emit collision 0
+	signs:      bool, // print-text signposts
+	sign_print: string, // sign print texture token
+	sign_cursor: int,
+	sign_count: int, // landmark sign count
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
@@ -465,6 +471,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.lod = false
 	app.budget = 0
 	app.no_collide_flora = false
+	app.signs = false
+	app.sign_count = hm.SIGN_COUNT_DEF
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
@@ -487,6 +495,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
+	app.sign_print = strings.clone(hm.SIGN_PRINT_DEF)
+	app.sign_cursor = len(app.sign_print)
 	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
 	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
@@ -511,11 +521,15 @@ settings_free_strings :: proc(app: ^App) {
 	if len(app.print_name) > 0 {
 		delete(app.print_name)
 	}
+	if len(app.sign_print) > 0 {
+		delete(app.sign_print)
+	}
 	app.hm_path = ""
 	app.cm_path = ""
 	app.cs_path = ""
 	app.out_path = ""
 	app.print_name = ""
+	app.sign_print = ""
 }
 
 // app_to_settings snapshots the persisted settings (no clones: marshal
@@ -538,6 +552,9 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		lod = app.lod,
 		budget = app.budget,
 		no_collide_flora = app.no_collide_flora,
+		signs = app.signs,
+		sign_print = app.sign_print,
+		sign_count = app.sign_count,
 		write_owner = app.write_owner,
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
@@ -605,6 +622,18 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.lod = s.lod
 	app.budget = max(s.budget, 0)
 	app.no_collide_flora = s.no_collide_flora
+	app.signs = s.signs
+	if len(s.sign_print) > 0 {
+		app.sign_print = strings.clone(s.sign_print)
+	} else {
+		app.sign_print = strings.clone(hm.SIGN_PRINT_DEF)
+	}
+	app.sign_cursor = len(app.sign_print)
+	if s.sign_count > 0 {
+		app.sign_count = clamp(s.sign_count, 1, hm.SIGN_COUNT_MAX)
+	} else {
+		app.sign_count = hm.SIGN_COUNT_DEF
+	}
 	app.write_owner = s.write_owner
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour
@@ -1451,6 +1480,25 @@ frame :: proc(app: ^App) {
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Baked hillshade (NW light + AO)", &app.hillshade)
 	row.y += ROW_CHECK
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slope tint (green/rock/snow)", &app.slope_tint)
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Signs (print signposts at peaks)", &app.signs)
+	row.y += ROW_CHECK
+	if app.signs {
+		draw_label("Sign print (e.g. Letters/A)", row.x, row.y, col_text_dim)
+		row.y += 18
+		sign_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
+		_ = text_box(&ui, ID_SIGN_PRINT, sign_box, &app.sign_print, &app.sign_cursor)
+		row.y += ROW_BOX_NEXT
+		row.y += 18
+		num_row(&ui, "Sign count (landmarks)", &app.sign_count, ID_SIGN_COUNT, row)
+		if app.sign_count < 1 {
+			app.sign_count = 1
+		}
+		if app.sign_count > hm.SIGN_COUNT_MAX {
+			app.sign_count = hm.SIGN_COUNT_MAX
+		}
+		row.y += ROW_BOX_NEXT
+	}
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---

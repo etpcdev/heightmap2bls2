@@ -154,6 +154,15 @@ Generate_Params :: struct {
 	// collision 0 so players walk through them; terrain bricks stay solid.
 	// Off = legacy output byte-identical.
 	no_collide_flora: bool,
+	// Print-text signs (utils/signs.odin): place brick-built signposts with
+	// the chosen print texture token at terrain peaks, or at one chosen
+	// source-image location. Off = no sign bricks (byte-identical output).
+	signs:         bool,
+	sign_print:    string, // print texture token (default "Letters/A")
+	sign_count:    int, // landmark sign count (default 3; clamped 1..64)
+	sign_at_set:   bool, // chosen location mode (exactly one sign)
+	sign_at_x:     int, // source-image column
+	sign_at_y:     int, // source-image row
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -661,6 +670,23 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			p.print_name,
 		), false
 	}
+	if p.signs {
+		if len(p.sign_print) == 0 || !print_name_valid(p.sign_print) {
+			return fmt.tprintf(
+				"invalid sign print name '%s': must be one word without quotes or control characters",
+				p.sign_print,
+			), false
+		}
+		if p.sign_at_set && (p.sign_at_x < 0 || p.sign_at_y < 0 || p.sign_at_x >= w || p.sign_at_y >= h) {
+			return fmt.tprintf(
+				"invalid sign location (%d,%d): outside the %dx%d grid",
+				p.sign_at_x,
+				p.sign_at_y,
+				w,
+				h,
+			), false
+		}
+	}
 	// --- generation grid ---
 	// Ownership: `indices`/`heights`/`stacks` are always the generation grid
 	// and are freed by the function-scope defer below. The Full tiler
@@ -1042,11 +1068,9 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// Full scatters over the tiler's CELL grid (shape_x = granularity), so the
 	// world rectangle stays pixel-count * 4 studs at every granularity; the
 	// slope mask is the plan's per-cell kind (non-cube = sloped).
-	flora_n := 0
-	flora_viol := 0
-	flora_note := ""
-	if p.flora {
-		sloped: []bool
+	// Shared by flora and print signs (signs skip sloped cells).
+	sloped: []bool
+	if p.flora || p.signs {
 		if is_full {
 			sloped = make([]bool, gw * gh)
 			modter_plan_sloped(&plan, sloped)
@@ -1056,6 +1080,14 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				sloped[i] = wedge_angle[i] >= 0
 			}
 		}
+	}
+	defer if sloped != nil {
+		delete(sloped)
+	}
+	flora_n := 0
+	flora_viol := 0
+	flora_note := ""
+	if p.flora {
 		violations := 0
 		fcell := p.modter_size
 		if is_full {
@@ -1091,7 +1123,44 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 				brick_count,
 			)
 		}
-		delete(sloped)
+	}
+
+	// --- print-text signs (optional; after flora so the save order is stable) ---
+	sign_n := 0
+	if p.signs {
+		scale := 1
+		if is_full {
+			scale = modter_gran_scale(full_gran)
+		}
+		scell := p.modter_size
+		if is_full {
+			scell = full_gran
+		}
+		sshape_x, sshape_z, sis_full := flora_shapes(p.preset, scell)
+		sctx := Sign_Ctx{
+			heights = heights,
+			indices = indices,
+			w = gw,
+			h = gh,
+			src_w = w,
+			src_h = h,
+			cell_scale = scale,
+			shape_x = sshape_x,
+			shape_z = sshape_z,
+			is_full = sis_full,
+			sloped = sloped,
+			cs = &cs,
+			bl_id = p.bl_id,
+			write_owner = p.write_owner,
+			print_name = p.sign_print,
+			count = p.sign_count,
+			at_set = p.sign_at_set,
+			at_x = p.sign_at_x,
+			at_y = p.sign_at_y,
+			no_collide = p.no_collide_flora,
+		}
+		sign_n = signs_emit(&bb, sctx)
+		brick_count += sign_n
 	}
 
 	if gen_cancelled(p) {
@@ -1118,12 +1187,16 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if p.flora {
 		flora_note = fmt.tprintf(" (flora %d, surface violations %d)%s", flora_n, flora_viol, flora_note)
 	}
+	sign_note := ""
+	if p.signs {
+		sign_note = fmt.tprintf(" (signs %d)", sign_n)
+	}
 	lod_note := ""
 	if lod_on && p.budget <= 0 {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1131,5 +1204,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		budget_note,
 		lod_note,
 		flora_note,
+		sign_note,
 	), true
 }
