@@ -52,6 +52,11 @@ Settings :: struct {
 	// output across restarts, so reopening the app and pressing Generate
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
+	// Biome transition blending (P3): secondary theme index and transition
+	// band width percent (0 = off). Appended without bumping
+	// SETTINGS_VERSION: old files load as 0/0 = blend off.
+	biome_sec:   int,
+	biome_blend: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
