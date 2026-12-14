@@ -263,6 +263,21 @@ App :: struct {
 	bm_job:         ^Biome_Job, // worker input/output (owned until finish)
 	bm_thread:      ^thread.Thread, // live paint worker (nil when idle)
 
+	// ModTer Full cave/arch layer (see gui/caves.odin + utils/caves.odin)
+	cave_on:       bool,
+	cave_tool:     Cave_Tool,
+	cave_floor:    int, // plates
+	cave_ceil:     int, // plates
+	cave_arch:     bool,
+	cave_ops:      [dynamic]hm.Cave_Op,
+	cave_undo:     [dynamic][]hm.Cave_Op,
+	cave_redo:     [dynamic][]hm.Cave_Op,
+	cave_seq:      int,
+	cave_painting: bool,
+	cave_last_x:   int,
+	cave_last_y:   int,
+	cave_last_ok:  bool,
+
 	// selection tools (image editing; see select.odin for the contract)
 	sel_h:          Selection, // Height-tab selection + float state
 	sel_c:          Selection, // Colour-tab selection (active source grid)
@@ -425,6 +440,9 @@ new_app :: proc() -> App {
 		height_curve = hm.height_curve_default(),
 		curve_edit = hm.height_curve_default(),
 		curve_sel = 2,
+		cave_tool = .Carve,
+		cave_floor = 20,
+		cave_ceil = 60,
 	}
 	apply_factory_defaults(&app)
 	// One-time import of presets saved next to the binary by older builds.
@@ -475,6 +493,11 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_size = 8
 	app.modter_gran = 4
 	app.modter_smooth = 0
+	app.cave_on = false
+	app.cave_floor = 20
+	app.cave_ceil = 60
+	app.cave_arch = false
+	app.cave_tool = .Carve
 	app.height_curve = hm.height_curve_default()
 	app.pv_shade = true
 	app.proc_mask = .None
@@ -917,6 +940,7 @@ app_free :: proc(app: ^App) {
 	hm.preview_free(&app.pv)
 	curve_modal_abort(app)
 	paint_clear(app)
+	cave_free(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
 	for s in app.paint_undo_h {
@@ -1219,9 +1243,9 @@ frame :: proc(app: ^App) {
 	// yields nothing for control combos).
 	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
-		// Colour = file stack or biome backup by source).
-		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
-		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
+		// Colour = file stack or biome backup by source; Caves = cave ops).
+		undo_op := cave_undo_op if app.paint_target == .Caves else paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
+		redo_op := cave_redo_op if app.paint_target == .Caves else paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
 			if app.bm_busy && app.paint_target == .Colour && app.colour_source == .Biome && !shift {
@@ -1896,7 +1920,7 @@ status_history_poll :: proc(app: ^App) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
+	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d|%t|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -1904,7 +1928,7 @@ preview_key :: proc(app: ^App) -> string {
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint,
-		int(app.gen_colour), app.lod, app.budget)
+		int(app.gen_colour), app.lod, app.budget, app.cave_on, app.cave_seq)
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
