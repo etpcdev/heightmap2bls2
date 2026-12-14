@@ -11,7 +11,7 @@ current width by the editor column instead of resetting it):
   text field + `...` button (NATIVE dialog) + Root shortcut where applicable.
   Missing files/roots get a named first-run hint under the rows.
   Brick preset radios (Default / Mini / MiniTall / ModTer Layered / ModTer Full),
-  ModTer cell/wedge/print controls (Full shows the Granularity row), BL_ID,
+  ModTer cell/wedge/print controls (Full shows Granularity + Smooth rows), BL_ID,
   Width/Length/Max-height sliders with Auto + int-box override, Step,
   checkboxes: ground / gapfill / optimize / owner.
   **Generate** is async: green when ready, grey when preflight fails, red
@@ -29,8 +29,9 @@ current width by the editor column instead of resetting it):
   (Rect/Ellipse/Lasso, copy/cut/paste, float move, feather,
   Replace/Add/Sub/Intersect); Height tools are Raise/Lower/Smudge/Noise/Flat
   (brushes to 3000px, wheel sizes, stroke undo, PNG export); Colour has the
-  28 biome palettes with Scatter/Solid + auto-biome, the Gen colorset row, the
-  Zoom row and the Hmap overlay slider; Make is the procedural generator;
+  28 biome palettes with Scatter/Solid + auto-biome, the Gen colorset row and
+  its preview/editor modal, the Zoom row and the Hmap overlay slider; Make is
+  the procedural generator;
   Flora scatters trees and rocks with a density slider.
   Both Colour canvases zoom (`-` / `+` / Fit / %), shift+wheel at the cursor
   and middle-drag pan; the Hmap slider is view only.

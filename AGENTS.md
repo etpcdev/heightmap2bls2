@@ -91,6 +91,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── generate.odin         ← async Generate worker, overwrite guard, hints
 │   │   ├── help.odin             ← Help modal + status history
 │   │   ├── colorset_gen.odin     ← Colour-tab Gen colorset row
+│   │   ├── colorset_edit.odin    ← 64-slot colorset preview/editor modal
 │   │   ├── select.odin           ← selection + float engine (Rect/Ellipse/Lasso)
 │   │   ├── sel_height.odin       ← selection ops on the height grid
 │   │   ├── sel_colour.odin       ← selection ops on the colour grids
@@ -100,6 +101,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   └── font.odin             ← system monospace lookup + load
 │   ├── cli/main.odin             ← headless driver: gen / make / paint / biomes / colorset
 │   ├── cli/floracheck.odin       ← flora habitat acceptance sweep
+│   ├── cli/modtercheck.odin      ← ModTer Full piece census + coverage proof
 │   ├── asset2bls/                ← procedural props & flora built from bricks
 │   ├── utils/
 │   │   ├── pipeline.odin         ← generate (load/map/emit/write + Gen_Times)
@@ -107,6 +109,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── canvas_view.odin      ← pure canvas screen<->image mapping
 │   │   ├── colorset.odin         ← flat + grouped (DIV columns) parsing
 │   │   ├── colorset_gen.odin     ← generate 55 curated + 9 sampled colours
+│   │   ├── colorset_edit.odin    ← colorset slot edit state + 69-line writer
 │   │   ├── modter_tile.odin      ← ModTer Full multi-size tiler
 │   │   ├── colormap.odin         ← cached nearest-RGBA mapping
 │   │   ├── heights.odin          ← resize_z / clamp_step / ground
@@ -325,7 +328,8 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
 - **ModTer Full is a tiler, not a per-size cube preset** (`utils/modter_tile.odin`):
   1 px = 4 studs at every granularity, the vertical quantum is fixed at 10 plates,
   and Granularity 4..64 is the base cell / minimum footprint; larger bricks are
-  auto-merged wherever the surface is uniform. `--cell` is the Layered cell size
+  auto-merged wherever the surface is uniform. Smoothing (0..20 passes,
+  `modter_smooth`) averages the surface before tiling. `--cell` is the Layered cell size
   and the Full granularity alias. Layered keeps its per-cell step. The coverage
   invariants and piece decode live in `heightmap2bls/MODTER_TILING.md`.
 

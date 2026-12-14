@@ -7,6 +7,12 @@ Revision 2026-12-14 (`scratch/modter-corners`): correction of the open-bottom ba
 band (§4.0), the corner A/B/C assignment from in-game testing (§2, §4), cooperative
 cancellation (§4.1), adjustable smoothing (§3.1) and a permanent piece census (§7.1).
 
+Revision 2026-12-14 (`scratch/modter-corners`, round 2 — the "jaggies" report): the ramp
+flank check is a toe-seal test only (§4), slope planes are fitted from HEIGHTS so a block
+whose base-size drop has no class still merges into a larger ramp (§6), a uniform 2×2
+diagonal plane becomes one CornerA (§6.1), and CornerA's trigger accepts a diagonal one
+step *below* its toe plane (§2, §4).
+
 Sources decoded for this note (no add-on is vendored; the zips in `brickpacks/` are the
 ground truth):
 
@@ -103,12 +109,13 @@ half-bottom needs a cube behind/below it.
 |---|---|---|---|
 | flat (no lower cardinal) | `c` (or fractional `c` by remainder) | same | the flat class only depends on `h mod H` |
 | exactly one lower cardinal, drop = a class | `R` (full) | `R` (that class, `Steep` for 2H) | 45° at 4x |
-| exactly one lower cardinal, drop > shipped class or not a class | `c` | `c` | vertical face; not fixable with any piece |
+| exactly one lower cardinal, drop not a base class, but the cell is on a uniform plane whose block rise is a class of a larger size | `c` alone; merged `R` of size k·G when the plane merges | same | §6; e.g. 20 plates/cell at gran 4 → 8x `Ramp Steep` |
+| exactly one lower cardinal, drop not expressible at any merge size | `c` | `c` | vertical face; no shipped class (e.g. 30 plates/cell at gran 4) |
 | no lower cardinal, one diagonal exactly `d` below, `d` is a class | `CB` | `CB` | pit bevel (closed, no backing) |
 | no lower cardinal, exactly one diagonal lower, `d` is **not** a class | `CC` | `CC` | corner bevel at the tallest class under `d`; the face below the toe is filler. Previously stayed a plain cube (the "corners are cubes" report) |
-| perpendicular lower pair, diagonal at the same toe | `CA` (wedge where CA doesn't ship) | `CA` | convex corner: the single diagonal chamfer. **Open half-bottom → backing cube** |
+| perpendicular lower pair, cardinals level, diagonal at or below that level | `CA` (wedge where CA doesn't ship) | `CA` | convex corner: the single diagonal chamfer; the diagonal plane (cardinals one step down, diagonal one below them) is the common smoothed-hill case. **Open half-bottom → backing cube** |
 | flat-bound pocket with a level far pair + relief | `CA` | `CA` | in-game-verified pocket tip; needs backing |
-| exactly one lower *diagonal* + one lower cardinal (chain) | `c` | `c` | no proven piece: the ramp needs a flat landing and CA's open faces cannot mate |
+| exactly one lower diagonal + one lower cardinal | `R` | `R` | the diagonal touches a corner, not a side, so the ramp's landing and flanks are unaffected |
 | steep cliff (drop ≫ H) | `c` stack + fillers | same | fillers are cubes of the piece size |
 
 **Corner assignment (in-game testing, 2026-12-14):** `CA` owns the convex corner and
@@ -219,11 +226,22 @@ Deterministic: fixed row-major traversal into a scratch buffer, one pass at a ti
 
 ## 4. Piece selection: what stays, what is new
 
-The per-cell autotile of the current build (pass 1 candidates + CA pockets, then the
-ramp landing/flank refine, then the open-face chain breaking) is kept **as is**. It is
-the part that has been verified in game, and it is the part whose "hole-free in this
-context" claim has evidence behind it. Every piece it places is used at every size and
-class it can be placed at, which is what "use all the brick types" means here.
+The per-cell autotile (pass 1 candidates + CA pockets, then the ramp landing/flank
+refine, then the open-face chain breaking) keeps the part verified in game: the landing
+and toe-seal conditions that stop a piece hanging over a slit. Round 2 narrowed two tests
+that were not sealing conditions and so left cube tops on slopes:
+
+* **Flank check.** A ramp is a closed solid over its whole footprint (full bottom at
+  `toe`, triangular flank faces, zero-area toe edge), so the only thing that can open a
+  slit under a flank is the neighbour's top sitting **below** the ramp's toe. The old
+  check also demanded the neighbour be a flat top (cube/CB) or an identical ramp; that
+  kind test is gone (~920 cells became ramps on the 128² gran-4 map at smooth 20).
+* **CornerA trigger.** The two outside cardinals must share one level (the piece's
+  bottom plane) — that is what makes both zero-thickness sides flush — but the outside
+  diagonal may now sit **at or below** that plane. On a diagonal plane (cardinals one
+  step down, diagonal one below them) only the corner point touches the diagonal cell,
+  and the backing half's floor seals it. Cardinals at different levels still stay cubes
+  (the piece would need a wall no shipped corner expresses).
 
 Changed on in-game evidence (2026-12-14): the **convex trigger now places `CA`**, not
 `CC` (user: corner C is the wrong cap for most corners; A and B are right). `CA` is
@@ -269,9 +287,12 @@ What is new:
    replaces `k²` bricks; the surface is unchanged by construction (the piece's top is
    the block's single surface level, and the class is the block-size remainder class so
    its bottom stays on the block's own step grid).
-2. **Multi-size merge of uniform slopes** (see §6) — same idea for ramps, only where the
-   whole block is one plane in one direction.
-3. **Block-aware fillers.** Fillers are emitted at the footprint of the piece above
+2. **Multi-size merge of uniform slopes** (see §6) — same idea for ramps, but fitted
+   from the block's HEIGHTS so a plane whose base-size drop has no class still merges at
+   a size whose class table expresses the block rise.
+3. **2×2 diagonal-plane merge into one CornerA** (see §6.1) — the only shipped piece
+   that expresses a diagonal plane whose base size has no class.
+4. **Block-aware fillers.** Fillers are emitted at the footprint of the piece above
    them (`k·G`), stacked downward in whole steps of that size until they pass the lowest
    surface on the block's ring. A flat 16×16 block therefore costs 1 brick + a handful,
    not 256 + fillers.
@@ -300,19 +321,43 @@ that follow from the "never below plate 0" rule:
 
 ## 6. Slope merging (landed after flat merging)
 
-An aligned `k×k` block merges into one ramp of size `k·G` when all of:
+An aligned `k×k` block of unclaimed cells merges into one ramp of size `k·G` when all of:
 
-* all `k²` cells are `MT_RAMP` with the same angle;
-* their heights depend only on the coordinate along the fall direction and step by the
-  same per-cell drop (a geometric plane, not just "all ramps");
-* the block's required rise `k · drop` is a class of size `k·G`
-  (`16/G ∈ {1,2,3,4}` quarters — true for `G` ≤ 16, which is where it matters);
-* the landing ring (the `k` cells the block drains into) all sit exactly at the toe
-  plane, and the flank ring is at or above the toe (the same conditions the per-cell
-  pass already enforces, evaluated once for the whole edge).
+* every cell is a cube or a ramp (a mixed block is fine: a slope that starts or ends
+  inside the block is still one plane); a corner or wedge cell rejects the block;
+* the block's HEIGHTS are one axis plane: `h(i) = h(0) − drop·u`, `u` the cell's
+  progress downhill, with one strictly positive `drop` for the whole block. The fit
+  derives the fall direction and `drop` from the cells, so a plane whose per-cell drop
+  has no class at the base size still merges at a bigger size;
+* the block's total rise `k · drop` is a class of size `k·G` (`modter_class_for_units`
+  plus an exact rise check), and that size ships the ramp. At gran 4 a 20-plate/cell
+  slope is four cubes, while a 2×2 block is an 8x `Ramp Steep` (rise 40); 30 plates/cell
+  has no class at any size and stays cubes;
+* all cells share one colourset index (a merged brick has one colour — colour-uniform
+  blocks only, same rule as the flat merge);
+* the landing ring (the `k` cells the block drains into) is at or above the toe plane
+  and the flank ring reaches the toe as well (the per-cell conditions, evaluated once
+  for the whole edge).
 
 The geometry scales linearly with the size, so the sealing argument is the per-cell one;
 the risk is bookkeeping, not new geometry.
+
+### 6.1 Diagonal planes: one 2×2 CornerA
+
+A 2×2 block whose heights form a diagonal plane — high cell, its two orthogonal
+neighbours one `drop` below, the diagonal cell two drops below — is exactly a
+size-`2G` CornerA with rise `2·drop`: its slope runs from the block's high corner to
+the toe diagonal, and its flat open half sits on the toe plane (the low cell's height)
+over a backing cube. This is the only shipped piece that expresses a diagonal plane the
+base size cannot: at gran 4 with 10 plates/cell the rise is 20 (`8x CornerA 1/2h`), with
+20 plates/cell it is 40 (`8x CornerA Steep`).
+
+The merge is fixed at span 2. For `k > 2` a corner's flat half would fall below the mid
+cells' surfaces (their plane values are above the toe), so the footprint would hang over
+air; at `k = 2` the low cell's surface *is* the toe, which is what makes it valid.
+Conditions: all four cells unclaimed, one colour, unique highest cell, the class exists
+at `2G`, and `pbot ≥ step(2G)` (the backing cube's bottom must stay at or above plate 0;
+pass 6.5 would otherwise replace the piece with a cube).
 
 ---
 
@@ -347,14 +392,14 @@ their cell's surface, and two runs produce identical plans. Blind spots fail the
 
 ```
 $ odin build hm2bls/cli -out:hm2bls/hm2bls-cli && hm2bls/hm2bls-cli modtercheck
-gran  4: cornerA    56 cornerB   212 cornerC    76 merged  1296 ok
-gran  8: cornerA   128 cornerB   264 cornerC    24 merged  1318 ok
-gran 16: cornerA   140 cornerB   272 cornerC    16 merged  1558 ok
-gran 32: cornerA   132 cornerB    88 cornerC     0 merged  3856 ok
-gran 64: cornerA    68 cornerB    64 cornerC     0 merged     0 ok
+gran  4: cornerA  2152 cornerB   212 cornerC    76 merged  1728 ok
+gran  8: cornerA  2220 cornerB   264 cornerC    24 merged  1748 ok
+gran 16: cornerA  2238 cornerB   272 cornerC    16 merged  2084 ok
+gran 32: cornerA   136 cornerB    88 cornerC     0 merged  3964 ok
+gran 64: cornerA    72 cornerB    64 cornerC     0 merged     0 ok
 
-pieces 190740: cube 177464 ramp 11736 wedge 0 corner 1540 (A 524 B 900 C 116 D 0)
-fillers 12113 backings 460 across 64 variants:
+pieces 186252: cube 166472 ramp 11946 wedge 0 corner 7834 (A 6818 B 900 C 116 D 0)
+fillers 13266 backings 3607 across 65 variants:
 modtercheck: PASSED
 ```
 
@@ -368,20 +413,22 @@ reports 122 duplicate-position failures; on the current tiler it passes in 0.45 
 
 | gran | bricks | cells | notes |
 |---|---|---|---|
-| 4 | 89 968 | 65 536 | 1 px/cell, every drop is a full 4x ramp |
-| 8 | 23 601 | 16 384 | |
-| 16 | 6 001 | 4 096 | |
-| 32 | 1 374 | 1 024 | |
+| 4 | 89 258 | 65 536 | 1 px/cell; plane merges + more CornerA |
+| 8 | 23 582 | 16 384 | |
+| 16 | 6 049 | 4 096 | |
+| 32 | 1 402 | 1 024 | |
 | 64 | 320 | 256 | 5.6 bricks per 1000 |
 
-The corner swap (and the backing cube it requires) costs ~3.5 % more bricks than the
-`CC` build at gran 4 (§4.0: one cube under every unstacked `CA`), and saves nothing
-elsewhere.
+Round 2 rewrote the slope/corner handling and the counts moved less than 1 % at gran 4
+(89 968 → 89 258) despite ~7 300 more CornerA pieces: the flank relax removes cube tops
+without adding bricks, the plane merge removes bricks, and each open-bottom `CA` costs
+one backing cube (§4.0). At gran 8/16/32 the total rises slightly (23 601 → 23 582,
+6 001 → 6 049, 1 374 → 1 402) because more corners are covered at those sizes.
 
 `scripts/savecheck.sh` passes 7/7 on all five (`Linecount` == counted lines, CRLF, 64
 palette lines, 12 fields per brick). Same inputs → byte-identical saves at every
-granularity (`cmp` on two runs: identical, sha256 prefix 022142db…, 8c954919…,
-a7c8db6f…, d575e098…, cca44dab…).
+granularity (`cmp` on two runs: identical, sha256 prefix 141d20105eaf…, 6deb3c548cee…,
+8fa009b7fd46…, 5ff245e7579b…, cca44dab4b71…).
 
 512×512 at gran 4 (265 041 bricks, 16 MB): load 0.02 s, map (incl. tiling) 0.43 s,
 emit 0.57 s, savecheck clean.
@@ -395,25 +442,25 @@ same tiler) and reports the tiler's own counts. Measured against the emitted sav
 smooth 0/4/12:
 
 ```
-  gran  4 smooth  0  actual   89948  estimate   89948  (+0.0%)
-  gran  4 smooth  4  actual   77723  estimate   77723  (+0.0%)
-  gran  4 smooth 12  actual   74308  estimate   74308  (+0.0%)
-  gran  8 smooth  0  actual   23625  estimate   23625  (+0.0%)
-  gran  8 smooth  4  actual   21012  estimate   21012  (+0.0%)
-  gran  8 smooth 12  actual   20246  estimate   20246  (+0.0%)
-  gran 16 smooth  0  actual    6003  estimate    6003  (+0.0%)
-  gran 16 smooth  4  actual    5278  estimate    5278  (+0.0%)
-  gran 16 smooth 12  actual    5187  estimate    5187  (+0.0%)
-  gran 32 smooth  0  actual    1373  estimate    1373  (+0.0%)
-  gran 32 smooth  4  actual    1161  estimate    1161  (+0.0%)
-  gran 32 smooth 12  actual    1021  estimate    1021  (+0.0%)
+  gran  4 smooth  0  actual   89258  estimate   89258  (+0.0%)
+  gran  4 smooth  4  actual   77647  estimate   77647  (+0.0%)
+  gran  4 smooth 12  actual   73682  estimate   73682  (+0.0%)
+  gran  8 smooth  0  actual   23582  estimate   23582  (+0.0%)
+  gran  8 smooth  4  actual   21277  estimate   21277  (+0.0%)
+  gran  8 smooth 12  actual   20421  estimate   20421  (+0.0%)
+  gran 16 smooth  0  actual    6049  estimate    6049  (+0.0%)
+  gran 16 smooth  4  actual    5442  estimate    5442  (+0.0%)
+  gran 16 smooth 12  actual    5362  estimate    5362  (+0.0%)
+  gran 32 smooth  0  actual    1402  estimate    1402  (+0.0%)
+  gran 32 smooth  4  actual    1175  estimate    1175  (+0.0%)
+  gran 32 smooth 12  actual    1020  estimate    1020  (+0.0%)
   gran 64 smooth  0  actual     320  estimate     320  (+0.0%)
   gran 64 smooth  4  actual     256  estimate     256  (+0.0%)
   gran 64 smooth 12  actual     256  estimate     256  (+0.0%)
 ```
 
 Smoothing also shows why it exists: at gran 4, 12 passes cut the brick count by 17 %
-(89 948 → 74 308) with no change to the plate grid.
+(89 258 → 73 682) with no change to the plate grid.
 
 ### 7.4 No regression on the other presets
 
