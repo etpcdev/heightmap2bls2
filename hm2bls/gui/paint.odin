@@ -343,6 +343,11 @@ biome_begin_stroke :: proc(app: ^App) {
 		delete(s)
 	}
 	clear(&app.cm_redo)
+	// Mirror colour scatter/noise needs a per-stroke seed; only drawn while
+	// mirroring is on so the mirror-off random stream is untouched.
+	if app.mirror_on {
+		app.paint_stroke_seed = rand.int_range(0, 1 << 30)
+	}
 }
 
 // biome_scatter_dab replaces pixels in the brush disc with weighted biome
@@ -413,6 +418,14 @@ biome_solid_dab :: proc(app: ^App, cx, cy: int) {
 }
 
 biome_stamp :: proc(app: ^App, px, py: int) {
+	if img_brush_active(app) {
+		img_brush_stamp(app, px, py)
+		return
+	}
+	if app.mirror_on {
+		biome_stamp_mirror(app, px, py)
+		return
+	}
 	if app.biome_mode == .Solid {
 		biome_solid_dab(app, px, py)
 	} else {
@@ -425,8 +438,15 @@ biome_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
+	first := 0
+	if img_brush_active(app) {
+		step = max(1, app.paint_size / 2)
+		if dist > 0 {
+			first = 1 // click already stamped the start cell
+		}
+	}
 	n := max(1, int(dist / f64(step)))
-	for i in 0 ..= n {
+	for i in first ..= n {
 		t := f64(i) / f64(n)
 		biome_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
@@ -530,7 +550,8 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.cm_last_ok = true
 		biome_stamp(app, px, py)
 		sp := paint_brush_span(app)
-		biome_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
+		x0, y0, x1, y1 := hm.mirror_expand_bbox(app.cm_img.width, app.cm_img.height, app.mirror_axis, app.mirror_on, px - sp, py - sp, px + sp, py + sp)
+		biome_reupload_rect(app, x0, y0, x1, y1)
 	} else if ui.mouse_down && app.cm_painting && valid {
 		lx, ly := app.cm_last_x, app.cm_last_y
 		if !(app.cm_last_ok && px == lx && py == ly) {
@@ -544,7 +565,8 @@ biome_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			app.cm_last_y = py
 			app.cm_last_ok = true
 			sp := paint_brush_span(app)
-			biome_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			x0, y0, x1, y1 := hm.mirror_expand_bbox(app.cm_img.width, app.cm_img.height, app.mirror_axis, app.mirror_on, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			biome_reupload_rect(app, x0, y0, x1, y1)
 		}
 	} else if ui.mouse_down && app.cm_painting && !valid {
 		// dragged off the image: keep the stroke open, resume on re-entry
@@ -1604,6 +1626,18 @@ flat_dab :: proc(app: ^App, cx, cy: int) {
 // paint_stamp applies one dab of the active tool; paint_stamp_segment
 // interpolates along a drag vector for solid lines at speed.
 paint_stamp :: proc(app: ^App, px, py: int) {
+	if img_brush_active(app) && app.paint_target == .Height {
+		img_brush_stamp(app, px, py)
+		return
+	}
+	if app.stamp_on {
+		height_stamp_at(app, px, py)
+		return
+	}
+	if app.mirror_on {
+		paint_stamp_mirror(app, px, py)
+		return
+	}
 	if app.paint_mode == .Smudge {
 		smudge_dab(app, px, py)
 	} else if app.paint_mode == .Noise {
@@ -1620,8 +1654,15 @@ paint_stamp_segment :: proc(app: ^App, x0, y0, x1, y1: int) {
 	dy := y1 - y0
 	dist := math.sqrt(f64(dx * dx + dy * dy))
 	step := max(1, app.paint_size / 3)
+	first := 0
+	if app.stamp_on || (img_brush_active(app) && app.paint_target == .Height) {
+		step = max(1, app.paint_size / 2)
+		if dist > 0 {
+			first = 1 // click already stamped the start cell
+		}
+	}
 	n := max(1, int(dist / f64(step)))
-	for i in 0 ..= n {
+	for i in first ..= n {
 		t := f64(i) / f64(n)
 		paint_stamp(app, x0 + int(math.round(f64(dx) * t)), y0 + int(math.round(f64(dy) * t)))
 	}
@@ -1747,7 +1788,11 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if app.paint_size < PAINT_SIZE_MIN {
 		return
 	}
-	if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
+	if app.stamp_on {
+		if app.paint_strength < PAINT_STR_MIN {
+			return
+		}
+	} else if app.paint_mode != .Flat && app.paint_strength < PAINT_STR_MIN {
 		return
 	}
 	inner := paint_canvas_inner(r)
@@ -1767,7 +1812,8 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 		app.paint_last_ok = true
 		paint_stamp(app, px, py)
 		sp := paint_brush_span(app)
-		paint_reupload_rect(app, px - sp, py - sp, px + sp, py + sp)
+		x0, y0, x1, y1 := hm.mirror_expand_bbox(app.hm_img.width, app.hm_img.height, app.mirror_axis, app.mirror_on, px - sp, py - sp, px + sp, py + sp)
+		paint_reupload_rect(app, x0, y0, x1, y1)
 	} else if ui.mouse_down && app.painting && valid {
 		lx, ly := app.paint_last_x, app.paint_last_y
 		if !(app.paint_last_ok && px == lx && py == ly) {
@@ -1781,7 +1827,8 @@ paint_handle :: proc(ui: ^UI, app: ^App, r: Rect) {
 			app.paint_last_y = py
 			app.paint_last_ok = true
 			sp := paint_brush_span(app)
-			paint_reupload_rect(app, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			x0, y0, x1, y1 := hm.mirror_expand_bbox(app.hm_img.width, app.hm_img.height, app.mirror_axis, app.mirror_on, min(lx, px) - sp, min(ly, py) - sp, max(lx, px) + sp, max(ly, py) + sp)
+			paint_reupload_rect(app, x0, y0, x1, y1)
 		}
 	} else if ui.mouse_down && app.painting && !valid {
 		// dragged off the image: keep the stroke open, resume on re-entry
@@ -1883,6 +1930,10 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
+	if img_brush_active(app) && app.paint_target == .Height {
+		draw_image_brush_overlay(&app.hm_img, r, app.cv_hm, &app.img_brush_img, px, py, app.paint_size, app.mirror_on, app.mirror_axis)
+		return
+	}
 	cx := ox + (f32(px) + 0.5) * scale
 	cy := oy + (f32(py) + 0.5) * scale
 	rad := f32(max(1, app.paint_size)) * scale
@@ -1890,6 +1941,9 @@ paint_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 		rad = 3
 	}
 	canvas_brush_ring(cx, cy, rad, col_accent_hover)
+	if app.mirror_on {
+		canvas_mirror_rings(&app.hm_img, r, app.cv_hm, app.mirror_axis, px, py, rad, col_accent_hover)
+	}
 }
 
 // bm_canvas draws the generated biome layer (view-only: regenerations
@@ -1952,6 +2006,10 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 	if !valid || !point_in(ui.mouse_pos, inner) {
 		return
 	}
+	if img_brush_active(app) {
+		draw_image_brush_overlay(&app.cm_img, r, app.cv_cm, &app.img_brush_img, px, py, app.paint_size, app.mirror_on, app.mirror_axis)
+		return
+	}
 	cx := ox + (f32(px) + 0.5) * scale
 	cy := oy + (f32(py) + 0.5) * scale
 	rad := f32(max(1, app.paint_size)) * scale
@@ -1959,6 +2017,9 @@ biome_cursor_overlay :: proc(ui: ^UI, app: ^App, r: Rect) {
 		rad = 3
 	}
 	canvas_brush_ring(cx, cy, rad, col_accent_hover)
+	if app.mirror_on {
+		canvas_mirror_rings(&app.cm_img, r, app.cv_cm, app.mirror_axis, px, py, rad, col_accent_hover)
+	}
 }
 
 // biome_grid draws a 2-column button grid for biomes [lo, hi). Returns the
@@ -2872,11 +2933,14 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			}
 		}
 		y += 30
+		y = draw_stamp_row(ui, app, r, y)
 
 		if app.paint_mode == .Flat {
 			paint_slider_row(ui, "Altitude", &app.paint_flat, ID_PAINT_FLAT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PAINT_FLAT_MIN, PAINT_FLAT_MAX, 84)
 			y += 30
 		}
+		y = draw_mirror_row(ui, app, r, y)
+		y = draw_image_brush_row(ui, app, r, y)
 
 		if button(ui, Rect{x = r.x + 8, y = y, w = 80, h = 24}, "Undo", col_field_bg, col_text) {
 			if !paint_undo_op(app) {
@@ -2902,7 +2966,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 			draw_label("*edited", r.x + 218, y + 4, col_warn)
 		}
 		y += 30
-		if app.paint_mode == .Flat {
+		if img_brush_active(app) {
+			draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+		} else if app.stamp_on {
+			draw_label("stamp: Size=radius, Str=height, drag places", r.x + 8, y, col_text_dim)
+		} else if app.paint_mode == .Flat {
 			draw_label("drag to paint - wheel: size, alt+wheel: alt", r.x + 8, y, col_text_dim)
 		} else {
 			draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
@@ -3034,6 +3102,8 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 	}
 
 	// --- File view: Scatter/Solid brush on the loaded colormap --------
+	y = draw_mirror_row(ui, app, r, y)
+	y = draw_image_brush_row(ui, app, r, y)
 	bmode_names := [2]string{"Scatter", "Solid"}
 	for i in 0 ..< 2 {
 		b := Rect{x = r.x + 8 + i * 88, y = y, w = 84, h = 24}
@@ -3076,7 +3146,11 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		draw_label("*edited", r.x + 298, y + 4, col_warn)
 	}
 	y += 30
-	draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	if img_brush_active(app) {
+		draw_label("image stamp: Size=footprint, wheel=size", r.x + 8, y, col_text_dim)
+	} else {
+		draw_label("drag to paint - wheel: size, ctrl+wheel: str", r.x + 8, y, col_text_dim)
+	}
 	y += 20
 	draw_label("sel: X cut C copy V paste Enter stamp D none A all" if app.sel_c.armed else "", r.x + 8, y, col_text_dim)
 	y += 20

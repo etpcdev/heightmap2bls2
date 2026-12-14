@@ -215,6 +215,18 @@ App :: struct {
 	paint_redo:     [dynamic][]u8,
 	paint_undo_h:   [dynamic][]u16, // paired h16 snapshots (nil entry = no h16)
 	paint_redo_h:   [dynamic][]u16,
+	// P3 editor tools (mirror / image brush / terrain stamps; primitives
+	// live in utils/mirror.odin, utils/image_brush.odin,
+	// utils/stamp_shapes.odin; see gui/paint_mirror.odin + paint_tools.odin)
+	mirror_on:        bool, // symmetry painting (default off = old path)
+	mirror_axis:      hm.Mirror_Axis,
+	stamp_on:         bool, // height stamp mode active (Height tab)
+	stamp_shape:      hm.Stamp_Shape,
+	img_brush_path:   string, // typed/browsed image path (heap when edited)
+	img_brush_cursor: int,
+	img_brush_img:    hm.ImageRGBA, // loaded stamp source (h16 kept if present)
+	img_brush_loaded: bool,
+	img_brush_on:     bool, // use image as the active brush/stamp
 
 	// biome brush (colormap strokes; see paint.odin + utils/biome.odin)
 	paint_target:   Paint_Target, // Height / Colour / Make / Flora tab in the editor
@@ -368,6 +380,10 @@ new_app :: proc() -> App {
 		paint_strength = 10,
 		paint_flat = 128,
 		brush_shape = .Disc,
+		mirror_on = false,
+		mirror_axis = .Vertical,
+		stamp_on = false,
+		stamp_shape = .Crater,
 		proc_seed = 1234,
 		proc_size = 512,
 		proc_scale = 1,
@@ -885,6 +901,18 @@ app_free :: proc(app: ^App) {
 	}
 	delete(app.ow_path)
 	delete(app.gen_wrote_path)
+	// P3 editor tool state: brush image + typed path.
+	if app.img_brush_img.rgba != nil {
+		delete(app.img_brush_img.rgba)
+	}
+	if app.img_brush_img.h16 != nil {
+		delete(app.img_brush_img.h16)
+	}
+	app.img_brush_img = {}
+	if len(app.img_brush_path) > 0 {
+		delete(app.img_brush_path)
+		app.img_brush_path = ""
+	}
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }

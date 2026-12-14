@@ -293,6 +293,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
 	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
+	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
@@ -1071,6 +1072,9 @@ main :: proc() {
 	case "curvecheck":
 		// Height curve proofs (see curvecheck.odin). No options.
 		os.exit(run_curvecheck())
+	case "editorcheck":
+		// P3 editor tool proofs: mirror math, image stamp, terrain stamps.
+		os.exit(run_editorcheck())
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {
