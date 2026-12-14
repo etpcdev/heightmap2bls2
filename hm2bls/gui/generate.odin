@@ -162,7 +162,7 @@ can_generate :: proc(app: ^App) -> bool {
 	}
 	w := app.target_w if app.target_w > 0 else app.hm_img.width
 	h := app.target_l if app.target_l > 0 else app.hm_img.height
-	if w <= 0 || h <= 0 || w * h > hm.MAX_PIXELS {
+	if w <= 0 || h <= 0 || (w * h > hm.MAX_PIXELS && (app.budget <= 0 || app.preset == .ModTerFull)) {
 		return false
 	}
 	if !app.pv_busy && app.pv_built_key == app.pv_key && app.pv.est_bricks > hm.MAX_BRICKS {
@@ -220,6 +220,8 @@ gen_launch :: proc(app: ^App) {
 		do_ground     = app.ground,
 		do_gapfill    = app.gapfill,
 		do_optimize   = app.optimize,
+		lod           = app.lod,
+		budget        = app.budget,
 		preset        = app.preset,
 		write_owner   = app.write_owner,
 		modter_wedges = app.modter_wedges,

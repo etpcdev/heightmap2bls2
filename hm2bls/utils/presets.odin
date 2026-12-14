@@ -74,6 +74,14 @@ Settings :: struct {
 	// without bumping SETTINGS_VERSION: old files load as 0 = File, the
 	// classic behaviour. Out-of-range values are clamped to File on apply.
 	colour_source: int,
+	// Adaptive multi-size LOD for classic presets (large bricks on uniform
+	// footprints, small on detail, chosen per region). Appended without a
+	// SETTINGS_VERSION bump: old files load with LOD off (byte-identical
+	// output). See utils/lod.odin.
+	lod:           bool,
+	// Brick-budget autopilot target brick count (0 = off). Appended the same
+	// way: old files load 0 = off. See utils/budget.odin.
+	budget:        int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,
