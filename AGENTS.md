@@ -111,6 +111,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── colorset_gen.odin     ← generate 55 curated + 9 sampled colours
 │   │   ├── colorset_edit.odin    ← colorset slot edit state + 69-line writer
 │   │   ├── modter_tile.odin      ← ModTer Full multi-size tiler
+│   │   ├── modter_geom.odin      ← decoded piece solids, seam/hole + too-steep proof
 │   │   ├── colormap.odin         ← cached nearest-RGBA mapping
 │   │   ├── heights.odin          ← resize_z / clamp_step / ground
 │   │   ├── heightmap.odin        ← heightmap_from_image_rgba (R/255)
@@ -330,15 +331,17 @@ Brick files (JSON) — keep the reference schema (or hardcode both presets):
   and Granularity 4..64 is the base cell / minimum footprint; larger bricks are
   auto-merged wherever the surface is uniform. Smoothing (0..20 passes,
   `modter_smooth`) averages the surface before tiling. `--cell` is the Layered cell size
-  and the Full granularity alias. Layered keeps its per-cell step. The coverage
-  invariants and piece decode live in `heightmap2bls/MODTER_TILING.md`.
+  and the Full granularity alias. Layered keeps its per-cell step. Corners are
+  base-size only (no corner merging): CornerA on exact diagonal/convex geometry,
+  CornerB on pits/notches, skewed pairs stay cubes. The coverage invariants and
+  piece decode live in `heightmap2bls/MODTER_TILING.md`.
 
 ## 9. Code map (current state — the §3 tree is authoritative)
 
 - Conversion logic is GUI-independent pure `utils` procs (pipeline,
   preview, colorset, colorset_gen, colormap, canvas_view, heights,
-  heightmap, bricks, bls_writer, modter_tile, biome, procgen, flora,
-  habitat, paths, png16, presets), so it is smoke-tested
+  heightmap, bricks, bls_writer, modter_tile, modter_geom, biome, procgen,
+  flora, habitat, paths, png16, presets), so it is smoke-tested
   headlessly through the CLI. `asset2bls/` is the brick-built prop/flora
   library used by the Flora post-process; it has no GUI or pipeline deps.
 - GUI state lives in `gui.App`; settings round-trip through
