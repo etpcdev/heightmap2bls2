@@ -28,7 +28,7 @@ after the pipeline's X mirror):
 - **Exact brick lines + count**: the returned `bricks` string is real
   `brick_line` output (same uiName/positions/z/angle/colorIndex/print/OWNER)
   and `brick_count` is the exact emitted count for the region (terrain +
-  cave shell; no flora/signs). The result also carries a `Preview` display
+  cave shell; no flora). The result also carries a `Preview` display
   grid (target-region heights/colors/raw, crop bounds/grid, `precise=true`,
   cave boxes, water plane, pitch) for the existing voxel mesh builder.
 
@@ -117,7 +117,7 @@ hm2bls-cli crop --hm H [--cm C | --colour-source biome|material] --cs S \
 Writes a valid `.bls` (same header/description/64-line palette) containing
 only the crop's bricks and prints the exact count + snapped region/grid.
 `--times` prints stage timings. Output extras (`--report*`, `--thumbnail`)
-are accepted but not written by `crop`; flora and print `--signs` are not
+are accepted but not written by `crop`; flora is not
 part of the crop (terrain + cave shell only).
 
 ## Integration note for rivers/lakes
@@ -182,7 +182,7 @@ Test inputs: procedural 64×64, 256×256 and non-square 60×40 maps
 
 ## Known gaps / follow-ups
 
-- Flora and print signs are not included in the crop (terrain + cave shell
+- Flora is not included in the crop (terrain + cave shell
   only): both are globally placed and their streams depend on the whole map;
   the header says `no flora`. Output extras (report/thumbnail) are ignored by
   `crop`.

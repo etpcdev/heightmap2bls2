@@ -145,10 +145,8 @@ default-off toggle and must leave the current output byte-identical when off.
   use the largest available brick on flats and the small brick on detail,
   chosen per region. Acceptance: ≥30% fewer bricks than optimize on a test
   map at equal step error.
-- [x] **Playability pass** — shipped 2026-12-14: climb limit, shore-to-peak stair route carve, cliff report, preview==save (playcheck 25 maps): (L): compute climb slope, emit ramp/stair
-  alternatives on faces above the player's step limit, and flag unclimbable
-  cliffs. Acceptance: a shore-to-peak walking route exists on every swept
-  map; off = byte-identical.
+- **Removed after user feedback (2026-12-14):** Playability / stair-route pass
+  (tried in wave3; removed because the carved stair routes did not look good).
 - [x] **Dither + perceptual colour** — shipped 2026-12-14: CIELAB nearest + 64x64 blue-noise dither, both default off: (S): optional ordered/blue-noise dither
   between the two nearest slots and CIELAB distance in the mapping.
   Acceptance: same grid/seed byte-identical; a gradient swatch shows more
@@ -202,13 +200,12 @@ default-off toggle and must leave the current output byte-identical when off.
 - [x] **Add-on dependency check** — shipped 2026-12-14: preset pack mapping, root/Add-Ons detection, preflight/Help warning + addoncheck selftest: (S): read the Blockland `Add-Ons/` folder
   and warn when the chosen preset's pack is missing. Acceptance: Mini without
   its pack warns before Generate; nothing changes when the pack is present.
-- [x] **Print-text signs** — shipped 2026-12-14: peak/chosen-location signposts with chosen print token: (S): place brick-built signposts with the chosen
-  print texture at landmarks. Acceptance: the print field renders text on the
-  sign bricks in-game.
+- **Removed after user feedback (2026-12-14):** Print-text signs (tried in
+  wave3; removed per user request).
 - [x] **Non-collidable decor layer** — shipped 2026-12-14: flora/sign decor collision 0 toggle; terrain solid: (S): flora/decor bricks emit collision 0
   so players walk through them. Acceptance: terrain and movement unchanged;
   decor no longer blocks.
-- [x] **Generation report card** — shipped 2026-12-14: optional JSON/HTML report with exact counts/timings/size: (S): optional JSON/HTML report of bricks by
+- [x] **Generation report card** — shipped 2026-12-14: optional JSON/HTML report with exact counts/timings/size; GUI toggles live under Help -> Debug: (S): optional JSON/HTML report of bricks by
   colour, height histogram, biome coverage, timings and file size.
   Acceptance: report counts match the generated save exactly.
 - [x] **Fuzz/property harness** — shipped 2026-12-14: hm2bls-cli fuzz, 14.5k+ cases; found four hardening bugs: (S): random settings/grids must produce a
@@ -274,6 +271,8 @@ default-off toggle and must leave the current output byte-identical when off.
 ## Explicitly dropped (do not re-propose)
 
 - **Baked hillshade + slope tint**: tried in wave 2; removed 2026-12-14 after in-game feedback (did not look good).
+- **Playability/stair-route pass**: tried in wave 3; removed 2026-12-14 after user feedback.
+- **Print-text signs**: tried in wave 3; removed 2026-12-14 per user request.
 - **Batch export profiles**: superseded by JSON presets (named,
   dropdown, session restore) — a queue runner would duplicate them.
 - **Autosuggest/increment map names**: hotloading in-game requires

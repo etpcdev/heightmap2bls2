@@ -108,21 +108,22 @@ look.
 - **Water level** (left panel and Make): Auto keeps the legacy 5% sea; an
   explicit percent of the height range drives the 3D **Water** plane, keeps
   trees out of the water, keeps coral under it, and sets the auto lake plane.
-  Make derives it from the **Sea** slider.
-- **Playability** carves a walkable shoreline-to-peak stair route within the
-  climb limit and reports cliffs.
+  Make generation preserves your Water level setting (Sea shapes the terrain
+  itself; Auto stays Auto, explicit percentages persist).
 - **Rivers / Lakes** (off by default): flow-accumulation channels carve
-  downhill networks with bed/bank colours and reeds; Lakes flattens basins
-  below the water level into water bricks. Dry land stays unchanged.
-- **Output extras** (off by default): print-text signposts at peaks (or a
-  chosen pixel), non-collidable decor (`collision 0` on flora/signs), a
-  JSON/HTML generation report card, and an automatic PNG thumbnail next to
-  the save. The add-on check warns before generating when a preset's brick
-  pack is missing from your Blockland folder.
-- **Make** also has an 11-mask menu (None, Island, Archipelago, Coastline,
+  downhill networks inset into the terrain, with water-coloured channels and
+  bank reeds; Lakes flattens basins below the water level into water bricks.
+  Dry land and bank colours stay unchanged.
+- **Output extras** (off by default): non-collidable decor (`collision 0` on
+  flora/reeds) and an automatic PNG thumbnail next to the save. The add-on
+  check warns before generating when a preset's brick pack is missing from
+  your Blockland folder. The optional JSON/HTML generation report card lives
+  under **Help -> Debug**, not on the main panel.
+- **Make** also has a full mask menu (None, Island, Archipelago, Coastline,
   Continent, Atoll, Twin Continents, Fjords, Rift, Inland Sea, Scattered
-  Isles) with smooth coastal dropoffs, a second blend theme + band width, and
-  a flow/river erosion Age slider beside the classic Erosion.
+  Isles, plus forced-feature masks) with smooth coastal dropoffs, a second
+  blend theme + band width, and a flow/river erosion Age slider beside the
+  classic Erosion.
 - The status line and the **~** estimate update live; the numbers after
   generating are exact.
 
@@ -205,10 +206,10 @@ images. The last session is restored on next launch.
 - Canvas zoom/pan and a heightmap overlay for painting against landforms
 - Colorset generation, per-map 64-colour solver, palette-from-save and ramp editor
 - Adaptive multi-size LOD, brick-budget autopilot, perceptual/blue-noise colour
-- 11 smooth-coast masks, two-theme biome blending and flow/river erosion in Make
-- Playability stair route, rivers/lakes, explicit water level with 3D plane
+- Smooth-coast and forced-feature masks, two-theme biome blending and flow/river erosion in Make
+- Rivers/lakes (inset water channels, reeds, lake flooding) and explicit water level with 3D plane
 - ModTer Full caves/arches, undo timeline, stamp library, precise crop preview
-- Add-on dependency check, print signs, non-collidable decor, report card, thumbnail
+- Add-on dependency check, non-collidable decor, thumbnail, debug report card
 - Mirror painting, image brush, terrain stamps and height curve editor
 - Tooltips on every control and click-safe popup menus
 - Opt-in once-per-launch update check; CLI fuzz/property harness

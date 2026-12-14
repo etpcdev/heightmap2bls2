@@ -24,12 +24,12 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   - LOD/budget: `--lod/--no-lod` (off; adaptive multi-size bricks on classic
     presets) and `--budget N` (0 = off; lowers effective resolution to fit N
     bricks).
-  - Playability: `--playable` (off; carves a shore-to-peak stair route within
-    the climb limit and reports cliffs), `--play-step N` (3 plates/stud).
-  - Water: `--water PCT|auto` (gen default auto = legacy 5% percentile; Make
-    derives it from `--sea`). Trees are denied at/below the level and
-    underwater-only coral above it; the same level drives lake auto-flood and
-    the GUI 3D Water plane.
+  - Water: `--water PCT|auto` (default auto = legacy 5% percentile). Trees are
+    denied at/below the level and underwater-only coral above it; the same
+    level drives lake auto-flood and the GUI 3D Water plane. Make preserves the
+    Water level setting (Auto stays Auto; explicit PCT persists; `--sea` shapes
+    the terrain itself).
+  - Playability/stair-route flags were removed in the feedback round.
   - Rivers/lakes (off = byte-identical): `--rivers` (flow-accumulation
     channels, bed/bank colours, reeds), `--river-strength N` (12, 1..60
     plates at channel centre), `--river-width N` (2, 1..9 cells), `--lakes`
@@ -39,13 +39,11 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
     `--flora-density PCT` (1..100, default 100), `--no-collide-flora` (off;
     flora/decor bricks emit collision 0), `--flora` honours habitat rules and
     the water level.
-  - Output extras (off = no extra files, save bytes unchanged): `--signs`
-    (print-text signposts at terrain peaks), `--sign-print NAME` (Letters/A),
-    `--sign-count N` (3, 1..64), `--sign-at X,Y` (one sign at a source-image
-    pixel), `--report` / `--report-html` (write `<save>.report.json` /
-    `.report.html`), `--report-path PATH` (report base path), `--thumbnail`
-    (write `<save>.png` next to the save). `--no-collide-flora` applies to
-    flora and decor.
+  - Output extras (off = no extra files, save bytes unchanged): `--report` /
+    `--report-html` (write `<save>.report.json` / `.report.html`; GUI exposes
+    these only under Help -> Debug), `--report-path PATH` (report base path),
+    `--thumbnail` (write `<save>.png` next to the save). `--no-collide-flora`
+    applies to flora and reeds. Print-text sign flags were removed.
   - `--times` prints stage breakdowns.
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
   synchronous biome paint + generate via the override seam (no worker, fixed
@@ -63,8 +61,8 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   real generation stages for the capped region (snapped to preset alignment,
   max 128² cells) and writes a valid `.bls` of exactly the bricks whose world
   centres fall inside the region. Accepts the gen flags above (colour source,
-  FX, LOD/budget, auto-colour, playability, water, rivers/lakes, terrain
-  presets); flora/signs are not part of the crop. See
+  FX, LOD/budget, auto-colour, water, rivers/lakes, terrain presets); flora
+  is not part of the crop. See
   `heightmap2bls/CROP_PREVIEW.md`.
 - `colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]` —
   write a 64-colour Blockland colourset: 55 curated base colours + 9 sampled
@@ -95,13 +93,11 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
     shell proofs on synthetic fields.
   - `hydrocheck [--size N --seed N --cs S]` — rivers/lakes proofs: every
     channel reaches a sink downhill, lake planes flat, dry land unchanged,
-    reeds/flora/sign occupancy, hydro→playability route, preview == save
+    reeds/flora occupancy, preview == save
     including LOD/budget/auto-biome/ModTer Full.
   - `watercheck` — water level 41 checks: encoding/legacy default, explicit
     plate, tree/coral gates, determinism, preview == save, Make Sea coherence,
     settings round-trip.
-  - `playcheck [--cs S --seed N --play-step N]` — playability sweep over 25
-    maps: shore-to-peak route exists, cliff report, off byte-identical.
   - `addoncheck [--root DIR --cs FILE --out FILE --preset NAME --selftest]` —
     add-on dependency check: preset pack mapping, Blockland root/Add-Ons
     detection; `--selftest` runs 36 checks.

@@ -125,7 +125,6 @@ slopdev/heightmap2bls/            ← project root
 │   ├── cli/editorcheck.odin      ← mirror/image-brush/stamp proofs
 │   ├── cli/watercheck.odin       ← water level + flora gates + preview==save
 │   ├── cli/hydrocheck.odin       ← rivers/lakes channel + lake + occupancy proofs
-│   ├── cli/playcheck.odin        ← playability route/cliff sweep
 │   ├── cli/addoncheck.odin       ← add-on dependency/detection proofs
 │   ├── cli/stampcheck.odin       ← named stamp library proofs
 │   ├── cli/fuzz.odin             ← fuzz/property harness (valid save or clean error)
@@ -142,13 +141,11 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── material.odin         ← theme-free Auto-material colour rules
 │   │   ├── color_fx.odin         ← CIELAB mapping + blue-noise dither
 │   │   ├── water.odin            ← explicit water level encode/decode + percent plate
-│   │   ├── playability.odin      ← climb limit, stair route carve, cliff report
 │   │   ├── hydro.odin            ← river flow-accumulation channels + lake flooding
 │   │   ├── riparian.odin         ← reeds along banks/shore, shared occupancy
 │   │   ├── caves.odin            ← ModTer Full cave model + shell builder
 │   │   ├── cave_check.odin       ← cave walkability/solid-shell proofs
 │   │   ├── addons.odin           ← preset pack mapping + Blockland root detection
-│   │   ├── signs.odin            ← print-text signposts at peaks/pixel
 │   │   ├── report.odin           ← JSON/HTML generation report card
 │   │   ├── thumbnail.odin        ← deterministic save thumbnail PNG
 │   │   ├── stamp_library.odin    ← named selection stamp store/paste

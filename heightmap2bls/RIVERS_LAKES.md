@@ -5,8 +5,8 @@ Design note for the two opt-in terrain hydrology features in
 Both toggles default **off**: with `rivers = false` and `lakes = false`
 the pipeline, preview and Settings path are byte-identical to the previous
 build (verified against the base tree's CLI across gen/make/presets/flora/
-LOD/ModTer, and against `origin/feat/wave3` with signs/report/
-thumbnail/biome-blend/dither/auto-colour enabled).
+LOD/ModTer, and against `origin/feat/wave3` with report/thumbnail/
+biome-blend/dither/auto-colour enabled).
 
 ## Public interface (append-only)
 
@@ -151,12 +151,11 @@ quarter-turn from the same hash, and places it through asset2bls'
 `fit_asset` / `conform_asset` / `occupancy_fits_asset` using the finished
 terrain heights (classic shape_z or Full surface). Bricks are written as
 normal host brick lines (Latin-1, walk-through collision from asset2bls),
-colours snapped to the host colourset. Reeds, signs and the biome
-`flora_emit` pass share one occupancy in `generate`: signpost footprints are
-seeded first (signs block both reeds and flora), reeds fill their bank
-clusters next, then flora scatters around both (the `Flora_Ctx.occupied`
-borrow hook; standalone flora still owns its own occupancy). `no_collide_flora`
-(wave3) is passed through to reeds as well as flora/signs. Surface
+colours snapped to the host colourset. Reeds and the biome `flora_emit` pass
+share one occupancy in `generate`: reeds fill their bank clusters first, then
+flora scatters around them (the `Flora_Ctx.occupied` borrow hook; standalone
+flora still owns its own occupancy). `no_collide_flora`
+(wave3) is passed through to reeds as well as flora. Surface
 violations are counted with the same test as flora and stay 0.
 
 Reed placement follows asset2bls terrain-fit rules: Reeds tolerance is
@@ -169,7 +168,7 @@ the existing flora fit contract, not a bypass.
 * Status note appends `(rivers N cells, lakes M cells, reeds K, surface
   violations V)` after the wave3 flora/sign/report/thumbnail notes.
 * Report card (JSON/HTML): reeds are counted in the `flora` bucket so the
-  existing `terrain + flora + signs == bricks_total` split still holds; an
+  existing `terrain + flora == bricks_total` split still holds; an
   additive `bricks_hydro` block (`reeds`, `river_cells`, `flooded_cells`)
   appears only when hydro is active, leaving wave3 reports byte-shaped
   unchanged when off.
@@ -222,7 +221,7 @@ parity checks (last run at `--size 128 --seed 1234`, all pass):
   plane and river paths stay downhill to sinks on every map;
 * preview == save:
   - 48x48 Default map reconstructed column-by-column from the emitted `.bls`
-    matches preview heights and colours with rivers+lakes+flora+signs+
+    matches preview heights and colours with rivers+lakes+flora+
     no-collide, reeds present, surface violations 0, duplicate brick
     positions 0;
   - 32x32 Full exact rebuild matches saved `Linecount` with rivers+lakes;
@@ -239,9 +238,9 @@ fields/preview signature.
 
 Additional verification run on the integrated branch:
 `scripts/check.sh --build`; off byte-identity against `origin/feat/wave3`
-across gen/make combos incl. flora/signs/LOD/biome-blend/auto-colour/
+across gen/make combos incl. flora/LOD/biome-blend/auto-colour/
 ModTer; `scripts/savecheck.sh` 7/7 + determinism + duplicate-position 0 on
-all five presets with rivers+lakes+flora+signs+report+thumbnail; parity
+all five presets with rivers+lakes+flora+report+thumbnail; parity
 hash `1cb4e87b…`;
 `modtercheck`/`makecheck`/`floracheck`/`addoncheck`/`stampcheck`/
 `curvecheck`/`editorcheck`/`materialcheck`; settings round-trip including

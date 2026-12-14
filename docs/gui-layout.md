@@ -18,11 +18,10 @@ current width by the editor column instead of resetting it):
   BL_ID, Width/Length/Max-height sliders with Auto + int-box override, Step,
   **Water level** row (Auto checkbox + 0..100 % slider/number; drives the 3D
   Water plane, flora gates and lake auto-level), checkboxes: ground / gapfill
-  / optimize / owner / flora (+ density, no-collide decor) / playability (+
-  climb limit) / rivers (+ strength/width) / lakes (+ level/percentile) /
-  signs (+ print/count/location) / report card JSON+HTML (+ path) / auto
-  thumbnail. Every control has a hover tooltip (shortcut in the text where
-  one exists); popup menus swallow clicks aimed behind them.
+  / optimize / owner / flora (+ density, no-collide decor) / rivers (+
+  strength/width) / lakes (+ level/percentile) / auto thumbnail. Every
+  control has a hover tooltip (shortcut in the text where one exists); popup
+  menus swallow clicks aimed behind them.
   **Generate** is async: green when ready, grey when preflight fails, red
   Cancel while running; the same button re-arms for an overwrite confirmation.
   Brick-count estimate + size, stage timings, status line.
@@ -58,9 +57,11 @@ current width by the editor column instead of resetting it):
     restore; jumps are themselves undoable.
   Both Colour canvases zoom (`-` / `+` / Fit / %), shift+wheel at the cursor
   and middle-drag pan; the Hmap slider is view only.
-- **Modals:** Help (F1, sections incl. Add-ons and Update), colourset editor,
-  ramp editor, height curve, stamp library, update consent/banner — all
-  input-blocking with tooltips on their controls.
+- **Modals:** Help (F1, sections incl. Add-ons, Update and Debug), colourset
+  editor, ramp editor, height curve, stamp library, update consent/banner —
+  all input-blocking with tooltips on their controls. **Help -> Debug** hosts
+  the generation report-card toggles (JSON/HTML + report path), keeping them
+  off the main panel. Print-text signs were removed.
 - **Numeric fields:** click places a caret at the clicked digit; arrows,
   Home/End, Delete, Enter/Esc and Up/Down (step) edit it. Tab/Shift+Tab walk
   the fields, the focused field has an amber ring.
