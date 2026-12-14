@@ -96,6 +96,11 @@ Settings :: struct {
 	signs:      bool,
 	sign_print: string,
 	sign_count: int,
+	// Generation report card (utils/report.odin): JSON and/or HTML next to
+	// the save (report_path "" = derive from out_path). Old files load off.
+	report_json: bool,
+	report_html: bool,
+	report_path: string,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

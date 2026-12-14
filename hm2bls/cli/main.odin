@@ -61,6 +61,9 @@ Gen_Opts :: struct {
 	sign_at_set:   bool, // --sign-at chosen location
 	sign_at_x:     int,
 	sign_at_y:     int,
+	report_json:   bool, // generation report card (JSON)
+	report_html:   bool, // generation report card (HTML)
+	report_path:   string, // report base path ("" = next to save)
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
 	proc_size:     int,
@@ -121,6 +124,9 @@ default_opts :: proc() -> Gen_Opts {
 		sign_at_set = false,
 		sign_at_x = 0,
 		sign_at_y = 0,
+		report_json = false,
+		report_html = false,
+		report_path = "",
 		theme = 0,
 		proc_size = 512,
 		proc_seed = 1234,
@@ -242,6 +248,9 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	if s.sign_count > 0 {
 		o.sign_count = clamp(s.sign_count, 1, hm.SIGN_COUNT_MAX)
 	}
+	o.report_json = s.report_json
+	o.report_html = s.report_html
+	o.report_path = s.report_path
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -283,6 +292,9 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		signs = o.signs,
 		sign_print = o.sign_print,
 		sign_count = o.sign_count,
+		report_json = o.report_json,
+		report_html = o.report_html,
+		report_path = o.report_path,
 	}
 }
 
@@ -358,6 +370,9 @@ usage :: proc() {
 	fmt.println("  --sign-print NAME (Letters/A; print token on the 1x1 Print sign board)")
 	fmt.println("  --sign-count N (3; landmark signs, 1..64)")
 	fmt.println("  --sign-at X,Y (optional chosen source-image pixel location; one sign)")
+	fmt.println("  --report/--no-report (off; write <save>.report.json next to the save)")
+	fmt.println("  --report-html/--no-report-html (off; also write <save>.report.html)")
+	fmt.println("  --report-path PATH (report base path; .json/.html suffix picks that file)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
 	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
 	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
@@ -466,6 +481,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
 			a == "--sign-print" || a == "--sign-count" || a == "--sign-at" ||
+			a == "--report-path" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--age" ||
 			a == "--mask" || a == "--sea" ||
@@ -547,6 +563,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.print_name = val
 		case "--sign-print":
 			o.sign_print = val
+		case "--report-path":
+			o.report_path = val
 		case "--sign-count":
 			n, ok := strconv.parse_int(val)
 			if !ok {
@@ -658,6 +676,14 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.signs = true
 		case "--no-signs":
 			o.signs = false
+		case "--report":
+			o.report_json = true
+		case "--no-report":
+			o.report_json = false
+		case "--report-html":
+			o.report_html = true
+		case "--no-report-html":
+			o.report_html = false
 		case "--perceptual":
 			o.perceptual_colour = true
 		case "--no-perceptual":
@@ -773,6 +799,9 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		sign_at_set = o.sign_at_set,
 		sign_at_x = o.sign_at_x,
 		sign_at_y = o.sign_at_y,
+		report_json = o.report_json,
+		report_html = o.report_html,
+		report_path = o.report_path,
 	}
 }
 
@@ -925,6 +954,9 @@ run_make :: proc(o: Gen_Opts) -> int {
 		sign_at_set = o.sign_at_set,
 		sign_at_x = o.sign_at_x,
 		sign_at_y = o.sign_at_y,
+		report_json = o.report_json,
+		report_html = o.report_html,
+		report_path = o.report_path,
 	}
 	if o.times {
 		p.times = &t

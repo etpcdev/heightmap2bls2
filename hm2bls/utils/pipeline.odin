@@ -163,6 +163,12 @@ Generate_Params :: struct {
 	sign_at_set:   bool, // chosen location mode (exactly one sign)
 	sign_at_x:     int, // source-image column
 	sign_at_y:     int, // source-image row
+	// Generation report card (utils/report.odin): optional JSON/HTML report
+	// derived from the emitted brick lines, written after the save. Off =
+	// no extra files, save bytes unchanged.
+	report_json:   bool,
+	report_html:   bool,
+	report_path:   string, // explicit base path ("" = next to the save)
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -518,6 +524,12 @@ classic_optimize :: proc(
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
+	reporting := p.report_json || p.report_html
+	report_local_times: Gen_Times
+	times_sink := p.times
+	if reporting && times_sink == nil {
+		times_sink = &report_local_times
+	}
 	// Reject nonsensical target dims before touching the resampler: a mixed
 	// negative target size used to reach the image `make` as a negative
 	// slice length and panic (fuzz harness, 2026-12-14). Oversized targets
@@ -603,8 +615,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		return fmt.tprintf("cannot load colorset: %s", p.cs_path), false
 	}
 	defer colorset_destroy(&cs)
-	if p.times != nil {
-		p.times.load = time.duration_seconds(time.since(t0))
+	if times_sink != nil {
+		times_sink.load = time.duration_seconds(time.since(t0))
 	}
 	if gen_cancelled(p) {
 		return "cancelled", false
@@ -826,8 +838,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if gen_cancelled(p) {
 		return "cancelled", false
 	}
-	if p.times != nil {
-		p.times.mapping = time.duration_seconds(time.since(t1))
+	if times_sink != nil {
+		times_sink.mapping = time.duration_seconds(time.since(t1))
 	}
 	t2 := time.now()
 
@@ -1168,8 +1180,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	}
 
 	// --- write file (create parent dir if needed) ---
-	if p.times != nil {
-		p.times.emit = time.duration_seconds(time.since(t2))
+	if times_sink != nil {
+		times_sink.emit = time.duration_seconds(time.since(t2))
 	}
 	t3 := time.now()
 	if dir := filepath.dir(p.out_path); dir != "" && dir != "." {
@@ -1180,8 +1192,68 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if !write_bls_file(p.out_path, cs, BLS_DESCRIPTION, strings.to_string(bb), brick_count) {
 		return fmt.tprintf("cannot write output: %s", p.out_path), false
 	}
-	if p.times != nil {
-		p.times.write = time.duration_seconds(time.since(t3))
+	if times_sink != nil {
+		times_sink.write = time.duration_seconds(time.since(t3))
+	}
+
+	// --- optional generation report card (JSON and/or HTML) ---
+	report_note := ""
+	if reporting {
+		size := i64(0)
+		if fi, serr := os.stat(p.out_path, context.temp_allocator); serr == nil {
+			size = i64(fi.size)
+		}
+		base_theme := p.colour_theme
+		if p.colour_source == .File && p.flora {
+			base_theme = p.flora_biome
+		}
+		biomes := report_make_biomes(heights, gw, gh, base_theme)
+		times := times_sink^ if times_sink != nil else Gen_Times{}
+		stats := report_analyze(
+			strings.to_string(bb),
+			p.out_path,
+			size,
+			heights,
+			gw,
+			gh,
+			base_theme,
+			biomes,
+			pitch_x,
+			pitch_y,
+			brick_count - flora_n - sign_n,
+			flora_n,
+			sign_n,
+			times,
+			context.temp_allocator,
+		)
+		delete(biomes)
+		jp, hp := report_resolve_paths(
+			p.out_path,
+			p.report_path,
+			p.report_json,
+			p.report_html,
+			context.temp_allocator,
+		)
+		if p.report_json && len(jp) > 0 {
+			if dir := filepath.dir(jp); dir != "" && dir != "." && !os.exists(dir) {
+				os.make_directory(dir)
+			}
+			if !report_write_json(jp, &stats) {
+				return fmt.tprintf("cannot write report: %s", jp), false
+			}
+			report_note = fmt.tprintf(" (report %s)", jp)
+		}
+		if p.report_html && len(hp) > 0 {
+			if dir := filepath.dir(hp); dir != "" && dir != "." && !os.exists(dir) {
+				os.make_directory(dir)
+			}
+			if !report_write_html(hp, &stats) {
+				return fmt.tprintf("cannot write report: %s", hp), false
+			}
+			if len(report_note) == 0 {
+				report_note = fmt.tprintf(" (report %s)", hp)
+			}
+		}
 	}
 
 	if p.flora {
@@ -1196,7 +1268,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1205,5 +1277,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		lod_note,
 		flora_note,
 		sign_note,
+		report_note,
 	), true
 }
