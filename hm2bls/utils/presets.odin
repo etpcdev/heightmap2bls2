@@ -87,6 +87,12 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
+	// Water level map setting, appended without a SETTINGS_VERSION bump:
+	// 0 = Auto (legacy 5% height-percentile water table; old files load 0
+	// and behave exactly as before); 1..101 = explicit height-range percent
+	// (stored = pct + 1). See utils/water.odin. Feeds the flora habitat
+	// gates, the live flora estimate and the 3D preview water plane.
+	water_level:   int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

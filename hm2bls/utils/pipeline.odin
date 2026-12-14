@@ -150,6 +150,10 @@ Generate_Params :: struct {
 	// pipeline lowers the effective resolution (and reports what it chose) so
 	// the exact brick count lands at or under the target; see utils/budget.odin.
 	budget:          int,
+	// Water level map setting (encoded; 0 = Auto legacy 5% percentile,
+	// 1..101 = explicit height-range percent + 1; see utils/water.odin).
+	// Appended last so earlier callers default to the old behaviour.
+	water_level:     int,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -1072,6 +1076,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			biome = p.flora_biome,
 			seed = p.flora_seed,
 			density = clamp(p.flora_density, 0.01, 1),
+			water_level = p.water_level,
 			surface_violations = &violations,
 		}
 		fb := strings.builder_make(context.temp_allocator)

@@ -43,6 +43,11 @@ Preview :: struct {
 	eff_w:        int,
 	eff_h:        int,
 	lod_pct:      f32,
+	// Water level plane for the 3D pane (view-only): resolved against the
+	// preview grid with the same water setting the flora pipeline uses.
+	water_plate:  int, // sea level in preview-grid plates (valid when water_valid)
+	water_valid:  bool,
+	pitch:        f32, // world units per preview cell (water plane extents)
 }
 
 preview_free :: proc(p: ^Preview) {
@@ -143,6 +148,9 @@ preview_compute :: proc(
 	// budget search, same prepare, same merge count as generate.
 	lod := false,
 	budget := 0,
+	// Water level setting (encoded; 0 = legacy Auto). Drives the preview
+	// water plane and the flora estimate so preview == save.
+	water_level := 0,
 ) -> (
 	pv: Preview,
 	ok: bool,
@@ -791,6 +799,7 @@ preview_compute :: proc(
 			colour_theme  = colour_theme,
 			lod           = lod,
 			budget        = budget,
+			water_level   = water_level,
 			cancel        = cancel,
 		}
 		if budget > 0 {
@@ -842,6 +851,7 @@ preview_compute :: proc(
 					flora_seed,
 					flora_density,
 					cancel,
+					water_level,
 				)
 				est_flora, flora_lb = fe.bricks, fe.line_bytes
 			}
@@ -860,11 +870,27 @@ preview_compute :: proc(
 			}
 			if fw_ok && fw_img.width == fw && fw_img.height == fh {
 				fh_f32, _ := heights_f32_from_image(fw_img, context.temp_allocator)
+				// Same source -> plates conversion as generate's
+				// classic_prepare (h16 keeps 0..255 precision; 8-bit rounds
+				// to integer plates), then finalize + the game-orientation
+				// X mirror that classic_prepare applies before flora. With
+				// these the estimate sees exactly the save's terrain grid.
+				have_h16 := fw_img.h16 != nil && len(fw_img.h16) == fw * fh
+				if have_h16 {
+					for v, i in fh_f32 {
+						fh_f32[i] = v * 255.0
+					}
+				} else {
+					for v, i in fh_f32 {
+						fh_f32[i] = f32(math.round(f64(v) * 255.0))
+					}
+				}
 				finalize_heights_f32(fh_f32, max_z, f32(step), do_ground, preset, modter_size)
 				fh_heights := make([]int, len(fh_f32), context.temp_allocator)
 				for v, i in fh_f32 {
 					fh_heights[i] = int(math.round(f64(v)))
 				}
+				mirror_columns(fh_heights, fw, fh)
 				fe := flora_estimate(
 					fh_heights,
 					fw,
@@ -878,6 +904,7 @@ preview_compute :: proc(
 					flora_seed,
 					flora_density,
 					cancel,
+					water_level,
 				)
 				est_flora, flora_lb = fe.bricks, fe.line_bytes
 			}
@@ -891,6 +918,7 @@ preview_compute :: proc(
 	}
 	lb := sample_line_bytes(small.ui_name, bl_id, write_owner, print_name if is_modter else "")
 	hb := header_bytes_for(est)
+	fwtr := flora_water_for(heights, pw, ph, water_level)
 	return Preview{
 		w = pw, h = ph,
 		heights = out_h, colors = out_c, raw = out_raw,
@@ -904,5 +932,8 @@ preview_compute :: proc(
 		line_bytes = lb, header_bytes = hb,
 		full_w = fw, full_h = fh,
 		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
+		water_plate = fwtr.sea if fwtr.valid else 0,
+		water_valid = fwtr.valid,
+		pitch = pitch_world,
 	}, true
 }

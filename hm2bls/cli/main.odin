@@ -41,6 +41,8 @@ Gen_Opts :: struct {
 	write_owner:   bool,
 	flora:         bool, // flora post-process (trees & rocks)
 	flora_density: int, // flora density percent 1..100
+	water_auto:    bool, // water level Auto: gen = legacy 5% percentile; make = derive from Sea
+	water_pct:     int, // explicit water level percent of height range 0..100
 	perceptual_colour: bool, // nearest colour in CIELAB
 	colour_dither:     bool, // ordered Bayer dither
 	hillshade:         bool, // baked hillshade
@@ -94,6 +96,8 @@ default_opts :: proc() -> Gen_Opts {
 		write_owner = false,
 		flora = false,
 		flora_density = 100,
+		water_auto = true,
+		water_pct = hm.WATER_AUTO_DISPLAY_PCT,
 		perceptual_colour = false,
 		colour_dither = false,
 		hillshade = false,
@@ -206,6 +210,9 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	} else {
 		o.flora_density = 100
 	}
+	wl := hm.water_level_decode(s.water_level)
+	o.water_auto = wl.auto
+	o.water_pct = wl.pct
 	if s.preset >= 0 && s.preset <= 4 {
 		o.preset = hm.Brick_Preset(s.preset)
 	}
@@ -240,6 +247,7 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		write_owner = o.write_owner,
 		flora = o.flora,
 		flora_density = o.flora_density,
+		water_level = hm.water_level_encode(o.water_auto, o.water_pct),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
 		hillshade = o.hillshade,
@@ -308,6 +316,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
 	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
+	fmt.println("  hm2bls-cli watercheck (water level proofs: encoding, tree/coral gates, preview==save, Make Sea, settings)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
 	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
 	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
@@ -327,6 +336,9 @@ usage :: proc() {
 	fmt.println("  --budget N (0 = off; brick-budget autopilot: lowers effective resolution to fit N)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
+	fmt.println("  --water PCT | auto (auto; explicit water level = percent of height range;")
+	fmt.println("    trees denied at/below it, underwater-only coral denied above it;")
+	fmt.println("    gen default auto = legacy 5% percentile, make default derives from Sea)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
 	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
 	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
@@ -438,9 +450,11 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--octaves" || a == "--erosion" || a == "--age" ||
 			a == "--mask" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
+			a == "--water" ||
 			a == "--from-save" ||
 			a == "--colour-source" ||
 			a == "--budget" ||
+			a == "--water" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -555,6 +569,27 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			if !parse_int_flag(&o.proc_sea, a, val) {
 				return false
 			}
+		case "--water":
+			low := strings.to_lower(val, context.temp_allocator)
+			if low == "auto" {
+				o.water_auto = true
+				o.water_pct = hm.WATER_AUTO_DISPLAY_PCT
+			} else {
+				n, ok := strconv.parse_int(val)
+				if !ok {
+					fmt.printf("error: --water needs an integer 0..100 or auto (got '%s')\n", val)
+					return false
+				}
+				if n < 0 || n > hm.WATER_LEVEL_PCT_MAX {
+					fmt.printf("error: --water needs 0..%d (got '%s')\n", hm.WATER_LEVEL_PCT_MAX, val)
+					return false
+				}
+				o.water_auto = false
+				o.water_pct = n
+			}
+		case "--water-auto":
+			o.water_auto = true
+			o.water_pct = hm.WATER_AUTO_DISPLAY_PCT
 		case "--hm-out":
 			o.hm_out = val
 		case "--cm-out":
@@ -689,6 +724,7 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		flora_biome = o.theme,
 		flora_seed = hm.FLORA_SEED_GEN,
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		water_level = hm.water_level_encode(o.water_auto, o.water_pct),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
 		hillshade = o.hillshade,
@@ -761,6 +797,11 @@ run_make :: proc(o: Gen_Opts) -> int {
 	)
 	hm.proc_erode(hs, size, size, 5)
 	height_ref := hm.procgen_stretch_peak(hs)
+	// Make's Sea slider shaped the height field; derive the explicit water
+	// level from the generated sea line (unless --water overrides it).
+	make_water_pct := hm.water_auto_pct_f32(hs)
+	water_pct := o.water_pct if !o.water_auto else make_water_pct
+	water_level := hm.water_level_encode(false, water_pct)
 	hm_img := hm.ImageRGBA{
 		width = size,
 		height = size,
@@ -837,6 +878,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.flora_seed(o.proc_seed),
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		water_level = water_level,
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
 		hillshade = o.hillshade,
@@ -1154,6 +1196,26 @@ main :: proc() {
 	case "curvecheck":
 		// Height curve proofs (see curvecheck.odin). No options.
 		os.exit(run_curvecheck())
+	case "watercheck":
+		// Water level proofs (see watercheck.odin). Optional --cs colorset.
+		o := default_opts()
+		i := 0
+		for i < len(rest) {
+			a := rest[i]
+			switch a {
+			case "--cs":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --cs needs a value")
+					os.exit(2)
+				}
+				o.cs_path = rest[i+1]
+				i += 2
+			case:
+				fmt.printf("error: unknown flag '%s'\n", a)
+				os.exit(2)
+			}
+		}
+		os.exit(run_watercheck(o))
 	case "editorcheck":
 		// P3 editor tool proofs: mirror math, image stamp, terrain stamps.
 		os.exit(run_editorcheck())

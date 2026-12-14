@@ -33,6 +33,11 @@ Flora_Ctx :: struct {
 	biome:       int, // theme index, same IDs as a2b.Biome (0..37)
 	seed:        u64,
 	density:     f32, // 0..1 thinning multiplier (callers clamp to [0.01, 1])
+	// Water level setting (encoded, see utils/water.odin): 0 = legacy Auto
+	// (5% percentile), else explicit height-range percent + 1. Feeds the
+	// habitat water table; trees are denied at/below it and underwater-only
+	// assets (coral) are denied above it.
+	water_level: int,
 	// Optional out: placed bricks dipping below the terrain surface
 	// (should always stay 0; see the check at the end of flora_emit).
 	surface_violations: ^int,
@@ -403,6 +408,7 @@ flora_estimate :: proc(
 	cs: ^Colorset, bl_id: int, write_owner: bool,
 	biome: int, seed: u64, density: f32,
 	cancel: ^bool = nil,
+	water_level: int = 0,
 ) -> (
 	est: Flora_Estimate,
 ) {
@@ -453,6 +459,7 @@ flora_estimate :: proc(
 		biome = biome,
 		seed = seed,
 		density = clamp(density, 0.01, 1),
+		water_level = water_level,
 	}
 	fs: Flora_Scatter
 	flora_scatter_begin(&fs, ctx)
