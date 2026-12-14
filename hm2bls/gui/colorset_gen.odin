@@ -178,9 +178,11 @@ colorset_gen_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 		w = r.w - 16 - COLORSET_GEN_BTN_W - COLORSET_GEN_EDIT_W - 12,
 		h = 24,
 	}
-	_ = text_box(ui, ID_CS_GEN_PATH, box, &app.cs_gen_path, &app.cs_gen_cursor)
+	_ = text_box(ui, ID_CS_GEN_PATH, box, &app.cs_gen_path, &app.cs_gen_cursor,
+		tip = "Save-As output path for the generated colourset (used when no system file picker is available).")
 	btn := Rect{x = box.x + box.w + 6, y = yy, w = COLORSET_GEN_BTN_W, h = 24}
-	if button(ui, btn, "Gen", col_field_bg, col_text) {
+	if button(ui, btn, "Gen", col_field_bg, col_text,
+		tip = "Generate 64 colours (55 base + 9 sampled from the active colour grid) and open the preview/editor. Writes nothing until Save As.") {
 		if colorset_gen_to_buffer(app) {
 			colorset_edit_show(app) // Gen fills the buffer + opens the editor, nothing more
 		}
@@ -192,6 +194,7 @@ colorset_gen_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 		"Preview/Edit",
 		col_accent if app.cs_edit_open else col_field_bg,
 		col_white if app.cs_edit_open else col_text,
+		tip = "Open the colourset preview/editor modal (generates a palette first if none exists).",
 	) {
 		colorset_edit_show(app)
 	}
