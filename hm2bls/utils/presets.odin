@@ -37,6 +37,9 @@ Settings :: struct {
 	// bumping SETTINGS_VERSION: old files load as 0 and apply maps it to the
 	// finest granularity (4), which is the documented default.
 	modter_gran:   int,
+	// ModTer Full smoothing passes (0..20). Also added without a version
+	// bump: old files load as 0 = no smoothing, the documented default.
+	modter_smooth: int,
 	print_name:    string,
 	pv_shade:      bool,
 	// Flora post-process (trees & rocks). Added without bumping

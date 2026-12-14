@@ -223,6 +223,7 @@ gen_launch :: proc(app: ^App) {
 		modter_wedges = app.modter_wedges,
 		modter_size   = app.modter_size,
 		modter_gran   = app.modter_gran,
+		modter_smooth = app.modter_smooth,
 		print_name    = job.print_name,
 		flora         = app.flora,
 		flora_biome   = app.biome_idx,

@@ -253,19 +253,77 @@ modter_reduce_colours :: proc(
 // height preparation
 // ---------------------------------------------------------------------------
 
+// MODTER_SMOOTH_MAX bounds the Full smoothing control (GUI slider / CLI
+// --smooth / Settings). Each pass is one full 3x3 box average over the cell
+// grid, so a handful of passes already softens a coarse LOD noticeably.
+MODTER_SMOOTH_MAX :: 20
+
+// modter_smooth_valid clamps a smoothing pass count into the supported range.
+modter_smooth_valid :: proc(passes: int) -> int {
+	return clamp(passes, 0, MODTER_SMOOTH_MAX)
+}
+
+// modter_smooth_heights runs `passes` 3x3 box-average passes over a cell
+// height field in place. Deterministic (fixed traversal, tmp buffer) and
+// edge-safe: out-of-bounds neighbours are skipped, so the map border keeps
+// its own height instead of being dragged toward an imaginary void. One pass
+// maps each cell to the mean of up to nine cells (3x3, 2x3 at an edge, 2x2 in
+// a corner). The scratch buffer is heap-owned regardless of what allocator
+// the field came from: `delete` always frees through the default allocator,
+// so pairing it with a temp-allocated field crashed (preview parity harness,
+// first non-zero pass).
+modter_smooth_heights :: proc(hf: []f32, w, h, passes: int) {
+	if passes <= 0 || w <= 0 || h <= 0 || len(hf) != w * h {
+		return
+	}
+	tmp := make([]f32, w * h)
+	defer delete(tmp)
+	for _ in 0 ..< passes {
+		for row in 0 ..< h {
+			y0 := max(0, row - 1)
+			y1 := min(h - 1, row + 1)
+			for col in 0 ..< w {
+				x0 := max(0, col - 1)
+				x1 := min(w - 1, col + 1)
+				sum := 0.0
+				for yy in y0 ..= y1 {
+					base := yy * w
+					for xx in x0 ..= x1 {
+						sum += f64(hf[base+xx])
+					}
+				}
+				n := (y1 - y0 + 1) * (x1 - x0 + 1)
+				tmp[row*w+col] = f32(sum / f64(n))
+			}
+		}
+		copy(hf, tmp)
+	}
+}
+
 // modter_prepare_heights turns a reduced cell grid (plates, f32) into the
-// tiler's integer surface grid: optional max_z rescale, quantize to the fixed
-// MODTER_QUANTUM, ground to 0, then lift one base full cube so every piece
-// bottom stays at or above plate 0.
+// tiler's integer surface grid: optional max_z rescale, optional smoothing,
+// quantize to the fixed MODTER_QUANTUM, ground to 0, then lift one base full
+// cube so every piece bottom stays at or above plate 0.
+//
+// Smoothing runs on the CONTINUOUS field: after the rescale, before the
+// quantization. That is the only order where the plate-0 invariant survives
+// any pass count — an average can lower the minimum, and `ground` below
+// re-establishes plate 0 from whatever the smoothed field's minimum is,
+// before the one-cube lift is added. Smoothing after quantization would also
+// let the average fight the 10-plate grid (each pass re-rounds to a step, so
+// the result depends on the rounding direction rather than the terrain).
 modter_prepare_heights :: proc(
 	hf: []f32,
+	w, h: int,
 	max_z: int,
 	gran: int,
-	allocator := context.allocator,
+	smooth: int = 0,
+	allocator := context.temp_allocator,
 ) -> []int {
 	if max_z > 0 {
 		resize_z_f32(hf, max_z)
 	}
+	modter_smooth_heights(hf, w, h, modter_smooth_valid(smooth))
 	clamp_step_f32(hf, f32(MODTER_QUANTUM))
 	ground_heights_f32(hf)
 	lift := f32(modter_gran_lift(gran))

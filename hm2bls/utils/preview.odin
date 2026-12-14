@@ -105,6 +105,7 @@ preview_compute :: proc(
 	preset: Brick_Preset,
 	modter_size: int,
 	modter_gran: int,
+	modter_smooth: int,
 	bl_id: int,
 	do_ground, do_gapfill, do_optimize, write_owner: bool,
 	modter_wedges: bool,
@@ -209,7 +210,7 @@ preview_compute :: proc(
 		cw := (pw + scale - 1) / scale
 		ch := (ph + scale - 1) / scale
 		hf_cell := modter_reduce_heights(hf, pw, ph, cw, ch, scale, context.temp_allocator)
-		heights = modter_prepare_heights(hf_cell, max_z, full_gran, context.temp_allocator)
+		heights = modter_prepare_heights(hf_cell, cw, ch, max_z, full_gran, modter_smooth, context.temp_allocator)
 		pw, ph = cw, ch
 	} else {
 		if max_z > 0 {
@@ -496,7 +497,7 @@ preview_compute :: proc(
 				hf32[i] = v * 255.0
 			}
 			hf_cell := modter_reduce_heights(hf32, fw, fh, cwf, chf, scale, context.temp_allocator)
-			full_heights = modter_prepare_heights(hf_cell, max_z, full_gran, context.temp_allocator)
+			full_heights = modter_prepare_heights(hf_cell, cwf, chf, max_z, full_gran, modter_smooth, context.temp_allocator)
 			mirror_columns(full_heights, cwf, chf)
 			// Colours exactly like generate: map the FULL-RES pixels, then
 			// take each cell's mode (a colour difference changes which blocks

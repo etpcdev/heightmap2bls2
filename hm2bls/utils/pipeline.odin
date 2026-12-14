@@ -45,6 +45,10 @@ Generate_Params :: struct {
 	// cell covers gran/4 pixels per axis, so raising it coarsens the sampling
 	// and shrinks the brick count without moving the map (1 px = 4 studs).
 	modter_gran:   int,
+	// ModTer Full smoothing: 3x3 box-average passes over the cell surface
+	// grid before quantization (0 = off; see modter_smooth_heights). Shared by
+	// generate, the preview estimate and flora, so preview == save.
+	modter_smooth: int,
 	print_name:    string, // ModTer bricks: print texture ("" = none, default "Letters/-space")
 	// Paint-editor override: when set, heights come from this in-memory
 	// grid (resampled to target dims) instead of reloading hm_path.
@@ -227,7 +231,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		cc := modter_reduce_colours(indices_px, w, h, cw, ch, scale, context.temp_allocator)
 		delete(indices)
 		indices = nil
-		surf := modter_prepare_heights(hf, p.max_z, full_gran, context.temp_allocator)
+		surf := modter_prepare_heights(hf, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
 		// Same X-axis fix as the classic path, applied to the cell grid before
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
