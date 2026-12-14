@@ -54,7 +54,9 @@ Gen_Opts :: struct {
 	proc_scale:    int,
 	proc_octaves:  int,
 	proc_erosion:  int,
+	proc_age:      int, // flow erosion age 0..60 (0 = legacy droplet engine)
 	proc_sea:      int,
+	proc_mask:     hm.Proc_Mask, // continental mask (default none/off)
 	hm_out:        string,
 	cm_out:        string,
 	paint_seed:    int, // paint-mode seed (default = fixed Auto-biome seed)
@@ -90,7 +92,9 @@ default_opts :: proc() -> Gen_Opts {
 		proc_scale = 1,
 		proc_octaves = 4,
 		proc_erosion = 12,
+		proc_age = 0,
 		proc_sea = 50,
+		proc_mask = .None,
 		hm_out = "",
 		cm_out = "",
 		paint_seed = hm.BIOME_PAINT_SEED,
@@ -181,6 +185,8 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	o.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	o.print_name = s.print_name
+	o.proc_mask = hm.Proc_Mask(clamp(s.proc_mask, 0, hm.PROC_MASK_COUNT - 1))
+	o.proc_age = clamp(s.proc_age, 0, hm.PROC_FLOW_AGE_MAX)
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -207,6 +213,8 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		modter_gran = o.modter_gran,
 		modter_smooth = o.modter_smooth,
 		print_name = o.print_name,
+		proc_mask = int(o.proc_mask),
+		proc_age = clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		pv_shade = true,
 	}
 }
@@ -257,6 +265,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
+	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
@@ -274,6 +283,8 @@ usage :: proc() {
 	fmt.println("floracheck options: --size N (160)  --seed N (1234)  --z N (300)  --cs S (shipped default)")
 	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
+	fmt.println("  --age 0..60 (0; flow/river hydraulic erosion age; 0 = classic droplets)")
+	fmt.println("  --mask none|island|archipelago|peninsula|continent (none)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
@@ -314,6 +325,23 @@ parse_theme :: proc(s: string) -> (int, bool) {
 	return 0, false
 }
 
+parse_mask :: proc(s: string) -> (hm.Proc_Mask, bool) {
+	low := strings.to_lower(s, context.temp_allocator)
+	switch low {
+	case "none", "off", "0":
+		return .None, true
+	case "island", "1":
+		return .Island, true
+	case "archipelago", "arch", "2":
+		return .Archipelago, true
+	case "peninsula", "penin", "3":
+		return .Peninsula, true
+	case "continent", "cont", "4":
+		return .Continent, true
+	}
+	return .None, false
+}
+
 parse_int_flag :: proc(dst: ^int, name, val: string) -> bool {
 	n, ok := strconv.parse_int(val)
 	if !ok {
@@ -335,7 +363,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
 			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
-			a == "--octaves" || a == "--erosion" || a == "--sea" ||
+			a == "--octaves" || a == "--erosion" || a == "--age" ||
+			a == "--mask" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
@@ -432,6 +461,17 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			if !parse_int_flag(&o.proc_erosion, a, val) {
 				return false
 			}
+		case "--age":
+			if !parse_int_flag(&o.proc_age, a, val) {
+				return false
+			}
+		case "--mask":
+			m, ok := parse_mask(val)
+			if !ok {
+				fmt.printf("error: unknown mask '%s' (try: none, island, archipelago, peninsula, continent)\n", val)
+				return false
+			}
+			o.proc_mask = m
 		case "--sea":
 			if !parse_int_flag(&o.proc_sea, a, val) {
 				return false
@@ -550,7 +590,7 @@ run_gen :: proc(o: Gen_Opts) -> int {
 }
 
 // run_make mirrors gui procgen_apply + Generate with the override seam:
-// recipe heights -> droplet erosion + talus -> normalize-on-clip ->
+// recipe heights -> continental mask -> hydraulic erosion + talus -> normalize-on-clip ->
 // greyscale grid -> synchronous biome paint -> generate. Same inputs give
 // byte-identical grids and saves (no worker, fixed seeds).
 run_make :: proc(o: Gen_Opts) -> int {
@@ -571,11 +611,13 @@ run_make :: proc(o: Gen_Opts) -> int {
 		sea_user,
 	)
 	defer delete(hs)
-	hm.proc_erode_droplets(
+	hm.proc_apply_continental_mask(hs, size, size, o.proc_mask, o.proc_seed, recipe.amp)
+	hm.proc_erode_hydraulic(
 		hs,
 		size,
 		size,
-		clamp(o.proc_erosion, 0, 60) * 2000,
+		clamp(o.proc_erosion, 0, 60),
+		clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
 	)
 	hm.proc_erode(hs, size, size, 5)
@@ -740,7 +782,7 @@ run_paint :: proc(o: Gen_Opts) -> int {
 }
 
 // synth_colour_grid builds a colour grid without any input image: the same
-// recipe path the Make tab / `make` uses (recipe fBm -> droplet erosion ->
+// recipe path the Make tab / `make` uses (recipe fBm -> mask -> hydraulic erosion ->
 // talus -> peak stretch -> biome paint), returning only what a colourset
 // needs. Deterministic for the same opts.
 synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
@@ -756,11 +798,13 @@ synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
 		sea_user,
 	)
 	defer delete(hs)
-	hm.proc_erode_droplets(
+	hm.proc_apply_continental_mask(hs, size, size, o.proc_mask, o.proc_seed, recipe.amp)
+	hm.proc_erode_hydraulic(
 		hs,
 		size,
 		size,
-		clamp(o.proc_erosion, 0, 60) * 2000,
+		clamp(o.proc_erosion, 0, 60),
+		clamp(o.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		u64(o.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345,
 	)
 	hm.proc_erode(hs, size, size, 5)
@@ -912,6 +956,14 @@ main :: proc() {
 		// Piece census + coverage proof for ModTer Full (see
 		// modtercheck.odin). No options: synthetic fields only.
 		os.exit(run_modtercheck())
+	case "makecheck":
+		o := default_opts()
+		o.proc_size = MAKECHECK_SIZE
+		o.proc_seed = MAKECHECK_SEED
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_makecheck(o))
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {

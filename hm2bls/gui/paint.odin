@@ -41,6 +41,7 @@ ID_PROC_SCALE :: 24
 ID_PROC_OCT   :: 25
 ID_PROC_ER    :: 26
 ID_PROC_SEA   :: 27
+ID_PROC_AGE   :: 46
 
 PROC_SIZE_MIN :: 16
 PROC_SIZE_MAX :: 1024
@@ -52,6 +53,8 @@ PROC_OCT_MAX  :: 8
 PROC_ER_MIN   :: 0
 PROC_ER_MAX   :: 60
 PROC_ER_DROPS :: 2000 // droplets per Erosion slider unit (max 120k)
+PROC_AGE_MIN  :: 0
+PROC_AGE_MAX  :: hm.PROC_FLOW_AGE_MAX
 PROC_SEA_MIN  :: 0
 PROC_SEA_MAX  :: 100
 
@@ -824,8 +827,10 @@ procgen_apply :: proc(app: ^App) {
 	hs := hm.procgen_heights2(size, app.proc_seed, recipe, app.proc_octaves,
 		f32(clamp(app.proc_scale, PROC_SCALE_MIN, PROC_SCALE_MAX)) / 3, sea_user)
 	defer delete(hs)
-	hm.proc_erode_droplets(hs, size, size,
-		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX) * PROC_ER_DROPS,
+	hm.proc_apply_continental_mask(hs, size, size, app.proc_mask, app.proc_seed, recipe.amp)
+	hm.proc_erode_hydraulic(hs, size, size,
+		clamp(app.proc_erosion, PROC_ER_MIN, PROC_ER_MAX),
+		clamp(app.proc_age, PROC_AGE_MIN, PROC_AGE_MAX),
 		u64(app.proc_seed + 1) * 0x9E3779B97F4A7C15 + 0x12345)
 	hm.proc_erode(hs, size, size, 5)
 	app.hm_height_ref = hm.procgen_stretch_peak(hs)
@@ -976,11 +981,46 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	}
 	y += 30
 
+	// Continental mask presets: two rows (Off/Island/Archipelago, then
+	// Peninsula/Continent), full names where they fit.
+	draw_label("Mask", r.x + 8, y + 4, col_text_dim)
+	mw1 := (r.w - 72 - 8 - 8) / 3
+	for i in 0 ..< 3 {
+		b := Rect{x = r.x + 72 + i * (mw1 + 4), y = y, w = mw1, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if int(app.proc_mask) == i {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, hm.PROC_MASK_NAMES[i], bg, fg) {
+			app.proc_mask = hm.Proc_Mask(i)
+		}
+	}
+	y += 28
+	mw2 := (r.w - 72 - 8 - 4) / 2
+	for i in 0 ..< 2 {
+		mi := i + 3
+		b := Rect{x = r.x + 72 + i * (mw2 + 4), y = y, w = mw2, h = 24}
+		bg := col_field_bg
+		fg := col_text_dim
+		if int(app.proc_mask) == mi {
+			bg = col_accent
+			fg = col_white
+		}
+		if button(ui, b, hm.PROC_MASK_NAMES[mi], bg, fg) {
+			app.proc_mask = hm.Proc_Mask(mi)
+		}
+	}
+	y += 30
+
 	paint_slider_row(ui, "Scale", &app.proc_scale, ID_PROC_SCALE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SCALE_MIN, PROC_SCALE_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Octaves", &app.proc_octaves, ID_PROC_OCT, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_OCT_MIN, PROC_OCT_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Erosion", &app.proc_erosion, ID_PROC_ER, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_ER_MIN, PROC_ER_MAX, 72)
+	y += 30
+	paint_slider_row(ui, "Age", &app.proc_age, ID_PROC_AGE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_AGE_MIN, PROC_AGE_MAX, 72)
 	y += 30
 	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72)
 	y += 30
@@ -1009,6 +1049,8 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	draw_label("replaces height + colour grids", r.x + 8, y, col_text_dim)
 	y += 20
 	draw_label("same seed + sliders = same map", r.x + 8, y, col_text_dim)
+	y += 20
+	draw_label("Age 0 = classic droplets, >0 = rivers", r.x + 8, y, col_text_dim)
 }
 
 // flora_tab holds the flora post-process options (trees & rocks): enable

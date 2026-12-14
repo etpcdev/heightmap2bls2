@@ -48,6 +48,12 @@ Settings :: struct {
 	// Flora density percent (1..100). Added without bumping
 	// SETTINGS_VERSION: missing field loads as 0, mapped to 100 on apply.
 	flora_density: int,
+	// Make-tab continental mask (Proc_Mask as int: 0 = None/off) and flow
+	// erosion age (0 = classic droplet engine, >0 = flow/river solver).
+	// Added without bumping SETTINGS_VERSION: old files load as 0/0, which
+	// is the documented off/default path (byte-identical old output).
+	proc_mask:     int,
+	proc_age:      int,
 	// mtime of the last successful Generate (ns). Recognises the app's own
 	// output across restarts, so reopening the app and pressing Generate
 	// does not ask for an overwrite confirmation on our own file.

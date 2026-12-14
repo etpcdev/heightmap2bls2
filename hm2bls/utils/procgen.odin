@@ -518,3 +518,258 @@ proc_erode :: proc(h: []f32, w, height, iters: int) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Continental masks (Make tab): low-frequency land/water shaping applied to
+// the height field before erosion. None is a strict no-op (the generator
+// never touches the field, so output stays byte-identical to the old path).
+// All shapes are deterministic functions of (mask, seed) — the seed feeds
+// both the low-frequency coastline warp and the archipelago island layout.
+// ---------------------------------------------------------------------------
+
+PROC_MASK_COUNT :: 5
+
+Proc_Mask :: enum {
+	None,
+	Island,
+	Archipelago,
+	Peninsula,
+	Continent,
+}
+
+PROC_MASK_NAMES := [PROC_MASK_COUNT]string{
+	"None",
+	"Island",
+	"Archipelago",
+	"Peninsula",
+	"Continent",
+}
+
+// proc_apply_continental_mask biases hs in place toward one continental
+// silhouette. amp is the recipe amplitude (masks scale with terrain relief so
+// mountains still get real coastlines and drowned basins stay drowned).
+// The mask is additive: the Sea slider and theme sea offset still shift the
+// water table on top of it, and erosion carves the masked terrain normally.
+proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, seed: int, amp: f32) {
+	if mask == .None || len(hs) != w * height || w < 2 || height < 2 {
+		return
+	}
+	mseed := u64(seed + 1) * 0x9E3779B97F4A7C15 + 0x5A17C3D9
+	scale := clamp(amp / 0.48, 0.7, 1.55)
+	// Archipelago island centres + radii: fixed count, seeded layout, order
+	// fixed so the field is deterministic.
+	ARCH_N :: 8
+	cx, cy, cr: [ARCH_N]f32
+	{
+		st := mseed | 1
+		for i in 0 ..< ARCH_N {
+			st = proc_drop_next(&st)
+			cx[i] = (f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) - 0.5) * 1.30
+			st = proc_drop_next(&st)
+			cy[i] = (f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) - 0.5) * 1.30
+			st = proc_drop_next(&st)
+			cr[i] = 0.23 + f32((st >> 11) & 0xFFFFFF) / f32(1 << 24) * 0.19
+		}
+	}
+	nseed_a := mseed ~ 0x3C6EF372FE94F82B
+	nseed_b := mseed ~ 0xA54FF53A5F1D36F1
+	inv_w := 2 / f32(w)
+	inv_h := 2 / f32(height)
+	for y in 0 ..< height {
+		ny := (f32(y) + 0.5) * inv_h - 1
+		for x in 0 ..< w {
+			i := y * w + x
+			nx := (f32(x) + 0.5) * inv_w - 1
+			n1 := proc_fbm(nx * 1.55 + 7.3, ny * 1.55 + 2.9, 3, nseed_a)
+			n2 := proc_fbm(nx * 1.55 + 13.7, ny * 1.55 + 8.1, 3, nseed_b)
+			delta := f32(0)
+			switch mask {
+			case .None:
+				return
+			case .Island:
+				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.36
+				v := 1 - proc_smooth(0.35, 0.90, d)
+				delta = (v * 0.58 - 0.30) * scale
+			case .Archipelago:
+				wx := nx + (n1 - 0.5) * 0.28
+				wy := ny + (n2 - 0.5) * 0.28
+				k := f32(-2)
+				for j in 0 ..< ARCH_N {
+					dx := wx - cx[j]
+					dy := wy - cy[j]
+					dd := math.sqrt(dx * dx + dy * dy)
+					kk := 1 - dd / cr[j]
+					if kk > k {
+						k = kk
+					}
+				}
+				delta = (k * 0.62 - 0.21) * scale
+			case .Peninsula:
+				s := nx + (n1 - 0.5) * 0.45
+				v := 1 - proc_smooth(-0.40, 0.30, s)
+				delta = (v * 0.60 - 0.31) * scale
+			case .Continent:
+				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.45
+				v := 1 - proc_smooth(0.65, 1.25, d)
+				delta = (v * 0.62 - 0.31) * scale
+			}
+			hs[i] += delta
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Flow/river-grade hydraulic erosion (Make tab Age slider, CLI --age).
+//
+// When age > 0 this replaces the legacy droplet pass with a deterministic
+// D8 stream-power solver: each pass routes every cell to its steepest
+// down-slope neighbour (8-neighbour, diagonal weighted 1/sqrt2), accumulates
+// fill from every higher cell by processing in descending-height order
+// (binary max-heap, index tie-break -> total order), then lowers each cell
+// toward its receiver by a fraction of the local drop weighted by normalized
+// flow accumulation ^ 0.70 and the Erosion slider (accumulation is scaled by
+// width/128 so channel strength is comparable across 128..1024 maps, seed
+// rotates the equal-slope tie order). Cells never cross below their
+// receiver, the global minimum never moves, and the surface stays finite;
+// a thermal talus pass follows in the caller as before.
+//
+// age == 0 keeps the legacy droplet algorithm byte-identical. Age is capped
+// at PROC_FLOW_AGE_MAX (60), erosion at PROC_FLOW_ER_MAX (60).
+// ---------------------------------------------------------------------------
+
+PROC_FLOW_ER_MAX  :: 60
+PROC_FLOW_AGE_MAX :: 60
+
+proc_flow_higher :: proc(h: []f32, a, b: int) -> bool {
+	if h[a] != h[b] {
+		return h[a] > h[b]
+	}
+	return a > b
+}
+
+proc_flow_sift_down :: proc(order: []int, h: []f32, start, count: int) {
+	root := start
+	for {
+		child := root * 2 + 1
+		if child >= count {
+			break
+		}
+		if child + 1 < count && proc_flow_higher(h, order[child+1], order[child]) {
+			child += 1
+		}
+		if proc_flow_higher(h, order[child], order[root]) {
+			order[root], order[child] = order[child], order[root]
+			root = child
+		} else {
+			break
+		}
+	}
+}
+
+proc_erode_flow :: proc(h: []f32, w, height, erosion, age: int, seed: u64) {
+	if len(h) != w * height || w < 3 || height < 3 || erosion <= 0 || age <= 0 {
+		return
+	}
+	n := w * height
+	recv := make([]int, n)
+	acc := make([]f32, n)
+	order := make([]int, n)
+	defer delete(recv)
+	defer delete(acc)
+	defer delete(order)
+
+	// Deterministic neighbour order (N, NE, E, SE, S, SW, W, NW). The seed
+	// rotates the tie-break start so equal-slope routing is seed-dependent
+	// while remaining fully deterministic for a given seed.
+	dxs := [8]int{0, 1, 1, 1, 0, -1, -1, -1}
+	dys := [8]int{-1, -1, 0, 1, 1, 1, 0, -1}
+	inv_dist := [8]f32{1, 0.70710678, 1, 0.70710678, 1, 0.70710678, 1, 0.70710678}
+	rot := int(seed % 8)
+
+	str := clamp(f32(erosion) / f32(PROC_FLOW_ER_MAX), 0, 1)
+	inv_area := 1 / f32(n)
+	for _ in 0 ..< clamp(age, 0, PROC_FLOW_AGE_MAX) {
+		// 1. Steepest-descent D8 receiver (strictly lower only).
+		for y in 0 ..< height {
+			for x in 0 ..< w {
+				i := y * w + x
+				hi := h[i]
+				best := f32(0)
+				r := -1
+				for kk in 0 ..< 8 {
+					k := (kk + rot) % 8
+					nx := x + dxs[k]
+					ny := y + dys[k]
+					if nx < 0 || nx >= w || ny < 0 || ny >= height {
+						continue
+					}
+					drop := hi - h[ny * w + nx]
+					if drop <= 0 {
+						continue
+					}
+					sl := drop * inv_dist[k]
+					if sl > best {
+						best = sl
+						r = ny * w + nx
+					}
+				}
+				recv[i] = r
+			}
+		}
+		// 2. Flow accumulation: descending height order via max-heap.
+		for i in 0 ..< n {
+			order[i] = i
+			acc[i] = 1
+		}
+		for start := n / 2 - 1; start >= 0; start -= 1 {
+			proc_flow_sift_down(order, h, start, n)
+		}
+		count := n
+		for count > 0 {
+			root := order[0]
+			count -= 1
+			if count > 0 {
+				order[0] = order[count]
+				proc_flow_sift_down(order, h, 0, count)
+			}
+			r := recv[root]
+			if r >= 0 {
+				acc[r] += acc[root]
+			}
+		}
+		// 3. Stream-power incision: fraction k of the drop to the receiver,
+		// weighted by normalized flow^0.5. k capped below 1 so heights stay
+		// monotone toward the receiver and never overshoot.
+		for i in 0 ..< n {
+			r := recv[i]
+			if r < 0 {
+				continue
+			}
+			drop := h[i] - h[r]
+			if drop <= 1e-7 {
+				continue
+			}
+			af := clamp(acc[i] * inv_area * (f32(w) / 128.0), 0, 1)
+			flow := math.pow(af, 0.70)
+			k := str * 70.0 * flow
+			if k > 0.5 {
+				k = 0.5
+			}
+			if k > 0 {
+				h[i] -= drop * k
+			}
+		}
+	}
+}
+
+// proc_erode_hydraulic is the shared Make-tab hydraulic stage: age 0 runs
+// the legacy droplet engine (byte-identical old output), age > 0 runs the
+// flow-accumulation solver. Thermal talus (proc_erode) stays in the callers
+// after this stage, as before.
+proc_erode_hydraulic :: proc(h: []f32, w, height, erosion, age: int, seed: u64) {
+	if age <= 0 {
+		proc_erode_droplets(h, w, height, clamp(erosion, 0, PROC_FLOW_ER_MAX) * 2000, seed)
+		return
+	}
+	proc_erode_flow(h, w, height, erosion, age, seed)
+}

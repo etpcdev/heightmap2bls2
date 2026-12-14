@@ -247,8 +247,10 @@ App :: struct {
 	proc_size:    int, // map edge in px (256 / 512 / 1024 buttons)
 	proc_scale:   int, // feature scale 1..8 (3 = recipe neutral; default 1)
 	proc_octaves: int, // fBm octaves 1..8
-	proc_erosion: int, // droplet erosion 0..60 (x2000 droplets) + talus finish
+	proc_erosion: int, // hydraulic erosion strength 0..60 (legacy droplets or flow)
+	proc_age:     int, // flow/river erosion age 0..60 (0 = classic droplets)
 	proc_sea:     int, // water table 0..100 (50 neutral, 100 flooded)
+	proc_mask:    hm.Proc_Mask, // continental mask preset (default None/off)
 	biome_menu_open: bool, // Make-tab theme dropdown expanded (drawn last)
 	biome_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 	folio_open:      [3]bool, // Colour-tab biome folders expanded (Natural/Exotic/Worlds)
@@ -340,7 +342,9 @@ new_app :: proc() -> App {
 		proc_scale = 1,
 		proc_octaves = 4,
 		proc_erosion = 12,
+		proc_age = 0,
 		proc_sea = 50,
+		proc_mask = .None,
 		folio_open = {true, true, true},
 		pv_shade = true,
 		pv_show_pal = true,
@@ -391,6 +395,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_gran = 4
 	app.modter_smooth = 0
 	app.pv_shade = true
+	app.proc_mask = .None
+	app.proc_age = 0
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
@@ -453,6 +459,8 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		pv_shade = app.pv_shade,
 		flora = app.flora,
 		flora_density = app.flora_density,
+		proc_mask = int(app.proc_mask),
+		proc_age = clamp(app.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		last_out_ns = app.gen_wrote_ns,
 	}
 }
@@ -515,6 +523,16 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
+	if s.proc_mask >= 0 && s.proc_mask < hm.PROC_MASK_COUNT {
+		app.proc_mask = hm.Proc_Mask(s.proc_mask)
+	} else {
+		app.proc_mask = .None
+	}
+	if s.proc_age >= 0 && s.proc_age <= hm.PROC_FLOW_AGE_MAX {
+		app.proc_age = s.proc_age
+	} else {
+		app.proc_age = 0
+	}
 }
 
 // reset_settings_keep_images restores factory defaults for everything
