@@ -268,6 +268,16 @@ App :: struct {
 	help_open:   bool, // Help panel visible (F1 / footer button)
 	help_sel:    int, // Help panel section
 	help_scroll: f32, // Help body scroll offset (px)
+	// Opt-in update check (gui/update.odin): persisted mode + first-boot
+	// consent modal + at most one background request per launch.
+	update_mode:    hm.Update_Mode, // Unasked / Enabled / Disabled (persisted)
+	update_open:    bool, // first-boot consent modal visible
+	upd_started:    bool, // a check was launched this session (once)
+	upd_busy:       bool, // worker running
+	upd_thread:     ^thread.Thread,
+	upd_job:        ^Update_Job,
+	upd_out:        hm.Update_Outcome, // latest result (owned strings)
+	upd_dismissed:  bool, // banner closed for this session
 	status_hist: [5]string, // newest-first status log for the Help panel
 	status_hist_n: int,
 	arm:         Arm_State, // two-press confirm shared by destructive buttons
@@ -365,6 +375,12 @@ new_app :: proc() -> App {
 		app.status = "restored last session"
 		app.status_ok = true
 	}
+	// First boot / upgrade / factory Reset: ask once for update-check
+	// consent. The answer is persisted; this never appears again unless
+	// Reset returns the field to Unasked.
+	if app.update_mode == .Unasked {
+		app.update_open = true
+	}
 	preset_refresh_list(&app)
 	return app
 }
@@ -391,6 +407,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_gran = 4
 	app.modter_smooth = 0
 	app.pv_shade = true
+	app.update_mode = .Unasked // factory Reset returns to the consent prompt
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
@@ -454,6 +471,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		flora = app.flora,
 		flora_density = app.flora_density,
 		last_out_ns = app.gen_wrote_ns,
+		update_check = int(app.update_mode),
 	}
 }
 
@@ -515,6 +533,9 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
+	// Missing/unknown values (old files, old presets) become Unasked —
+	// the opt-in prompt is intentionally shown again on upgrade.
+	app.update_mode = hm.update_mode_valid(s.update_check)
 }
 
 // reset_settings_keep_images restores factory defaults for everything
@@ -702,6 +723,11 @@ run :: proc() {
 	rl.SetExitKey(rl.KeyboardKey.KEY_NULL)
 	rl.SetWindowMinSize(640, 480)
 	rl.SetTargetFPS(60)
+	// Opt-in update check: exactly one background request per launch, and
+	// only after a real window exists (a failed headless start sends none).
+	if app.update_mode == .Enabled {
+		update_launch(&app)
+	}
 	// System monospace for all UI text (fc-match / Fonts lookup with
 	// bundled-path fallbacks; helpers degrade to the default font).
 	app.font, app.font_ok = load_mono_font()
@@ -770,6 +796,7 @@ app_free :: proc(app: ^App) {
 		for !thread.is_done(app.bm_thread) {}
 		biome_finish(app)
 	}
+	update_free(app)
 	if app.hm_tex.id != 0 {
 		rl.UnloadTexture(app.hm_tex)
 	}
@@ -968,6 +995,7 @@ frame :: proc(app: ^App) {
 
 	refresh_previews(app)
 	gen_poll(app)
+	update_poll(app)
 	// Destructive buttons: a click anywhere else disarms the pending press.
 	arm_update(&ui, &app.arm)
 
@@ -983,10 +1011,19 @@ frame :: proc(app: ^App) {
 		colorset_edit_capture(&ui)
 	}
 
+	// First-boot update consent modal: same two-pass contract as Help and
+	// the highest priority input owner (it only exists before any answer).
+	if app.update_open {
+		update_prompt_panel(&ui, app, true)
+		ui.mouse_clicked = false
+		ui.mouse_released = false
+		ui.mouse_down = false
+	}
+
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.update_open {
 		app.help_open = !app.help_open
 	}
 	if app.help_open {
@@ -996,13 +1033,16 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open || app.cs_edit_open
+	ui.modal = app.help_open || app.cs_edit_open || app.update_open
 
-	// Esc closes the topmost thing: Help, the colourset editor, a focused
-	// text/number box (the widget itself cancels + defocuses), a dropdown,
-	// else the paint editor.
+	// Esc closes the topmost thing: update consent, Help, the colourset
+	// editor, a focused text/number box (the widget itself cancels +
+	// defocuses), a dropdown, else the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
-		if app.help_open {
+		if app.update_open {
+			// The modal's input pass already turned this into "No thanks";
+			// never fall through to closing the paint editor as well.
+		} else if app.help_open {
 			app.help_open = false
 		} else if app.cs_edit_open {
 			// A focused box eats the first Esc (restores its value);
@@ -1025,7 +1065,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open && !app.cs_edit_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.update_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -1039,7 +1079,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && !app.cs_edit_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -1502,6 +1542,7 @@ frame :: proc(app: ^App) {
 		refresh_voxel(app)
 		biome_poll(app)
 		voxel_draw(&ui, app, three_d)
+		update_banner(&ui, app, preview)
 	}
 	if app.paint_open {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
@@ -1540,6 +1581,15 @@ frame :: proc(app: ^App) {
 		colorset_edit_panel(&eui, app)
 		ui.focus = eui.focus // the modal's boxes own the focus id
 	}
+	// Consent modal draws above everything (it only exists until answered).
+	if app.update_open {
+		hui := ui
+		hui.mouse_pos = _update_mouse
+		hui.mouse_clicked = false
+		hui.mouse_released = false
+		hui.mouse_down = false
+		update_prompt_panel(&hui, app, false)
+	}
 	// Tab / Shift+Tab walk the numeric fields in panel order (they register
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
@@ -1557,7 +1607,7 @@ tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.update_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
