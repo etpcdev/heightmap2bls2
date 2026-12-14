@@ -281,6 +281,23 @@ App :: struct {
 	ow_path:     string, // output the arm applies to (heap clone)
 	ow_until:    f64, // rl.GetTime() deadline for the arm
 	biome_sel:   int, // keyboard-highlighted theme menu cell
+
+	// height curve remap (see gui/height_curve.odin + utils/height_curve.odin)
+	height_curve:       hm.Height_Curve, // persisted setting (identity = off)
+	curve_open:         bool, // modal editor visible
+	curve_edit:         hm.Height_Curve, // working copy inside the modal
+	curve_sel:          int, // selected control point index
+	curve_drag:         bool, // dragging a control point
+	curve_drag_idx:     int, // point being dragged
+	curve_last_click_t: f64, // double-click detection on the graph
+	curve_last_click_x: f32,
+	curve_last_click_y: f32,
+	curve_base_rgba:    []u8, // pre-modal grid snapshot for preview/cancel/undo
+	curve_base_h16:     []u16,
+	curve_base_has_h16: bool,
+	curve_base_seq:     int,
+	curve_base_edited:  bool,
+	curve_hist:         [64]f32, // normalized input-height histogram (graph backdrop)
 }
 
 // exe_base_dir returns the project root (the dir AGENTS.md lives in) no
@@ -352,6 +369,9 @@ new_app :: proc() -> App {
 		cv_cm = hm.canvas_view_reset(),
 		cv_bm = hm.canvas_view_reset(),
 		hm_overlay = 35,
+		height_curve = hm.height_curve_default(),
+		curve_edit = hm.height_curve_default(),
+		curve_sel = 2,
 	}
 	apply_factory_defaults(&app)
 	// One-time import of presets saved next to the binary by older builds.
@@ -390,6 +410,7 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_size = 8
 	app.modter_gran = 4
 	app.modter_smooth = 0
+	app.height_curve = hm.height_curve_default()
 	app.pv_shade = true
 	// Heap-cloned: refresh_voxel/generate delete + re-clone these, and
 	// deleting a string literal would free static memory (crashed once).
@@ -454,6 +475,7 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		flora = app.flora,
 		flora_density = app.flora_density,
 		last_out_ns = app.gen_wrote_ns,
+		height_curve = app.height_curve,
 	}
 }
 
@@ -512,6 +534,7 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.modter_size = hm.modter_valid_size(s.modter_size)
 	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	app.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
+	app.height_curve = hm.height_curve_normalized(s.height_curve)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
@@ -787,6 +810,7 @@ app_free :: proc(app: ^App) {
 	hm.colorset_grouped_destroy(&app.cs_pal)
 	delete(app.cs_pal_key)
 	hm.preview_free(&app.pv)
+	curve_modal_abort(app)
 	paint_clear(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
@@ -878,6 +902,9 @@ load_texture :: proc(app: ^App, slot: int, path: string) -> bool {
 // changing the path retries naturally via the mismatch above).
 refresh_previews :: proc(app: ^App) {
 	if app.hm_path != app.hm_loaded {
+		if app.curve_open {
+			curve_modal_abort(app)
+		}
 		if app.hm_path == "" {
 			// Image gone: drop edits too (undo of a stale grid must
 			// never resurrect under a future load).
@@ -982,11 +1009,17 @@ frame :: proc(app: ^App) {
 	if cs_edit_pass {
 		colorset_edit_capture(&ui)
 	}
+	// Height curve editor modal (gui/height_curve.odin): same capture
+	// contract, passed at the end of the frame on top of everything.
+	curve_pass := app.curve_open
+	if curve_pass {
+		curve_modal_capture(&ui)
+	}
 
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.curve_open {
 		app.help_open = !app.help_open
 	}
 	if app.help_open {
@@ -996,11 +1029,11 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open || app.cs_edit_open
+	ui.modal = app.help_open || app.cs_edit_open || app.curve_open
 
-	// Esc closes the topmost thing: Help, the colourset editor, a focused
-	// text/number box (the widget itself cancels + defocuses), a dropdown,
-	// else the paint editor.
+	// Esc closes the topmost thing: Help, the colourset editor, the height
+	// curve editor, a focused text/number box (the widget itself cancels +
+	// defocuses), a dropdown, else the paint editor.
 	if rl.IsKeyPressed(rl.KeyboardKey.ESCAPE) {
 		if app.help_open {
 			app.help_open = false
@@ -1009,6 +1042,13 @@ frame :: proc(app: ^App) {
 			// with nothing focused the modal closes.
 			if app.ui_focus == 0 {
 				cs_edit_close(app, &ui)
+			}
+		} else if app.curve_open {
+			if app.ui_focus == 0 {
+				curve_modal_cancel(app)
+				ui.focus = 0
+				app.ui_focus = 0
+				num_cancel_session()
 			}
 		} else if app.ui_focus != 0 {
 			// consumed by the focused box
@@ -1025,7 +1065,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open && !app.cs_edit_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.curve_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -1039,7 +1079,7 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && !app.cs_edit_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.curve_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
 		// Undo targets the active tab's layer (Height/Make/Flora = heights;
 		// Colour = file stack or biome backup by source).
 		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
@@ -1540,6 +1580,19 @@ frame :: proc(app: ^App) {
 		colorset_edit_panel(&eui, app)
 		ui.focus = eui.focus // the modal's boxes own the focus id
 	}
+	// Height curve editor modal: deferred widget/draw pass with the frame's
+	// captured mouse edges restored.
+	if app.curve_open && curve_pass {
+		eui := ui
+		eui.mouse_pos = _curve_mouse
+		eui.mouse_clicked = _curve_clicked
+		eui.mouse_released = _curve_released
+		eui.mouse_down = _curve_down
+		eui.modal = false
+		eui.clip_on = false
+		curve_modal_panel(&eui, app)
+		ui.focus = eui.focus
+	}
 	// Tab / Shift+Tab walk the numeric fields in panel order (they register
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
@@ -1557,7 +1610,7 @@ tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.curve_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)

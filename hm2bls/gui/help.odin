@@ -80,6 +80,8 @@ HELP_TABS := [?]Help_Line{
 	{"Size = radius in px, Str = plates per dab. Shapes: Disc,", false},
 	{"Square, Height (cluster of lobes). Flat paints toward a", false},
 	{"target brightness (Z field).", false},
+	{"Curve... opens the monotone height remap (drag points,", false},
+	{"double-click adds; Apply = one undo step, Esc cancels).", false},
 	{"Colour", true},
 	{"Paint the colormap. Source File = the loaded image,", false},
 	{"Biome = the generated layer. Scatter = patchy strokes,", false},
