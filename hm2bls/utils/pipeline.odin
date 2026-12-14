@@ -71,6 +71,13 @@ Generate_Params :: struct {
 	// nothing. Appended last on purpose: earlier fields keep their order so
 	// parallel edits to this struct stay merge-clean.
 	cancel:          ^bool,
+	// Optional colour features (roadmap P3, all default off; appended last
+	// so earlier field order stays merge-clean). Off = byte-identical legacy
+	// output.
+	perceptual_colour: bool, // nearest colour in CIELAB instead of Euclidean RGBA
+	colour_dither:     bool, // ordered 8x8 Bayer dither between two nearest slots
+	hillshade:         bool, // baked NW lighting + valley AO on the colour grid
+	slope_tint:        bool, // altitude/slope tint (green low / rock steep / snow high)
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -172,7 +179,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	t1 := time.now()
 
 	// --- map colours (per pixel; modTer samples the cell centre later) ---
-	indices_px, map_ok := map_colors(cm_img, cs)
+	cm_opts := Color_Map_Opts{perceptual = p.perceptual_colour, dither = p.colour_dither}
+	indices_px, map_ok := map_colors_opts(cm_img, cs, cm_opts)
 	if !map_ok {
 		return "colour mapping failed", false
 	}
@@ -232,6 +240,21 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		delete(indices)
 		indices = nil
 		surf := modter_prepare_heights(hf, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
+		if p.hillshade || p.slope_tint {
+			// Colour post-processing runs before the X mirror so preview and
+			// save derive the same shade per source cell (see COLOR_FX.md).
+			postprocess_colours(
+				cc,
+				surf,
+				cw,
+				ch,
+				modter_step_px(full_gran),
+				cs,
+				cm_opts,
+				p.hillshade,
+				p.slope_tint,
+			)
+		}
 		// Same X-axis fix as the classic path, applied to the cell grid before
 		// the tiler so every piece angle/census sees game orientation.
 		mirror_columns(surf, cw, ch)
@@ -270,6 +293,23 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		}
 	}
 	if !is_full {
+		if p.hillshade || p.slope_tint {
+			// Baked colour post-processing on the final pixel grid (before the
+			// X mirror: preview keeps the unmirrored grid, so both agree per
+			// source cell). Heights are the finalized plate grid; pitch is the
+			// small brick's world footprint.
+			postprocess_colours(
+				indices,
+				heights,
+				w,
+				h,
+				f32(small.shape_x) * 0.5,
+				cs,
+				cm_opts,
+				p.hillshade,
+				p.slope_tint,
+			)
+		}
 		// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
 		// camera looking along -Y, and in that view screen-right is -X while
 		// image columns increase to the right. Emitting straight from image
