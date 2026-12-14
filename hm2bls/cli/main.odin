@@ -10,6 +10,7 @@
 //   hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]
 //   hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]
 //   hm2bls-cli biomes
+//   hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]
 //   hm2bls-cli --version
 package main
 
@@ -301,6 +302,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
 	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
+	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --colour-source file|biome|material (file; biome = themed zoned painter over")
@@ -333,6 +335,7 @@ usage :: proc() {
 	fmt.println("  --solve (k-means 64-colour palette minimising mapping error on the grid)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
 	fmt.println("  make opts above synthesise a colour map when --cm is omitted")
+	fuzz_usage()
 }
 
 parse_preset :: proc(s: string) -> (hm.Brick_Preset, bool) {
@@ -633,20 +636,10 @@ report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
 	)
 }
 
-run_gen :: proc(o: Gen_Opts) -> int {
-	// A colormap input is only needed for the File colour source; --colour-source
-	// biome|material paints the colours from the height grid instead.
-	if o.hm_path == "" || o.cs_path == "" || o.out_path == "" ||
-		(o.colour_source == .File && o.cm_path == "") {
-		if o.colour_source == .File {
-			fmt.println("error: gen needs --hm, --cm, --cs and --out (or --colour-source biome|material to skip --cm)")
-		} else {
-			fmt.println("error: gen needs --hm, --cs and --out")
-		}
-		return 2
-	}
-	t: hm.Gen_Times
-	p := hm.Generate_Params{
+// gen_params_from_opts maps CLI opts onto the pipeline params (shared by
+// run_gen and the fuzz harness so both drive the exact same path).
+gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
+	return hm.Generate_Params{
 		hm_path = o.hm_path,
 		cm_path = o.cm_path,
 		cs_path = o.cs_path,
@@ -678,6 +671,22 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		colour_theme = o.theme,
 		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 	}
+}
+
+run_gen :: proc(o: Gen_Opts) -> int {
+	// A colormap input is only needed for the File colour source; --colour-source
+	// biome|material paints the colours from the height grid instead.
+	if o.hm_path == "" || o.cs_path == "" || o.out_path == "" ||
+		(o.colour_source == .File && o.cm_path == "") {
+		if o.colour_source == .File {
+			fmt.println("error: gen needs --hm, --cm, --cs and --out (or --colour-source biome|material to skip --cm)")
+		} else {
+			fmt.println("error: gen needs --hm, --cs and --out")
+		}
+		return 2
+	}
+	t: hm.Gen_Times
+	p := gen_params_from_opts(o)
 	if o.times {
 		p.times = &t
 	}
@@ -1152,6 +1161,12 @@ main :: proc() {
 			cs_path, _ = filepath.join({base, "hm2bls", "resources", "colorset_default.txt"}, context.temp_allocator)
 		}
 		os.exit(run_materialcheck(cs_path, out_png))
+	case "fuzz":
+		cfg, fok := parse_fuzz_flags(rest)
+		if !fok {
+			os.exit(2)
+		}
+		os.exit(run_fuzz(cfg))
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {

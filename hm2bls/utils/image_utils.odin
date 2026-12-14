@@ -93,10 +93,12 @@ load_image_rgba :: proc(
 
 	new_width := c.int(resize_width)
 	new_height := c.int(resize_height)
-	if resize_width == 0 {
+	// 0 (and any nonsensical negative target) means native size; a negative
+	// width used to reach the slice `make` below as a negative length.
+	if resize_width <= 0 {
 		new_width = width
 	}
-	if resize_height == 0 {
+	if resize_height <= 0 {
 		new_height = height
 	}
 

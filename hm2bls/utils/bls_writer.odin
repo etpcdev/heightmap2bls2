@@ -47,6 +47,18 @@ brick_line :: proc(
 	brick_line_ex(b, ui_name, x, y, z, angle, color_index, bl_id, write_owner, print_name, 0, 0, true, true, true)
 }
 
+// print_name_valid reports whether a ModTer print name can be emitted as
+// the bare print token of a brick line: no whitespace/control bytes and no
+// double quote (the line parser splits on the first quote). Empty is valid.
+print_name_valid :: proc(s: string) -> bool {
+	for r in s {
+		if r <= ' ' || r == 0x7f || r == '"' {
+			return false
+		}
+	}
+	return true
+}
+
 // write_latin1 appends s as Latin-1 (Blockland's save encoding): runes
 // < 256 become a single byte (so "°" U+00B0 writes 0xB0, not its 2-byte
 // UTF-8 form), anything else becomes '?'. ASCII output is byte-identical
