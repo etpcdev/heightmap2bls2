@@ -1753,7 +1753,7 @@ frame :: proc(app: ^App) {
 		row.y += ROW_BOX_NEXT
 	}
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Rivers (channels + bank reeds)", &app.rivers,
-		tip = "Flow-accumulation river networks: carve downhill channels, colour beds/banks and seed reeds.")
+		tip = "Flow-accumulation river networks: carve downhill water channels inset in the terrain and seed bank reeds.")
 	row.y += ROW_LABEL_BOX
 	river_strength_manual := 0
 	slider_num_row(&ui, "River strength (plates)", &app.river_strength, &river_strength_manual, ID_RIVER_STRENGTH, row, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX, false,

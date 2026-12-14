@@ -22,9 +22,10 @@ import a2b "../asset2bls"
 //   4. live preview estimate == the real generate flora count with the same
 //      explicit water level, and saves are byte-identical on rerun (the water
 //      plane itself is view-only Preview metadata, never a save input);
-//   5. Make's Sea-to-water-level derivation is deterministic and coherent:
-//      generated sea-floor cells sit at/below the resolved water level and
-//      higher Sea floods more of the map;
+//   5. Make preserves the Water level setting: Auto (encoded 0) and explicit
+//      percent round-trip through --save-settings / --settings unchanged,
+//      generation never rewrites the setting, and higher Sea still floods
+//      more of the map floor;
 //   6. Settings JSON round-trips water_level explicitly and old presets load
 //      as Auto (0 = legacy behaviour).
 
@@ -64,19 +65,6 @@ wc_floor_count :: proc(hs: []f32) -> int {
 	return n
 }
 
-wc_clamped_flat :: proc(hs: []f32) -> bool {
-	if len(hs) == 0 {
-		return true
-	}
-	mn, mx := f32(1), f32(0)
-	for v in hs {
-		c := clamp(v, 0, 1)
-		mn = min(mn, c)
-		mx = max(mx, c)
-	}
-	return mx <= mn + 1e-6
-}
-
 // Flat low half (the lake/sea floor at plate 0) and flat high half (land at
 // max_z): an unambiguous synthetic below/above-water split.
 wc_ramp_heights :: proc(w, h, max_z: int) -> []int {
@@ -109,23 +97,6 @@ wc_make_heights :: proc(theme, sea, size, seed: int) -> []f32 {
 	hm.proc_erode(hs, size, size, 5)
 	_ = hm.procgen_stretch_peak(hs)
 	return hs
-}
-
-// wc_finalize_heights mirrors the pipeline's source-image -> integer plate
-// grid for a Make height field (clamp to 0..1, 8-bit read, max_z resize).
-wc_finalize_heights :: proc(hs: []f32, size, max_z: int) -> []int {
-	plates := make([]f32, len(hs))
-	defer delete(plates)
-	for v, i in hs {
-		q := int(math.round(f64(clamp(v, 0, 1)) * 255.0))
-		plates[i] = f32(q)
-	}
-	_, _ = hm.finalize_heights_f32(plates, max_z, 1, false, .Default, 8)
-	out := make([]int, len(plates))
-	for v, i in plates {
-		out[i] = int(math.round(f64(v)))
-	}
-	return out
 }
 
 wc_run_emit :: proc(
@@ -480,38 +451,69 @@ run_watercheck :: proc(o: Gen_Opts) -> int {
 		os.remove_all(dir)
 	}
 
-	// --- 5. Make Sea -> water level coherence ------------------------------
+	// --- 5. Make preserves Water level; Sea still shapes terrain -----------
 	{
-		MS := 96
-		for pair in ([][2]int{{int(a2b.Biome.Pine), 50}, {int(a2b.Biome.Coral_Atoll), 50}, {int(a2b.Biome.Swamp), 50}, {int(a2b.Biome.Swamp), 90}}) {
-			theme := pair[0]
-			sea := pair[1]
-			hs := wc_make_heights(theme, sea, MS, 1234)
-			defer delete(hs)
-			pct := hm.water_auto_pct_f32(hs)
-			pct2 := hm.water_auto_pct_f32(hs)
-			wc_expect(&wc, pct == pct2, "Make water level derivation deterministic")
-			heights := wc_finalize_heights(hs, MS, 300)
-			defer delete(heights)
-			wl := hm.water_level_encode(false, pct)
-			fw := hm.flora_water_for(heights, MS, MS, wl)
-			if fw.valid {
-				bad_floor := 0
-				for v, i in hs {
-					if clamp(v, 0, 1) <= 0.00001 {
-						if heights[i] > fw.sea {
-							bad_floor += 1
-						}
-					}
-				}
-				wc_expect(&wc, bad_floor == 0, "Make: generated sea-floor cells are at/below the derived water level")
-			} else {
-				// Perfectly flat map has no water concept; acceptable only
-				// when the generated (clamped) field really is flat.
-				wc_expect(&wc, wc_clamped_flat(hs), "Make flat grid: no water concept only when field flat")
-			}
+		// CLI default: Auto stays encoded 0 (legacy 5% percentile), never an
+		// explicit 0% level (encoded 1) — the reported regression.
+		def_o := default_opts()
+		wc_expect(&wc, def_o.water_auto && def_o.water_pct == hm.WATER_AUTO_DISPLAY_PCT,
+			"CLI default opts keep Water level Auto")
+		wc_expect(&wc, hm.water_level_encode(true, hm.WATER_AUTO_DISPLAY_PCT) == 0,
+			"CLI Auto encodes water_level 0 (not explicit 0%)")
+
+		// Settings load -> opts -> settings round-trips both Auto and
+		// explicit water percent untouched.
+		exp_s := hm.Settings{version = hm.SETTINGS_VERSION, water_level = hm.water_level_encode(false, 25)}
+		exp_o := default_opts()
+		apply_settings_to_opts(&exp_o, exp_s)
+		exp_rt := hm.water_level_decode(opts_to_settings(exp_o).water_level)
+		wc_expect(&wc, !exp_o.water_auto && exp_o.water_pct == 25 && !exp_rt.auto && exp_rt.pct == 25,
+			"CLI settings load -> opts -> settings preserves explicit 25%")
+		auto_s := hm.Settings{version = hm.SETTINGS_VERSION, water_level = 0}
+		auto_o := default_opts()
+		apply_settings_to_opts(&auto_o, auto_s)
+		wc_expect(&wc, auto_o.water_auto && opts_to_settings(auto_o).water_level == 0,
+			"CLI settings load -> opts -> settings preserves Auto (0)")
+
+		// Regression proof through the real make pipeline: default make with
+		// --save-settings must keep Auto (water_level 0) after generation (no
+		// derived override / post-make rewrite), and explicit --water 25 must
+		// stay 25% (encoded 26).
+		dir := fmt.tprintf("/tmp/opencode/hm2bls_watercheck_make_%d", os.get_pid())
+		os.remove_all(dir)
+		os.make_directory(dir)
+
+		out_a, _ := filepath.join({dir, "make_auto.bls"}, context.temp_allocator)
+		set_a, _ := filepath.join({dir, "make_auto.json"}, context.temp_allocator)
+		args_a := []string{
+			"--cs", cs_path, "--out", out_a, "--size", "48", "--seed", "1234",
+			"--theme", "Pine", "--save-settings", set_a,
 		}
-		// Higher Sea floods more of the generated map (coherence with Sea).
+		o_a, pa_ok := setup_opts(args_a)
+		run_a_ok := pa_ok && run_make(o_a) == 0
+		sa, la_ok := load_settings_ref(set_a)
+		wa := hm.water_level_decode(sa.water_level)
+		wc_expect(&wc, run_a_ok && la_ok && sa.water_level == 0 && wa.auto,
+			"regression: make default + --save-settings writes Auto (water_level 0, not explicit 0%)")
+
+		out_b, _ := filepath.join({dir, "make_25.bls"}, context.temp_allocator)
+		set_b, _ := filepath.join({dir, "make_25.json"}, context.temp_allocator)
+		args_b := []string{
+			"--cs", cs_path, "--out", out_b, "--size", "48", "--seed", "1234",
+			"--theme", "Pine", "--water", "25", "--save-settings", set_b,
+		}
+		o_b, pb_ok := setup_opts(args_b)
+		run_b_ok := pb_ok && run_make(o_b) == 0
+		sb, lb_ok := load_settings_ref(set_b)
+		wb := hm.water_level_decode(sb.water_level)
+		wc_expect(&wc, run_b_ok && lb_ok && sb.water_level == 26 && !wb.auto && wb.pct == 25,
+			"regression: make --water 25 + --save-settings preserves explicit 25% (water_level 26)")
+		wc_expect(&wc, hm.water_level_encode(o_b.water_auto, o_b.water_pct) == 26,
+			"Make explicit --water 25 feeds generate/params as encoded 26")
+		os.remove_all(dir)
+
+		// Higher Sea still floods more of the generated map floor.
+		MS := 96
 		hs_dry := wc_make_heights(int(a2b.Biome.Swamp), 10, MS, 1234)
 		hs_wet := wc_make_heights(int(a2b.Biome.Swamp), 90, MS, 1234)
 		defer delete(hs_dry)
@@ -557,7 +559,7 @@ run_watercheck :: proc(o: Gen_Opts) -> int {
 		return 1
 	}
 	fmt.printf(
-		"watercheck: ok (%d checks: encoding/legacy default, explicit plate, synthetic trees/coral gates + land forests, determinism, preview == save + byte-identical rerun, Make Sea coherence, Settings round-trip)\n",
+		"watercheck: ok (%d checks: encoding/legacy default, explicit plate, synthetic trees/coral gates + land forests, determinism, preview == save + byte-identical rerun, Make preserves Water level + Sea, Settings round-trip)\n",
 		wc.checks,
 	)
 	return 0

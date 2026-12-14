@@ -32,22 +32,22 @@ CLI:
 - `--water PCT` (0..100) sets an explicit level; `--water auto` (or
   `--water-auto`) selects Auto. Flag wins over `--settings`.
 - `gen`: default Auto (legacy).
-- `make`: default derives the level from the generated map's Sea line
-  (`water_auto_pct_f32`); `--water PCT` overrides it.
+- `make`: preserves the Water level option untouched — default `--water auto`
+  keeps `water_level = 0` (Auto legacy), explicit `--water PCT` is encoded as
+  `PCT + 1` and honoured; `--save-settings` saves the actual options used
+  (no post-make rewrite or Sea-derived override).
 - `floracheck --water PCT` sweeps the gates at an explicit level.
 - `watercheck` runs the dedicated proofs.
 
 ## Make Sea coherence
 
 Make's Sea slider shifts the raw height field before `procgen_stretch_peak`;
-sub-sea raw values clamp to 0 in the stored heightmap, so the generated sea
-line sits at the map minimum (or the legacy percentile on dry maps).
-`water_auto_pct_f32` mirrors that clamp into 16-bit levels, finds the same 5%
-percentile sea the painter/habitat use, and converts it to a height-range
-percent. Both `procgen_apply` (GUI) and `run_make` (CLI) store that explicit
-level after generating, so the slider/plane/flora match the terrain that was
-just produced; higher Sea floods more of the map and the derived level is
-deterministic for the same inputs.
+sub-sea raw values clamp to 0 in the stored heightmap, so higher Sea still
+floods more of the generated map floor (deterministic for the same inputs).
+Sea shapes the **terrain only**: both `procgen_apply` (GUI) and `run_make`
+(CLI) leave the Water level setting alone, so Auto stays Auto (displaying the
+5% legacy sea) and an explicit percent stays explicit. The old Sea-derived
+water-level overwrite has been removed (no `water_auto_pct_f32` helper).
 
 ## Flora gates
 
@@ -96,12 +96,17 @@ Deliberately narrow and appended after all wave3 fields:
 
 ## Proofs
 
-- `hm2bls-cli watercheck`: 41 checks — encoding/legacy default, explicit
-  plate resolution, synthetic below/above-water tree + coral gates, land
-  forests unchanged vs ungated scatter, deterministic reruns, preview flora
-  estimate == save flora count with explicit water level, byte-identical
-  save rerun, Make Sea -> water level coherence, Settings JSON round-trip and
-  old-preset Auto default.
+- `hm2bls-cli watercheck` — encoding/legacy default, explicit plate
+  resolution, synthetic below/above-water tree + coral gates, land forests
+  unchanged vs ungated scatter, deterministic reruns, preview flora estimate
+  == save flora count with explicit water level, byte-identical save rerun,
+  Make preserves Auto and explicit water percent (regression: default make
+  with `--save-settings` stays Auto/0, `--water 25` stays 25%/encoded 26),
+  higher Sea still floods more floor, Settings JSON round-trip and old-preset
+  Auto default.
+- `odin test hm2bls/gui` `test_make_preserves_water_level`: headless GUI
+  `procgen_apply` regression proof that Auto stays Auto and explicit 33%
+  stays explicit 33% after Make generation.
 - `hm2bls-cli floracheck`: every biome sweep now also asserts zero coral
   above water (Coral_Atoll) and reports coral below/above totals; existing
   zero waterbed/shore trees, land tree equality, estimate == save and

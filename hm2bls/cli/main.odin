@@ -41,7 +41,7 @@ Gen_Opts :: struct {
 	write_owner:   bool,
 	flora:         bool, // flora post-process (trees & rocks)
 	flora_density: int, // flora density percent 1..100
-	water_auto:    bool, // water level Auto: gen = legacy 5% percentile; make = derive from Sea
+	water_auto:    bool, // water level Auto (legacy 5% percentile); Make preserves it
 	water_pct:     int, // explicit water level percent of height range 0..100
 	perceptual_colour: bool, // nearest colour in CIELAB
 	colour_dither:     bool, // blue-noise threshold dither
@@ -434,10 +434,10 @@ usage :: proc() {
 	fmt.println("  --thumbnail/--no-thumbnail (off; write <save>.png preview next to the save)")
 	fmt.println("  --water PCT | auto (auto; explicit water level = percent of height range;")
 	fmt.println("    trees denied at/below it, underwater-only coral denied above it;")
-	fmt.println("    gen default auto = legacy 5% percentile, make default derives from Sea)")
+	fmt.println("    auto = legacy 5% percentile; Make preserves the level, Sea shapes terrain)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
 	fmt.println("  --dither/--no-dither (off; blue-noise threshold dither between two nearest slots)")
-	fmt.println("  --rivers/--no-rivers (off; flow-accumulation channels + bank colours + reeds)")
+	fmt.println("  --rivers/--no-rivers (off; flow-accumulation water channels inset in terrain + reeds)")
 	fmt.println("  --river-strength N (12; plates carved at channel centre 1..60)")
 	fmt.println("  --river-width N (2; channel width in cells 1..9)")
 	fmt.println("  --lakes/--no-lakes (off; flatten basins below water plane to water bricks)")
@@ -1130,18 +1130,10 @@ run_make :: proc(o: Gen_Opts) -> int {
 	)
 	hm.proc_erode(hs, size, size, 5)
 	height_ref := hm.procgen_stretch_peak(hs)
-	// Make's Sea slider shaped the height field; derive the explicit water
-	// level from the generated sea line (unless --water overrides it).
-	make_water_pct := hm.water_auto_pct_f32(hs)
-	water_pct := o.water_pct if !o.water_auto else make_water_pct
-	water_level := hm.water_level_encode(false, water_pct)
-	// --save-settings ran before generation; rewrite it with the derived
-	// water level so the saved preset matches the map Make actually built.
-	if o.save_settings != "" {
-		saved := opts_to_settings(o)
-		saved.water_level = water_level
-		_ = save_settings_ref(o.save_settings, saved)
-	}
+	// Make preserves the Water level option untouched: default Auto stays
+	// encoded 0 (legacy 5% percentile), explicit --water PCT stays pct+1.
+	// Sea shapes the terrain only; --save-settings already saved the actual
+	// options used in setup_opts and is not rewritten.
 	hm_img := hm.ImageRGBA{
 		width = size,
 		height = size,
@@ -1219,7 +1211,7 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.flora_seed(o.proc_seed),
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
-		water_level = water_level,
+		water_level = hm.water_level_encode(o.water_auto, o.water_pct),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
 		lod = o.lod,
