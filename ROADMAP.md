@@ -67,6 +67,11 @@ history and PR bodies.
   CornerC bevels (CornerB pits), corrected CornerA under-fill (the overlap
   that dropped 6 bricks in game), real cancel checks inside the tiler,
   0..20 smoothing passes (`--smooth`), free typed Width/Length/Max height.
+- [x] **ModTer Full in-game seal pass** — shipped 2026-12-14: edge-reach
+  sealing (no slots/red undersides), exact toe landing (no over-steep
+  pieces), partial-rung filler ladders (no overlaps), CornerA diagonals +
+  CornerB pits only + 4x corners, 8x/16x Steep ramps where exact; the
+  `modtercheck` 25-field seam/too-steep/orientation proof.
 - [x] **Flora & rocks generator** — shipped 2026-12-08 (`asset2bls/`, Flora
   tab, density + preview estimate; per-biome tuning tracked below).
 - [x] **Cross-platform Linux/Windows builds** — shipped 2026-12-08: native
