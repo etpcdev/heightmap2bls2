@@ -18,17 +18,32 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   Full surface box-smoothing passes),
   `--flora/--no-flora` (off; trees & rocks, theme as biome),
   `--flora-density PCT` (1..100, default 100), `--times`.
+  Colour source: `--colour-source file|biome|material` (file; biome/material
+  need no `--cm`; `--theme NAME` picks the Auto-biome theme), colour FX
+  `--perceptual`, `--dither`, `--hillshade`, `--slope-tint` (all off; off =
+  byte-identical), LOD/budget `--lod/--no-lod` (off) and `--budget N`
+  (0 = off; lowers effective resolution to fit N bricks).
 - `make --cs S --out O [make opts] [gen opts]` — Make-tab mirror: procgen +
   synchronous biome paint + generate via the override seam (no worker, fixed
   seeds → byte-identical reruns). Adds `--theme NAME|N` (Grasslands),
   `--size` (512), `--seed` (1234), `--scale` (1), `--octaves` (4),
-  `--erosion` (12), `--sea` (50), `--hm-out/--cm-out PNG` grid exports.
-- `colorset --out TXT [--cm C] [--theme NAME] [make opts]` — write a
-  64-colour Blockland colourset: 55 curated base colours + 9 slots sampled
+  `--erosion` (12), `--sea` (50), `--age` (0..60, flow/river erosion age;
+  0 = classic droplets), `--mask none|island|archipelago|peninsula|continent`
+  (none), `--hm-out/--cm-out PNG` grid exports.
+- `colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]` —
+  write a 64-colour Blockland colourset: 55 curated base colours + 9 sampled
   from `--cm` (or a synthesised biome-painted grid when `--cm` is omitted;
-  same `--theme/--size/--seed/--scale/--octaves/--erosion/--sea` knobs as
-  `make`). Deterministic; prints fixed/sampled/theme-fill counts. Exit 0 ok,
-  1 write/load failure, 2 usage (missing `--out`, unknown theme).
+  same make knobs). `--from-save FILE.bls` extracts the embedded palette from
+  a save (header only, never the brick body); `--solve` runs a deterministic
+  64-colour k-means solver minimising mapping error on the grid. Deterministic;
+  exit 0 ok, 1 write/load failure, 2 usage.
+- Proof/diagnostic commands: `makecheck` (masks/erosion determinism, land
+  ratios, incision), `materialcheck` (Auto-material rule table on synthetic
+  fields), `curvecheck` (height curve 848 checks), `editorcheck` (mirror/
+  image-brush/stamp 38 checks), `fuzz [--iters N --seed S --size N --skip K
+  --flags N]` (random inputs must produce a valid save or clean error, never
+  a crash). All exit 0 on pass, 1 on failure; `floracheck`/`modtercheck` as
+  above.
 - `modtercheck` — ModTer Full piece census + geometry proof: 25 synthetic
   fields x 5 granularities x 2 colour modes x gapfill on/off; asserts
   shipped uiNames, footprint/rise geometry, no overlapping positions, exact
