@@ -481,7 +481,6 @@ crop_compute :: proc(
 	slot_n: [64]int
 	crop_cave_count := 0
 	crop_cave_boxes: []Preview_Box
-	crop_play: Play_Report
 	crop_water_plate := 0
 	crop_water_valid := false
 
@@ -557,11 +556,8 @@ crop_compute :: proc(
 			res.err = fmt.aprintf("surface preparation failed")
 			return res
 		}
-		// Playability pass and optional caves run on the full cell grid in
-		// source orientation, before the X mirror (exact generate order).
-		if p.playable {
-			crop_play = playability_apply(surf, cw, ch, full_gran, p.play_step, MODTER_QUANTUM)
-		}
+		// Optional caves run on the full cell grid in source orientation,
+		// before the X mirror (exact generate order).
 		cave_vol := Cave_Volume{}
 		defer cave_volume_destroy(&cave_vol)
 		have_caves := len(p.cave_ops) > 0
@@ -783,7 +779,6 @@ crop_compute :: proc(
 			return res
 		}
 		defer cp_grid_destroy(&g)
-		crop_play = g.play
 		fwtr_full := flora_water_for(g.heights, g.w, g.h, p.water_level)
 		crop_water_plate = fwtr_full.sea if fwtr_full.valid else 0
 		crop_water_valid = fwtr_full.valid
@@ -1003,7 +998,6 @@ crop_compute :: proc(
 		full_h = grid_h,
 		eff_w = grid_w,
 		eff_h = grid_h,
-		play = crop_play,
 		water_plate = crop_water_plate,
 		water_valid = crop_water_valid,
 		pitch = pitch_x,

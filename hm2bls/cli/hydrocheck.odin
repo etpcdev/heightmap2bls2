@@ -410,7 +410,6 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 		lake_level     = hm.HYDRO_LAKE_LEVEL_AUTO,
 		lake_level_pct = 30,
 	}
-	play_out: hm.Play_Report
 	p := hm.Generate_Params{
 		cs_path         = cs_path,
 		out_path        = out_path,
@@ -434,9 +433,6 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 		sign_print      = hm.SIGN_PRINT_DEF,
 		sign_count      = 2,
 		no_collide_flora = true,
-		playable        = true,
-		play_step       = hm.PLAY_STEP_DEFAULT,
-		play_out        = &play_out,
 		rivers          = hp.rivers,
 		river_strength  = hp.river_strength,
 		river_width     = hp.river_width,
@@ -478,7 +474,6 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 		.File, 0,
 		context.allocator,
 		false, 0,
-		true, hm.PLAY_STEP_DEFAULT,
 		nil, 0,
 		hp.rivers, hp.river_strength, hp.river_width,
 		hp.lakes, hp.lake_level, hp.lake_level_pct,
@@ -573,20 +568,16 @@ hydrocheck_preview_save :: proc(cs_path: string, cs: ^hm.Colorset, fail: ^int) -
 			all_col = false
 		}
 	}
-	play_ok := pv.play.route_ok == play_out.route_ok &&
-		pv.play.route_len == play_out.route_len &&
-		pv.play.route_carved == play_out.route_carved
 	fmt.printf(
-		"  preview/save: %d brick lines, terrain columns matched %t, colours matched %t, duplicate positions %d, reeds %d ok %t, play report matched %t\n",
+		"  preview/save: %d brick lines, terrain columns matched %t, colours matched %t, duplicate positions %d, reeds %d ok %t\n",
 		brick_lines,
 		all_found,
 		all_col,
 		dup,
 		reeds_n,
 		reeds_ok,
-		play_ok,
 	)
-	return all_found && all_col && dup == 0 && reeds_ok && play_ok
+	return all_found && all_col && dup == 0 && reeds_ok
 }
 
 
@@ -630,7 +621,6 @@ hydrocheck_full_preview_save :: proc(cs_path: string, fail: ^int) -> bool {
 		tmp_dir = "/tmp/opencode"
 	}
 	out_path, _ := filepath.join({tmp_dir, "hydrocheck_preview_full.bls"}, context.temp_allocator)
-	play_out: hm.Play_Report
 	p := hm.Generate_Params{
 		cs_path         = cs_path,
 		out_path        = out_path,
@@ -648,9 +638,6 @@ hydrocheck_full_preview_save :: proc(cs_path: string, fail: ^int) -> bool {
 		use_hm_override = true,
 		cm_override     = cm_img,
 		use_cm_override = true,
-		playable        = true,
-		play_step       = hm.PLAY_STEP_DEFAULT,
-		play_out        = &play_out,
 		rivers          = true,
 		river_strength  = 12,
 		river_width     = 2,
@@ -697,7 +684,6 @@ hydrocheck_full_preview_save :: proc(cs_path: string, fail: ^int) -> bool {
 		.File, 0,
 		context.allocator,
 		false, 0,
-		true, hm.PLAY_STEP_DEFAULT,
 		nil, 0,
 		p.rivers, p.river_strength, p.river_width,
 		p.lakes, p.lake_level, p.lake_level_pct,
@@ -707,22 +693,18 @@ hydrocheck_full_preview_save :: proc(cs_path: string, fail: ^int) -> bool {
 		return false
 	}
 	defer hm.preview_free(&pv)
-	play_ok := pv.play.route_ok == play_out.route_ok &&
-		pv.play.route_len == play_out.route_len &&
-		pv.play.route_carved == play_out.route_carved
 	fmt.printf(
-		"  full preview/save: preview est %d, saved Linecount %d, play report matched %t\n",
+		"  full preview/save: preview est %d, saved Linecount %d\n",
 		pv.est_bricks,
 		saved_bricks,
-		play_ok,
 	)
-	return saved_bricks > 0 && pv.est_bricks == saved_bricks && play_ok
+	return saved_bricks > 0 && pv.est_bricks == saved_bricks
 }
 
 
 
 // hydrocheck_preview_lod_combo proves preview == save when rivers+lakes are
-// combined with playability + LOD / budget + auto-biome colour source.
+// combined with LOD / budget + auto-biome colour source.
 hydrocheck_preview_lod_combo :: proc(cs_path: string, fail: ^int) -> bool {
 	W :: 64
 	H :: 64
@@ -754,7 +736,6 @@ hydrocheck_preview_lod_combo :: proc(cs_path: string, fail: ^int) -> bool {
 	ok_all := true
 	for variant in 0 ..< 2 {
 		out_path, _ := filepath.join({tmp_dir, fmt.tprintf("hydrocheck_combo_%d.bls", variant)}, context.temp_allocator)
-		play_out: hm.Play_Report
 		p := hm.Generate_Params{
 			cs_path         = cs_path,
 			out_path        = out_path,
@@ -774,9 +755,6 @@ hydrocheck_preview_lod_combo :: proc(cs_path: string, fail: ^int) -> bool {
 			water_level     = hm.water_level_encode(false, 18),
 			lod             = variant == 0,
 			budget          = 1500 if variant == 1 else 0,
-			playable        = true,
-			play_step       = hm.PLAY_STEP_DEFAULT,
-			play_out        = &play_out,
 			rivers          = true,
 			river_strength  = hm.HYDRO_RIVER_STRENGTH_DEFAULT,
 			river_width     = hm.HYDRO_RIVER_WIDTH_DEFAULT,
@@ -826,7 +804,6 @@ hydrocheck_preview_lod_combo :: proc(cs_path: string, fail: ^int) -> bool {
 			.Auto_Biome, 1,
 			context.allocator,
 			p.lod, p.budget,
-			true, hm.PLAY_STEP_DEFAULT,
 			nil, p.water_level,
 			p.rivers, p.river_strength, p.river_width,
 			p.lakes, p.lake_level, p.lake_level_pct,
@@ -838,32 +815,24 @@ hydrocheck_preview_lod_combo :: proc(cs_path: string, fail: ^int) -> bool {
 		}
 		defer hm.preview_free(&pv)
 		cnt_ok := saved_bricks > 0 && pv.est_bricks == saved_bricks
-		play_ok := pv.play.route_ok == play_out.route_ok &&
-			pv.play.route_len == play_out.route_len &&
-			pv.play.route_carved == play_out.route_carved
 		fmt.printf(
-			"  combo %d (%s): preview est %d, saved %d, play route %t/%t len %d/%d ok %t\n",
+			"  combo %d (%s): preview est %d, saved %d ok %t\n",
 			variant,
 			"LOD+auto" if variant == 0 else "budget+auto",
 			pv.est_bricks,
 			saved_bricks,
-			pv.play.route_ok,
-			play_out.route_ok,
-			pv.play.route_len,
-			play_out.route_len,
-			cnt_ok && play_ok && play_out.route_ok,
+			cnt_ok,
 		)
-		if !(cnt_ok && play_ok && play_out.route_ok) {
+		if !cnt_ok {
 			ok_all = false
 		}
 	}
 	return ok_all
 }
 
-// hydrocheck_combined tests the integration order used by the pipeline:
-// hydro_apply first (lakes + rivers), then playability_apply on the
-// resulting heights. The playable route must exist while lake water stays
-// flat at its plane and river flow stays downhill (no uphill segment).
+// hydrocheck_combined tests the hydro integration order on the swept maps:
+// lake water stays flat at its plane while river flow stays downhill (no
+// uphill segment) and every river still reaches a sink.
 hydrocheck_combined :: proc(
 	themes: []int,
 	size, seed, max_z: int,
@@ -871,7 +840,6 @@ hydrocheck_combined :: proc(
 	fail: ^int,
 ) {
 	ok_all := true
-	route_all := true
 	water_flat := true
 	river_ok := true
 	maps := 0
@@ -901,14 +869,6 @@ hydrocheck_combined :: proc(
 			}
 			plane := res.plane
 			water_n := res.flooded
-			prot := hm.hydro_protected_mask(&res, size * size)
-			rep := hm.playability_apply(heights, size, size, 1, hm.PLAY_STEP_DEFAULT, 1, prot)
-			if prot != nil {
-				delete(prot)
-			}
-			if !rep.route_ok {
-				route_all = false
-			}
 			for i in 0 ..< size * size {
 				if res.water[i] && heights[i] != plane {
 					water_flat = false
@@ -920,19 +880,10 @@ hydrocheck_combined :: proc(
 			}
 			maps += 1
 			fmt.printf(
-				"  combined %-16s/%d: water %d, route %t len %d start(%d,%d)=%d peak(%d,%d)=%d, carved %d, lake_flat %t, river_ok %t\n",
+				"  combined %-16s/%d: water %d, lake_flat %t, river_ok %t\n",
 				hm.BIOME_TABLE[clamp(th, 0, hm.BIOME_COUNT - 1)].name,
 				sd,
 				water_n,
-				rep.route_ok,
-				rep.route_len,
-				rep.start_col,
-				rep.start_row,
-				rep.start_height,
-				rep.peak_col,
-				rep.peak_row,
-				rep.peak_height,
-				rep.route_carved,
 				water_flat,
 				rok,
 			)
@@ -941,9 +892,9 @@ hydrocheck_combined :: proc(
 			delete(idx)
 		}
 	}
-	hydrocheck_check("combined hydro->playable: route exists on every map", maps > 0 && route_all, fail)
-	hydrocheck_check("combined hydro->playable: lake water stays flat at plane", water_flat, fail)
-	hydrocheck_check("combined hydro->playable: river paths stay downhill to sinks", river_ok, fail)
+	hydrocheck_check("combined hydro: hydro_apply succeeds on every map", maps > 0 && ok_all, fail)
+	hydrocheck_check("combined hydro: lake water stays flat at plane", water_flat, fail)
+	hydrocheck_check("combined hydro: river paths stay downhill to sinks", river_ok, fail)
 }
 
 run_hydrocheck :: proc(o: Gen_Opts) -> int {
@@ -1193,9 +1144,9 @@ run_hydrocheck :: proc(o: Gen_Opts) -> int {
 	pv_ok := hydrocheck_preview_save(cs_path, &cs, &fail)
 	hydrocheck_check("preview == save (height + colour on every column) and no duplicate bricks", pv_ok, &fail)
 	full_pv_ok := hydrocheck_full_preview_save(cs_path, &fail)
-	hydrocheck_check("ModTer Full preview == save brick count with rivers+lakes+playable", full_pv_ok, &fail)
+	hydrocheck_check("ModTer Full preview == save brick count with rivers+lakes", full_pv_ok, &fail)
 	combo_pv_ok := hydrocheck_preview_lod_combo(cs_path, &fail)
-	hydrocheck_check("preview == save with rivers+lakes+playable+LOD/budget+auto-biome", combo_pv_ok, &fail)
+	hydrocheck_check("preview == save with rivers+lakes+LOD/budget+auto-biome", combo_pv_ok, &fail)
 
 	if fail > 0 {
 		fmt.printf("hydrocheck: %d check(s) FAILED\n", fail)

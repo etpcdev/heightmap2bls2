@@ -30,8 +30,7 @@ after the pipeline's X mirror):
   and `brick_count` is the exact emitted count for the region (terrain +
   cave shell; no flora/signs). The result also carries a `Preview` display
   grid (target-region heights/colors/raw, crop bounds/grid, `precise=true`,
-  cave boxes, playability report, water plane, pitch) for the existing voxel
-  mesh builder.
+  cave boxes, water plane, pitch) for the existing voxel mesh builder.
 
 ## Pipeline reuse (wave3 tree)
 
@@ -43,14 +42,14 @@ pipeline code, never a re-implementation:
 | load / resize / overrides | `load_hm_at`, `load_cm_at` | same |
 | target/budget guard + budget autopilot | exact `generate` sequence, including `budget_choose` and effective-size reload | Full is excluded from budget as in generate |
 | colour source + options | `classic_prepare` (`synth_colours`, `map_colors_opts` perceptual + blue-noise dither) | `synth_colours`/`map_colors_opts` then `modter_reduce_*` |
-| heights / playability / caves | `classic_prepare` (`finalize`, `playability_apply` before mirror, `mirror_columns`, `stacks` gapfill) | `modter_prepare_heights`, `playability_apply`, `cave_rasterize`/`cave_apply_portals`, mirror, `cave_shell_mask` |
+| heights / caves | `classic_prepare` (`finalize`, `mirror_columns`, `stacks` gapfill) | `modter_prepare_heights`, `cave_rasterize`/`cave_apply_portals`, mirror, `cave_shell_mask` |
 | optimize / LOD | `classic_optimize` (fixed block) or `lod_plan_build` (global greedy) | n/a |
 | wedge census (Layered) | `modter_layered_wedges` | n/a |
 | tiling | n/a | real `modter_tile` on a padded window (origin aligned to the preset's max span, margin `3*max_span + 4` cells) with the cave shell mask; `crop_cave_volume_crop` + `cave_build_plan` on the window plan |
 | emission | same loop/format as `generate`, restricted to the expanded region window and filtered by the center rule | same piece/filler/backing + cave-brick emission as `generate`, filtered by the center rule |
 
 Why some prep is full-grid: global min/max grounding (`resize_z`/`ground`),
-ModTer smoothing/ground/lift, playability carving and cave portals/volume are
+ModTer smoothing/ground/lift and cave portals/volume are
 global; computing them on a crop would change values. Wave3's
 `classic_prepare` also computes gapfill stacks on the full grid;
 `classic_optimize`/LOD/wedge census are cheap linear passes (LOD is globally
@@ -67,10 +66,6 @@ match `generate` (proven below). Terrain bricks use `colorFx=0` as in the
 pipeline; asset colours/fx are a flora concern.
 
 Wave3 features:
-- **Playability** (`playable`/`play_step`): `classic_prepare` applies it for
-  classic/Layered; the Full branch calls `playability_apply` before caves and
-  mirror in the exact generate order. The crop `Preview` carries the
-  `Play_Report` so the 3D header shows the same route/cliff line.
 - **Caves** (`cave_ops`, ModTer Full only): rasterised/mirrored on the full
   cell grid, shell mask passed to the windowed tiler, windowed `Cave_Volume`
   sliced for `cave_build_plan`; cave shell bricks are emitted with the same
@@ -91,9 +86,8 @@ When on:
 - title reads `PRECISE CROP — exact .bls bricks (game grid)`;
 - the pane gets an accent border and a `PRECISE CROP` corner tag;
 - the estimate line reports `Precise crop: N bricks exact`, the region and
-  `terrain bricks exact (no flora)` (+ `· cave N` when caves are on), with the
-  playability line when active; the save-size line stays the last Generate's
-  exact size;
+  `terrain bricks exact (no flora)` (+ `· cave N` when caves are on); the
+  save-size line stays the last Generate's exact size;
 - the preview worker runs `crop_compute` instead of `preview_compute`,
   inherits the existing cancel/cooldown/rebuild plumbing, re-frames the camera
   when entering/leaving or changing the region, and shows crop errors in the
@@ -103,9 +97,9 @@ When on:
   `classic_prepare` does not retain the synthesised grid).
 
 With Crop off, `preview_key` is byte-identical to the wave3 key and the
-existing capped preview path/estimate (incl. playability, caves, water plane)
-is untouched. All wave3 controls and tooltips are preserved; crop fields use
-new unique widget ids (62..65) clear of ramp/play-step/cave/water ids.
+existing capped preview path/estimate (incl. caves, water plane) is
+untouched. All wave3 controls and tooltips are preserved; crop fields use
+new unique widget ids (62..65) clear of ramp/cave/water ids.
 
 The displayed crop mesh is still the preview model's per-cell **column-top**
 mesh (step-shaped columns, game orientation), plus cave boxes when caves are
@@ -134,8 +128,8 @@ flow through without signature churn: add the field to `Generate_Params`, set
 it in `preview3d`'s crop `Generate_Params` builder (and CLI
 `gen_params_from_opts`), and handle it in `crop_compute` if it changes emitted
 bricks or the preview mesh. The worker job snapshots the wave3 fields
-(`playable/play_step/cave_ops/water_level`) alongside the crop fields so the
-crop and normal preview paths stay in lockstep.
+(`cave_ops/water_level`) alongside the crop fields so the crop and normal
+preview paths stay in lockstep.
 
 ## Proofs (run on the wave3 tree, 2026-12-14)
 
@@ -157,14 +151,12 @@ Test inputs: procedural 64×64, 256×256 and non-square 60×40 maps
    - budget autopilot: default `--budget 4000` on 64² → chosen 49×49; mini
      `--budget 1200 --lod` → chosen 26×26; verified crop regions in the
      effective grid match the full save built with the same budget;
-   - playability (`--playable --play-step`) on default/mini/layered/Full
-     (gran 4 and 8), combined with caves + FX;
    - caves (`--cave-tunnel`, `--cave-portal`, `--cave-ring`, arch variant) on
      Full gran 4/8; verified cave shell bricks are included in the crop
      (region 32,32 32²: 1972 vs 1966 no-cave bricks, matched full save);
    - water level (`--water 60`, `--water 25`) on default and Full; terrain
      parity holds (terrain independent of water; crop Preview resolves plane).
-2. **Determinism**: two `crop` runs with full caves+playable+dither write
+2. **Determinism**: two `crop` runs with full caves+dither write
    byte-identical `.bls` (`cmp`); auto-biome + budget + LOD reruns also
    byte-identical.
 3. **Cancel responsiveness**: headless thread harness on a 512² map,
@@ -172,8 +164,7 @@ Test inputs: procedural 64×64, 256×256 and non-square 60×40 maps
    post-cancel latency ≤ 0.18 s across ModTer Full gran-4 smooth-20+FX and
    classic LOD+FX.
 4. **Save structure**: `scripts/savecheck.sh` passes 7/7 on crop saves
-   covering cave+playable+FX, playable, water, dither/perceptual and the
-   non-square edge clip.
+   covering cave+FX, water, dither/perceptual and the non-square edge clip.
 5. **Errors**: budget too small, region outside map, region over the cell cap,
    invalid ModTer print name all exit 1 with the pipeline's message; GUI shows
    crop errors in the pane.

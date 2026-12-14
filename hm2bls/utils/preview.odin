@@ -57,10 +57,6 @@ Preview :: struct {
 	eff_w:        int,
 	eff_h:        int,
 	lod_pct:      f32,
-	// Playability report (zero/active=false when the pass is off). When on,
-	// the preview grid has the carved route applied and the exact rebuild
-	// path below makes est_bricks equal the save.
-	play:         Play_Report,
 	// Water level plane for the 3D pane (view-only): resolved against the
 	// preview grid with the same water setting the flora pipeline uses.
 	// Appended after all wave3 preview fields; narrow interface for the
@@ -181,19 +177,14 @@ preview_compute :: proc(
 	// budget search, same prepare, same merge count as generate.
 	lod := false,
 	budget := 0,
-	// Playability pass (utils/playability.odin): off by default so the
-	// estimate math below is untouched. On applies the same carve to the
-	// preview grid and triggers the exact classic rebuild so preview == save.
-	playable := false,
-	play_step := 0,
 	cave_ops: []Cave_Op = nil,
 	// Water level setting (encoded; 0 = legacy Auto). Drives the preview
 	// water plane and the flora estimate so preview == save. Appended after
 	// all wave3 parameters; narrow interface for the rivers/lakes merge.
 	water_level := 0,
 	// River networks + lake flooding (P3, appended last after wave3's
-	// water_level; defaults off). Same hydro_apply -> playability order as
-	// generate on the preview grid and the Full exact full-res rebuild.
+	// water_level; defaults off). Same hydro_apply order as generate on
+	// the preview grid and the Full exact full-res rebuild.
 	rivers := false,
 	river_strength := 0,
 	river_width := 0,
@@ -429,8 +420,7 @@ preview_compute :: proc(
 	if !map_ok || len(indices) != pw * ph {
 		return {}, false
 	}
-	// Hydro -> playability (same order as generate), then terrain stats.
-	hyd_prot: []bool
+	// Hydro (same order as generate), then terrain stats.
 	if hydro_on {
 		csl := cs
 		roles := hydro_roles_from_colorset(&csl)
@@ -453,30 +443,7 @@ preview_compute :: proc(
 			hydro_plane = hres.plane
 			hydro_water_valid = hres.flooded > 0
 		}
-		if playable {
-			hyd_prot = hydro_protected_mask(&hres, pw * ph)
-		}
 		hydro_result_destroy(&hres)
-	}
-	play_rep: Play_Report
-	if playable {
-		// Same pitch/quantum rules as generate (see pipeline.odin):
-		// classic = small brick footprint / Step lattice; Layered = cube
-		// footprint / cube step; Full = base cell gran / fixed 10-plate quantum.
-		pitch_studs := small.shape_x
-		quantum := max(step, 1)
-		if is_modter {
-			if is_full {
-				pitch_studs = full_gran
-				quantum = MODTER_QUANTUM
-			} else {
-				quantum = small.shape_z
-			}
-		}
-		play_rep = playability_apply(heights, pw, ph, pitch_studs, play_step, quantum, hyd_prot)
-	}
-	if hyd_prot != nil {
-		delete(hyd_prot)
 	}
 	// Terrain stats on the final preview-grid heights (single pass +
 	// histogram). Steep = any neighbour drop over one small-brick height
@@ -693,7 +660,6 @@ preview_compute :: proc(
 	full_heights: []int
 	full_w, full_h := 0, 0
 	full_plan: Modter_Plan
-	full_play_rep: Play_Report
 	full_cancelled := false
 	if is_full && fw * fh <= MAX_PIXELS {
 		fw_img: ImageRGBA
@@ -766,7 +732,6 @@ preview_compute :: proc(
 			}
 			if px_cols != nil {
 				cols := modter_reduce_colours(px_cols, fw, fh, cwf, chf, scale, context.temp_allocator)
-				full_prot: []bool
 				if hydro_on {
 					csl := cs
 					roles := hydro_roles_from_colorset(&csl)
@@ -785,16 +750,7 @@ preview_compute :: proc(
 					if !hok_h {
 						return {}, false
 					}
-					if playable {
-						full_prot = hydro_protected_mask(&hres, cwf * chf)
-					}
 					hydro_result_destroy(&hres)
-				}
-				if playable {
-					full_play_rep = playability_apply(full_heights, cwf, chf, full_gran, play_step, MODTER_QUANTUM, full_prot)
-				}
-				if full_prot != nil {
-					delete(full_prot)
 				}
 				cave_vol := Cave_Volume{}
 				defer cave_volume_destroy(&cave_vol)
@@ -910,8 +866,7 @@ preview_compute :: proc(
 	// LOD then counts with the real planner. Off = nothing below changes.
 	eff_w, eff_h := fw, fh
 	lod_pct := f32(0)
-	exact_play_rep: Play_Report
-	if !is_full && (lod || budget > 0 || playable || hydro_on) && (fw * fh <= MAX_PIXELS || budget > 0) {
+	if !is_full && (lod || budget > 0 || hydro_on) && (fw * fh <= MAX_PIXELS || budget > 0) {
 		bp := Generate_Params{
 			hm_path       = hm_path,
 			cm_path       = cm_path,
@@ -941,8 +896,6 @@ preview_compute :: proc(
 			colour_theme  = colour_theme,
 			lod           = lod,
 			budget        = budget,
-			playable      = playable,
-			play_step     = play_step,
 			water_level   = water_level,
 			cancel        = cancel,
 			rivers         = rivers,
@@ -960,7 +913,7 @@ preview_compute :: proc(
 		if preview_cancelled(cancel) {
 			return {}, false
 		}
-		ec, ep, cerr, eok := classic_exact_count(bp, &cs, eff_w, eff_h, cancel, &exact_play_rep)
+		ec, ep, cerr, eok := classic_exact_count(bp, &cs, eff_w, eff_h, cancel)
 		if !eok && cerr == "cancelled" {
 			return {}, false
 		}
@@ -1040,7 +993,6 @@ preview_compute :: proc(
 				for v, i in fh_f32 {
 					fh_heights[i] = int(math.round(f64(v)))
 				}
-				fh_prot: []bool
 				if hydro_on {
 					csl := cs
 					roles := hydro_roles_from_colorset(&csl)
@@ -1059,26 +1011,7 @@ preview_compute :: proc(
 					if !hok_h {
 						return {}, false
 					}
-					if playable {
-						fh_prot = hydro_protected_mask(&hres, fw * fh)
-					}
 					hydro_result_destroy(&hres)
-				}
-				if playable {
-					pitch_studs := small.shape_x
-					quantum := max(step, 1)
-					if is_modter {
-						if is_full {
-							pitch_studs = full_gran
-							quantum = MODTER_QUANTUM
-						} else {
-							quantum = small.shape_z
-						}
-					}
-					_ = playability_apply(fh_heights, fw, fh, pitch_studs, play_step, quantum, fh_prot)
-				}
-				if fh_prot != nil {
-					delete(fh_prot)
 				}
 				mirror_columns(fh_heights, fw, fh)
 				fe := flora_estimate(
@@ -1146,7 +1079,6 @@ preview_compute :: proc(
 		cave_boxes = cave_boxes, cave_w = full_w, cave_h = full_h,
 		full_w = fw, full_h = fh,
 		eff_w = eff_w, eff_h = eff_h, lod_pct = lod_pct,
-		play = full_play_rep if full_play_rep.active else exact_play_rep if exact_play_rep.active else play_rep,
 		water_plate = water_plate,
 		water_valid = water_valid,
 		pitch = pitch_world,

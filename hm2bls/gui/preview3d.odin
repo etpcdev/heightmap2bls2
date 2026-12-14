@@ -108,8 +108,6 @@ Voxel_Job :: struct {
 	water_level:   int, // encoded water level setting (0 = legacy Auto)
 	perceptual_colour: bool, // colour feature toggles (mirror App)
 	colour_dither:     bool,
-	playable:          bool,
-	play_step:         int,
 	// River networks + lake flooding (P3; mirror App fields/worker args).
 	rivers:         bool,
 	river_strength: int,
@@ -441,8 +439,6 @@ voxel_worker :: proc(data: rawptr) {
 			colour_seed = 0,
 			lod = job.lod,
 			budget = job.budget,
-			playable = job.playable,
-			play_step = job.play_step,
 			cave_ops = job.cave_ops,
 			water_level = job.water_level,
 			rivers = job.rivers,
@@ -489,7 +485,6 @@ voxel_worker :: proc(data: rawptr) {
 			job.colour_source, job.colour_theme,
 			context.allocator,
 			job.lod, job.budget,
-			job.playable, job.play_step,
 			job.cave_ops,
 			job.water_level,
 			job.rivers, job.river_strength, job.river_width,
@@ -588,8 +583,6 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.water_level = hm.water_level_encode(app.water_auto, app.water_pct)
 	job.perceptual_colour = app.perceptual_colour
 	job.colour_dither = app.colour_dither
-	job.playable = app.playable
-	job.play_step = app.play_step
 	job.rivers = app.rivers
 	job.river_strength = app.river_strength
 	job.river_width = app.river_width
@@ -704,15 +697,8 @@ voxel_finish :: proc(app: ^App) {
 					app.pv.crop_x, app.pv.crop_y, app.pv.crop_w, app.pv.crop_h,
 					app.pv.crop_grid_w, app.pv.crop_grid_h, cave_txt))
 				delete(app.stat_text)
-				cstat := fmt.tprintf("h %d-%d · mean %.1f · column-top mesh (game orientation)",
-					app.pv.hmin, app.pv.hmax, app.pv.hmean)
-				if app.pv.play.active {
-					r := app.pv.play
-					verdict := "route ok" if r.route_ok else "NO route"
-					cstat = fmt.tprintf("%s · play %s · cliffs %.1f%% (%d cells, limit %dpl)",
-						cstat, verdict, r.cliff_after_pct, r.cliff_after_cells, r.climb_limit)
-				}
-				app.stat_text = strings.clone(cstat)
+				app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · column-top mesh (game orientation)",
+					app.pv.hmin, app.pv.hmax, app.pv.hmean))
 			} else {
 				// Estimate line: total = terrain + flora (flora 0 when off,
 				// so the off path reads exactly as before). Split line gains
@@ -750,17 +736,8 @@ voxel_finish :: proc(app: ^App) {
 						app.pv.est_top, app.pv.est_fill, app.pv.est_back, cave_extra, res_extra, lod_extra))
 				}
 				delete(app.stat_text)
-				stat := fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
-					app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop)
-				if app.pv.play.active {
-					// Playability report line: route verdict + flagged cliff cells
-					// and percent at the active climb limit.
-					r := app.pv.play
-					verdict := "route ok" if r.route_ok else "NO route"
-					stat = fmt.tprintf("%s · play %s · cliffs %.1f%% (%d cells, limit %dpl)",
-						stat, verdict, r.cliff_after_pct, r.cliff_after_cells, r.climb_limit)
-				}
-				app.stat_text = strings.clone(stat)
+				app.stat_text = strings.clone(fmt.tprintf("h %d-%d · mean %.1f · steep %.1f%% (>%d)",
+					app.pv.hmin, app.pv.hmax, app.pv.hmean, app.pv.steep_pct, app.pv.steep_drop))
 			}
 		} else {
 			hm.preview_free(&job.pv)

@@ -171,16 +171,6 @@ Generate_Params :: struct {
 	// Auto thumbnail (utils/thumbnail.odin): optional deterministic PNG next
 	// to the save (map.bls -> map.png). Off = no extra file, bytes unchanged.
 	thumbnail:     bool,
-	// Playability pass (roadmap P3, appended last; default off = byte-identical
-	// output). Computes the climb limit (play_step plates per stud), carves a
-	// monotone stair/ramp shore-to-peak route when needed and reports cliffs.
-	// See utils/playability.odin and heightmap2bls/PLAYABILITY.md.
-	playable:        bool,
-	play_step:       int, // plates per stud (PLAY_STEP_DEFAULT = 3)
-	// Optional result sink for the playability report (nil = skip). Used by
-	// the playcheck proof and callers that want the route/cliff counts
-	// without parsing the status string.
-	play_out:        ^Play_Report,
 	// Optional 3D cave/arch ops (ModTer Full only; utils/caves.odin).
 	// Appended last so existing field order stays merge-clean. Empty = off,
 	// byte-identical to the classic Full output; ignored by other presets.
@@ -357,7 +347,6 @@ Cp_Grid :: struct {
 	stacks:  []int,
 	pitch_x: f32,
 	pitch_y: f32,
-	play:    Play_Report,
 	// River network output (nil when rivers off): bank mask in final
 	// (post-mirror) grid orientation, for deterministic reed placement.
 	river_bank:    []bool,
@@ -463,13 +452,11 @@ classic_prepare :: proc(
 		small = cube
 	}
 	// River networks + lake flooding first (default off = untouched bytes).
-	// Runs on the final plate grid + mapped colour grid before playability
-	// and the X mirror, so the playable route is carved on the final terrain
-	// (hydro -> playability preserves the route) and preview/save agree.
+	// Runs on the final plate grid + mapped colour grid before the X mirror
+	// so preview/save agree.
 	hydro_rivers := 0
 	hydro_flooded := 0
 	river_bank: []bool
-	hyd_prot: []bool
 	if p.rivers || p.lakes {
 		csl := cs
 		roles := hydro_roles_from_colorset(&csl)
@@ -483,28 +470,8 @@ classic_prepare :: proc(
 		hydro_rivers = hres.river_cells
 		hydro_flooded = hres.flooded
 		river_bank = hres.river_bank
-		if p.playable {
-			hyd_prot = hydro_protected_mask(&hres, w * h)
-		}
 		hres.river_bank = nil
 		hydro_result_destroy(&hres)
-	}
-	play_rep: Play_Report
-	if p.playable {
-		// One cell's horizontal world pitch is the small brick's stud
-		// footprint; the carried height lattice is Step for classic presets
-		// and the cube/step height for ModTer Layered. Runs BEFORE colour
-		// post-processing and the X mirror so preview and save agree per
-		// source cell and the route is graded on source heights.
-		pitch_studs := small.shape_x
-		quantum := max(p.step, 1)
-		if preset_is_modter(p.preset) {
-			quantum = small.shape_z
-		}
-		play_rep = playability_apply(heights, w, h, pitch_studs, p.play_step, quantum, hyd_prot)
-	}
-	if hyd_prot != nil {
-		delete(hyd_prot)
 	}
 	// BLOCKLAND X-AXIS FIX: the game displays the map upright with the
 	// camera looking along -Y, and in that view screen-right is -X while
@@ -526,7 +493,6 @@ classic_prepare :: proc(
 		stacks = stacks,
 		pitch_x = f32(small.shape_x) * 0.5,
 		pitch_y = f32(small.shape_y) * 0.5,
-		play = play_rep,
 		river_bank = river_bank,
 		hydro_rivers = hydro_rivers,
 		hydro_flooded = hydro_flooded,
@@ -596,9 +562,6 @@ classic_optimize :: proc(
 generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	// gen_stamp records one stage duration into the optional timing sink.
 	t0 := time.now()
-	if p.play_out != nil {
-		p.play_out^ = {}
-	}
 	reporting := p.report_json || p.report_html
 	report_local_times: Gen_Times
 	times_sink := p.times
@@ -787,7 +750,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	pitch_x, pitch_y: f32
 	plan: Modter_Plan
 	defer modter_plan_destroy(&plan)
-	play_report: Play_Report
 	cave_vol: Cave_Volume
 	defer cave_volume_destroy(&cave_vol)
 	gw, gh := w, h
@@ -857,7 +819,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		hf_cell := modter_reduce_heights(plates, w, h, cw, ch, scale, context.temp_allocator)
 		cc := modter_reduce_colours(px, w, h, cw, ch, scale, context.temp_allocator)
 		surf := modter_prepare_heights(hf_cell, cw, ch, p.max_z, full_gran, p.modter_smooth, context.temp_allocator)
-		full_prot: []bool
 		if p.rivers || p.lakes {
 			csl := cs
 			roles := hydro_roles_from_colorset(&csl)
@@ -879,20 +840,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 			hydro_rivers = hres.river_cells
 			hydro_flooded = hres.flooded
 			river_bank = hres.river_bank
-			if p.playable {
-				full_prot = hydro_protected_mask(&hres, cw * ch)
-			}
 			hres.river_bank = nil
 			hydro_result_destroy(&hres)
-		}
-		if p.playable {
-			// Full: cell pitch is the granularity base cell (studs), and the
-			// tiler's fixed 10-plate quantum is the height lattice. Runs
-			// after hydro and before caves/mirror, matching preview.
-			play_report = playability_apply(surf, cw, ch, full_gran, p.play_step, MODTER_QUANTUM, full_prot)
-		}
-		if full_prot != nil {
-			delete(full_prot)
 		}
 		// Optional cave/arch ops: rasterise in source orientation, cut
 		// portal surface heights before tiling, then mirror the volume with
@@ -949,7 +898,6 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		hydro_rivers = g.hydro_rivers
 		hydro_flooded = g.hydro_flooded
 		pitch_x, pitch_y = g.pitch_x, g.pitch_y
-		play_report = g.play
 		if is_modter {
 			cube, wdef := modter_set(modter_valid_size(p.modter_size))
 			small, large = cube, cube
@@ -1509,15 +1457,8 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 	if lod_on && p.budget <= 0 {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
-	play_note := ""
-	if p.playable {
-		play_note = playability_status_note(play_report)
-	}
-	if p.play_out != nil {
-		p.play_out^ = play_report
-	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
@@ -1528,6 +1469,5 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		sign_note,
 		report_note,
 		thumb_note,
-		play_note,
 	), true
 }

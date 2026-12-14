@@ -444,7 +444,7 @@ run_watercheck :: proc(o: Gen_Opts) -> int {
 			.File, 0,
 			context.allocator,
 			false, 0,
-			false, 0, nil,
+			nil,
 			wl_prev,
 		)
 		defer hm.preview_free(&pv)

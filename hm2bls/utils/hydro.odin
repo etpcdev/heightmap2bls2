@@ -701,35 +701,6 @@ hydro_apply :: proc(
 	return res, true
 }
 
-// hydro_protected_mask returns the union of lake water cells and river
-// centre cells (cells whose heights must not be edited by a subsequent
-// pass such as playability carving). Nil when neither mask exists.
-hydro_protected_mask :: proc(
-	res: ^Hydro_Result,
-	n: int,
-	allocator := context.allocator,
-) -> []bool {
-	if n <= 0 || (res.water == nil && res.river_center == nil) {
-		return nil
-	}
-	out := make([]bool, n, allocator)
-	if res.water != nil {
-		for i in 0 ..< min(n, len(res.water)) {
-			if res.water[i] {
-				out[i] = true
-			}
-		}
-	}
-	if res.river_center != nil {
-		for i in 0 ..< min(n, len(res.river_center)) {
-			if res.river_center[i] {
-				out[i] = true
-			}
-		}
-	}
-	return out
-}
-
 // hydro_params_from_generate maps the appended Generate_Params fields to the
 // pure hydro configuration (append-only contract: old params leave both
 // toggles false, so the pipeline skips hydro entirely).

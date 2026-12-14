@@ -38,7 +38,6 @@ ID_FLORA_DENSITY :: 16
 ID_CS_GEN_PATH :: 17
 ID_SMOOTH   :: 18
 ID_BUDGET   :: 20
-ID_PLAY_STEP :: 53
 ID_CS_EDIT_PATH :: 19 // colourset editor: Save-As path (shares cs_gen_path)
 ID_CS_EDIT_R :: 40 // colourset editor channel boxes (slider + int_box pair;
 ID_CS_EDIT_G :: 41 //  40+ keeps clear of the panel ids and the paint pane's)
@@ -163,8 +162,6 @@ App :: struct {
 	water_pct:  int,
 	perceptual_colour: bool, // CIELAB nearest colour mapping
 	colour_dither:     bool, // blue-noise threshold dither
-	playable:          bool, // playability pass (carved stair route + cliff report)
-	play_step:         int, // climb limit, plates per stud
 	// River networks + lake flooding (P3, append-only Settings fields;
 	// both toggles default off = byte-identical output).
 	rivers:         bool,
@@ -570,8 +567,6 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.water_pct = hm.WATER_AUTO_DISPLAY_PCT
 	app.perceptual_colour = false
 	app.colour_dither = false
-	app.playable = false
-	app.play_step = hm.PLAY_STEP_DEFAULT
 	app.rivers = false
 	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT
 	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT
@@ -684,8 +679,6 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		proc_age = clamp(app.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither = app.colour_dither,
-		playable = app.playable,
-		play_step = app.play_step,
 		last_out_ns = app.gen_wrote_ns,
 		height_curve = app.height_curve,
 		colour_source = int(app.gen_colour),
@@ -766,8 +759,6 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour
 	app.colour_dither = s.colour_dither
-	app.playable = s.playable
-	app.play_step = hm.play_step_valid(s.play_step)
 	app.rivers = s.rivers
 	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT if s.river_strength <= 0 else clamp(s.river_strength, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX)
 	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT if s.river_width <= 0 else clamp(s.river_width, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX)
@@ -1761,16 +1752,6 @@ frame :: proc(app: ^App) {
 			tip = "Base path for report card files; blank derives it next to the save.")
 		row.y += ROW_BOX_NEXT
 	}
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Playability (carve stair route + cliff report)", &app.playable,
-		tip = "Playability pass: carve a walkable stair/ramp route to peaks and report cliffs.")
-	row.y += ROW_CHECK
-	if app.playable {
-		row.y += 18
-		num_row(&ui, "Player step limit (plates/stud, 3 = brick)", &app.play_step, ID_PLAY_STEP, row,
-			tip = "Maximum climb per stud the player can walk (plates/stud; 3 = one standard brick).")
-		app.play_step = clamp(app.play_step, hm.PLAY_STEP_MIN, hm.PLAY_STEP_MAX)
-		row.y += ROW_BOX_NEXT
-	}
 	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Rivers (channels + bank reeds)", &app.rivers,
 		tip = "Flow-accumulation river networks: carve downhill channels, colour beds/banks and seed reeds.")
 	row.y += ROW_LABEL_BOX
@@ -2299,7 +2280,7 @@ water_level_row :: proc(ui: ^UI, app: ^App, id: int, row: Rect) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d",
+	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -2307,7 +2288,7 @@ preview_key :: proc(app: ^App) -> string {
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
 		app.perceptual_colour, app.colour_dither,
-		int(app.gen_colour), app.lod, app.budget, app.playable, app.play_step,
+		int(app.gen_colour), app.lod, app.budget,
 		app.cave_on, app.cave_seq,
 		hm.water_level_encode(app.water_auto, app.water_pct),
 		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct)

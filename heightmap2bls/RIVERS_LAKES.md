@@ -5,13 +5,13 @@ Design note for the two opt-in terrain hydrology features in
 Both toggles default **off**: with `rivers = false` and `lakes = false`
 the pipeline, preview and Settings path are byte-identical to the previous
 build (verified against the base tree's CLI across gen/make/presets/flora/
-LOD/ModTer, and against `origin/feat/wave3` with playability/signs/report/
+LOD/ModTer, and against `origin/feat/wave3` with signs/report/
 thumbnail/biome-blend/dither/auto-colour enabled).
 
 ## Public interface (append-only)
 
-`Generate_Params` (appended at the very end, after wave3's output-extra /
-playability fields):
+`Generate_Params` (appended at the very end, after wave3's output-extra
+fields):
 
 | field | meaning | default |
 |---|---|---|
@@ -67,18 +67,10 @@ live preview consumes the same height/colour math as the save.
 
 ## Order and semantics
 
-Hydro runs on the final plate grid + mapped colour grid **before**
-playability, caves (ModTer Full cave portals) and the game X mirror, so
-preview and save agree per source cell and all masks mirror with the
-terrain. Integration order is **hydro -> playability -> caves**: the playability pass receives a protected mask
-(lake water cells + river centre cells, `hydro_protected_mask`) and leaves
-those heights untouched; with a protected mask it starts from the lowest
-dry border cell in the peak's connected component (or a dry shore cell
-adjacent to protected water on island maps), so the carved route exists
-without raising/flattening a lake or breaking a river's downhill path.
-Playability also skips protected cells in its path/detour searches and
-falls back to its legacy single-entry behaviour when no mask is supplied
-(wave3 off path byte-identical).
+Hydro runs on the final plate grid + mapped colour grid **before** caves
+(ModTer Full cave portals) and the game X mirror, so preview and save
+agree per source cell and all masks mirror with the terrain. Integration
+order is **hydro -> caves**.
 
 ### 1. Lakes (`lakes == true`)
 
@@ -162,18 +154,17 @@ the existing flora fit contract, not a bypass.
 ### 4. Output extras integration (wave3)
 
 * Status note appends `(rivers N cells, lakes M cells, reeds K, surface
-  violations V)` after the wave3 flora/sign/report/thumbnail/playable notes.
+  violations V)` after the wave3 flora/sign/report/thumbnail notes.
 * Report card (JSON/HTML): reeds are counted in the `flora` bucket so the
   existing `terrain + flora + signs == bricks_total` split still holds; an
   additive `bricks_hydro` block (`reeds`, `river_cells`, `flooded_cells`)
   appears only when hydro is active, leaving wave3 reports byte-shaped
   unchanged when off.
 * Preview signature appends `rivers, river_strength, river_width, lakes,
-  lake_level, lake_level_pct` after wave3's `playable, play_step`; the GUI
-  preview key/job carry all of them. Hydro triggers the exact classic
-  rebuild like playability/LOD/budget, and the exact Full rebuild applies
-  hydro then playability before the X mirror, so preview == save with
-  combos.
+  lake_level, lake_level_pct` after wave3's fields; the GUI preview
+  key/job carry all of them. Hydro triggers the exact classic rebuild like
+  LOD/budget, and the exact Full rebuild applies hydro before the X mirror,
+  so preview == save with combos.
 
 ## Preset limits / known behavior
 
@@ -212,19 +203,16 @@ parity checks (last run at `--size 128 --seed 1234`, all pass):
   non-increasing, sink paths split water/edge (size 128 run: sweep totals
   9030 river cells; with lakes 3549 water sinks / 1370 edge);
 * ModTer Full: hydro writes stay on `floor + 10k`;
-* combined hydro -> playability sweep (7 themes x 2 seeds): playable route
-  exists on every map while lake water stays flat at the plane and river
-  paths stay downhill to sinks;
+* combined hydro sweep (7 themes x 2 seeds): lake water stays flat at the
+  plane and river paths stay downhill to sinks on every map;
 * preview == save:
   - 48x48 Default map reconstructed column-by-column from the emitted `.bls`
-    matches preview heights and colours with rivers+lakes+playable+flora+
-    signs+no-collide, reeds present, surface violations 0, duplicate brick
+    matches preview heights and colours with rivers+lakes+flora+signs+
+    no-collide, reeds present, surface violations 0, duplicate brick
     positions 0;
-  - 32x32 Full exact rebuild matches saved `Linecount` with rivers+lakes+
-    playable;
-  - 64x64 combos with auto-biome colour source + explicit water_level 18% +
-    playable: LOD (est == Linecount 4696, route len 55) and budget 1500
-    (est == Linecount 1444, route len 31);
+  - 32x32 Full exact rebuild matches saved `Linecount` with rivers+lakes;
+  - 64x64 combos with auto-biome colour source + explicit water_level 18%:
+    LOD and budget 1500 both match the saved `Linecount`;
 * generated saves pass the structural validator (savecheck 7/7), and the
   structural `validate_bls` check inside the preview test.
 
@@ -236,10 +224,10 @@ fields/preview signature.
 
 Additional verification run on the integrated branch:
 `scripts/check.sh --build`; off byte-identity against `origin/feat/wave3`
-across gen/make combos incl. playability/flora/signs/LOD/biome-blend/
-auto-colour/ModTer; `scripts/savecheck.sh` 7/7 + determinism + duplicate-
-position 0 on all five presets with rivers+lakes+playable+flora+signs+
-report+thumbnail; `playcheck` 25/25; parity hash `1cb4e87b…`;
+across gen/make combos incl. flora/signs/LOD/biome-blend/auto-colour/
+ModTer; `scripts/savecheck.sh` 7/7 + determinism + duplicate-position 0 on
+all five presets with rivers+lakes+flora+signs+report+thumbnail; parity
+hash `1cb4e87b…`;
 `modtercheck`/`makecheck`/`floracheck`/`addoncheck`/`stampcheck`/
 `curvecheck`/`editorcheck`/`materialcheck`; settings round-trip including
 all new fields and an old wave3 Settings JSON loading off byte-identical;

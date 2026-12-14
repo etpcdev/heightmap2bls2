@@ -257,8 +257,6 @@ gen_launch :: proc(app: ^App) {
 		water_level   = hm.water_level_encode(app.water_auto, app.water_pct),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither     = app.colour_dither,
-		playable          = app.playable,
-		play_step         = app.play_step,
 		rivers            = app.rivers,
 		river_strength    = app.river_strength,
 		river_width       = app.river_width,
