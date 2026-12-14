@@ -10,6 +10,7 @@
 //   hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N]
 //   hm2bls-cli colorset --out TXT [--cm C] [--theme NAME] [make opts]
 //   hm2bls-cli biomes
+//   hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]
 //   hm2bls-cli --version
 package main
 
@@ -257,6 +258,7 @@ usage :: proc() {
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
+	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
 	fmt.println("  --w N --l N (250 250, 0 = native)  --z N (300, 0 = no rescale)")
@@ -278,6 +280,7 @@ usage :: proc() {
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
 	fmt.println("  --theme NAME|N (fallback palette + synthesised map theme)")
 	fmt.println("  make opts above synthesise a colour map when --cm is omitted")
+	fuzz_usage()
 }
 
 parse_preset :: proc(s: string) -> (hm.Brick_Preset, bool) {
@@ -505,13 +508,10 @@ report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
 	)
 }
 
-run_gen :: proc(o: Gen_Opts) -> int {
-	if o.hm_path == "" || o.cm_path == "" || o.cs_path == "" || o.out_path == "" {
-		fmt.println("error: gen needs --hm, --cm, --cs and --out")
-		return 2
-	}
-	t: hm.Gen_Times
-	p := hm.Generate_Params{
+// gen_params_from_opts maps CLI opts onto the pipeline params (shared by
+// run_gen and the fuzz harness so both drive the exact same path).
+gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
+	return hm.Generate_Params{
 		hm_path = o.hm_path,
 		cm_path = o.cm_path,
 		cs_path = o.cs_path,
@@ -536,6 +536,15 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		flora_seed = hm.FLORA_SEED_GEN,
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
 	}
+}
+
+run_gen :: proc(o: Gen_Opts) -> int {
+	if o.hm_path == "" || o.cm_path == "" || o.cs_path == "" || o.out_path == "" {
+		fmt.println("error: gen needs --hm, --cm, --cs and --out")
+		return 2
+	}
+	t: hm.Gen_Times
+	p := gen_params_from_opts(o)
 	if o.times {
 		p.times = &t
 	}
@@ -912,6 +921,12 @@ main :: proc() {
 		// Piece census + coverage proof for ModTer Full (see
 		// modtercheck.odin). No options: synthetic fields only.
 		os.exit(run_modtercheck())
+	case "fuzz":
+		cfg, fok := parse_fuzz_flags(rest)
+		if !fok {
+			os.exit(2)
+		}
+		os.exit(run_fuzz(cfg))
 	case "gen":
 		o, ok := setup_opts(rest)
 		if !ok {
