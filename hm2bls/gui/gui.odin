@@ -311,20 +311,29 @@ App :: struct {
 	bm_job:         ^Biome_Job, // worker input/output (owned until finish)
 	bm_thread:      ^thread.Thread, // live paint worker (nil when idle)
 
-	// ModTer Full cave/arch layer (see gui/caves.odin + utils/caves.odin)
-	cave_on:       bool,
-	cave_tool:     Cave_Tool,
-	cave_floor:    int, // plates
-	cave_ceil:     int, // plates
-	cave_arch:     bool,
-	cave_ops:      [dynamic]hm.Cave_Op,
-	cave_undo:     [dynamic][]hm.Cave_Op,
-	cave_redo:     [dynamic][]hm.Cave_Op,
-	cave_seq:      int,
-	cave_painting: bool,
-	cave_last_x:   int,
-	cave_last_y:   int,
-	cave_last_ok:  bool,
+	// ModTer Full cave layer (see gui/caves.odin + utils/caves.odin):
+	// one regular tube brush (3D control points), auto caves, 3D editor.
+	cave_on:          bool,
+	cave_auto:        bool,
+	cave_auto_count:  int,
+	cave_auto_depth:  int,
+	cave_auto_seed:   int,
+	cave_pts:         [dynamic]hm.Cave_Point,
+	cave_undo:        [dynamic][]hm.Cave_Point,
+	cave_redo:        [dynamic][]hm.Cave_Point,
+	cave_sel:         int,
+	cave_radius:      int, // studs
+	cave_clear:       int, // plates
+	cave_seq:         int,
+	cave_drag_active: bool,
+	cave_drag_idx:    int,
+	cave_drag_mode:   Cave_Drag_Mode,
+	cave_drag_base:   []hm.Cave_Point,
+	cave_cam_target:  rl.Vector3,
+	cave_cam_yaw:     f32,
+	cave_cam_pitch:   f32,
+	cave_cam_dist:    f32,
+	cave_cam_set:     bool,
 
 	// selection tools (image editing; see select.odin for the contract)
 	sel_h:          Selection, // Height-tab selection + float state
@@ -513,9 +522,15 @@ new_app :: proc() -> App {
 		height_curve = hm.height_curve_default(),
 		curve_edit = hm.height_curve_default(),
 		curve_sel = 2,
-		cave_tool = .Carve,
-		cave_floor = 20,
-		cave_ceil = 60,
+		cave_sel = -1,
+		cave_radius = 8,
+		cave_clear = 30,
+		cave_auto_count = hm.CAVE_AUTO_COUNT_DEF,
+		cave_auto_depth = hm.CAVE_AUTO_DEPTH_DEF,
+		cave_auto_seed = hm.CAVE_AUTO_SEED_DEF,
+		cave_cam_yaw = -0.8,
+		cave_cam_pitch = 0.62,
+		cave_cam_dist = 200,
 		history = new_history(),
 	}
 	apply_factory_defaults(&app)
@@ -584,10 +599,14 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.modter_gran = 4
 	app.modter_smooth = 0
 	app.cave_on = false
-	app.cave_floor = 20
-	app.cave_ceil = 60
-	app.cave_arch = false
-	app.cave_tool = .Carve
+	app.cave_auto = false
+	app.cave_auto_count = hm.CAVE_AUTO_COUNT_DEF
+	app.cave_auto_depth = hm.CAVE_AUTO_DEPTH_DEF
+	app.cave_auto_seed = hm.CAVE_AUTO_SEED_DEF
+	app.cave_radius = 8
+	app.cave_clear = 30
+	app.cave_sel = -1
+	app.cave_cam_set = false
 	app.height_curve = hm.height_curve_default()
 	app.biome_sec = 0
 	app.biome_blend = 0
@@ -2299,7 +2318,7 @@ water_level_row :: proc(ui: ^UI, app: ^App, id: int, row: Rect) {
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d",
+	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
@@ -2310,7 +2329,8 @@ preview_key :: proc(app: ^App) -> string {
 		int(app.gen_colour), app.lod, app.budget, app.playable, app.play_step,
 		app.cave_on, app.cave_seq,
 		hm.water_level_encode(app.water_auto, app.water_pct),
-		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct)
+		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct,
+		app.cave_auto, app.cave_auto_count, app.cave_auto_depth, app.cave_auto_seed, app.cave_radius, app.cave_clear)
 	if app.pv_crop {
 		return fmt.tprintf("%s|crop:%d|%d,%d,%d,%d",
 			base, int(app.preset), app.pv_crop_x, app.pv_crop_y, app.pv_crop_w, app.pv_crop_h)

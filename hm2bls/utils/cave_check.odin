@@ -34,6 +34,7 @@ Cave_Check :: struct {
 	floor_bad:      int,
 	ceiling_bad:    int,
 	void_intruded:  int,
+	shell_extra:    int,
 	headroom_bad:   int,
 	walk_nodes:     int,
 	walk_components: int,
@@ -54,6 +55,7 @@ cave_check_ok :: proc(c: Cave_Check) -> bool {
 		c.floor_bad == 0 &&
 		c.ceiling_bad == 0 &&
 		c.void_intruded == 0 &&
+		c.shell_extra == 0 &&
 		c.headroom_bad == 0 &&
 		c.reachable_void == c.walkable_void &&
 		c.float_components == 0 &&
@@ -212,7 +214,40 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 		}
 	}
 
-	// --- floor / ceiling / void intrusion / walkability per cell ---
+	// --- per-cell void bounds (after build clipping) ---
+	void_lo := make([]int, ncell)
+	defer delete(void_lo)
+	void_hi := make([]int, ncell)
+	defer delete(void_hi)
+	for i in 0 ..< ncell {
+		void_lo[i] = -1
+		void_hi[i] = -1
+	}
+	for row in 0 ..< h {
+		for col in 0 ..< w {
+			i := row * w + col
+			if vol.portal[i] >= 0 {
+				continue
+			}
+			first, last := -1, -1
+			for l in 0 ..< vol.layers {
+				if cave_vol_get(vol, col, row, l) {
+					if first < 0 {
+						first = l
+					}
+					last = l
+				}
+			}
+			if first >= 0 {
+				void_lo[i] = first * CAVE_QUANT
+				void_hi[i] = (last + 1) * CAVE_QUANT
+			}
+		}
+	}
+	shell := cave_shell_rise(gran)
+	unit := modter_unit(gran)
+
+	// --- floor / ceiling / void intrusion / thin shell / walkability ---
 	walkable := make([]bool, ncell)
 	defer delete(walkable)
 	floor_h := make([]int, ncell)
@@ -232,31 +267,56 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 					rep.portal_cells += 1
 					is_portal_open[i] = true
 					append(&portal_list, i)
-					// Portal ground is the terrain top after the cut.
+					// Portal ground is the terrain top after the bounded cut.
 					walkable[i] = true
 					floor_h[i] = plan.heights[i]
 				}
 				continue
 			}
-			first, last := -1, -1
-			for l in 0 ..< vol.layers {
-				if cave_vol_get(vol, col, row, l) {
-					if first < 0 {
-						first = l
-					}
-					last = l
+			lo := void_lo[i]
+			hi := void_hi[i]
+			if lo < 0 {
+				// non-void cells: only ring / one-cell shell walls allowed
+				if vol.ring_lo[i] >= 0 {
+					continue
 				}
-			}
-			if first < 0 {
+				// wall envelope from 4-neighbour void cells
+				wlo, whi := max(int), -1
+				for d in ([4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+					nc, nr := col + d[0], row + d[1]
+					if nc < 0 || nc >= w || nr < 0 || nr >= h {
+						continue
+					}
+					ni := nr*w + nc
+					if void_lo[ni] < 0 {
+						continue
+					}
+					wlo = min(wlo, void_lo[ni] - shell)
+					whi = max(whi, void_hi[ni] + shell)
+				}
+				if whi >= 0 {
+					k := head[i]
+					for k >= 0 {
+						cb := plan.cave_bricks[k]
+						if cb.bottom < wlo - unit || cb.bottom + cb.rise > whi {
+							rep.shell_extra += 1
+						}
+						k = next[k]
+					}
+				} else {
+					// any cave brick with no adjacent void is stray shell
+					k := head[i]
+					for k >= 0 {
+						rep.shell_extra += 1
+						k = next[k]
+					}
+				}
 				continue
 			}
 			rep.void_cells += 1
 			append(&void_cells, i)
-			lo := first * CAVE_QUANT
-			hi := (last + 1) * CAVE_QUANT
 			floor_ok, ceil_ok, intr := false, false, false
 			min_ceil := max(int)
-			max_top := 0
 			k := head[i]
 			for k >= 0 {
 				cb := plan.cave_bricks[k]
@@ -267,22 +327,28 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 				if z1 == lo && z0 < lo {
 					floor_ok = true
 				}
-				if z0 >= hi && z1 > z0 {
+				if z0 == hi && z1 > hi {
+					ceil_ok = true
 					min_ceil = min(min_ceil, z0)
 				}
-				max_top = max(max_top, z1)
+				// void-cell shell must be only the thin floor/ceiling slabs
+				in_floor := z1 <= lo && z0 >= lo - shell
+				in_ceil := z0 >= hi && z1 <= hi + shell
+				if !(in_floor || in_ceil) {
+					rep.shell_extra += 1
+				}
 				k = next[k]
 			}
 			if !floor_ok {
 				rep.floor_bad += 1
 			}
-			if min_ceil == max(int) || min_ceil > hi + step || max_top != terrain_bottom[i] {
+			if !ceil_ok || min_ceil > hi + shell {
 				rep.ceiling_bad += 1
 			}
 			if intr {
 				rep.void_intruded += 1
 			}
-			if min_ceil == max(int) || min_ceil - lo < CAVE_HEADROOM {
+			if hi - lo < CAVE_MIN_CLEAR {
 				rep.headroom_bad += 1
 			} else if floor_ok && !intr {
 				walkable[i] = true
@@ -324,7 +390,7 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 				if !walkable[ni] || comp[ni] >= 0 {
 					continue
 				}
-				if floor_h[ni] != floor_h[cur] {
+				if abs(floor_h[ni] - floor_h[cur]) > CAVE_QUANT {
 					continue
 				}
 				comp[ni] = cid
@@ -360,7 +426,7 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 				continue
 			}
 			ni := nr*w + nc
-			if !walkable[ni] || reach[ni] || floor_h[ni] != floor_h[cur] {
+			if !walkable[ni] || reach[ni] || abs(floor_h[ni] - floor_h[cur]) > CAVE_QUANT {
 				continue
 			}
 			reach[ni] = true
@@ -381,11 +447,13 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 	defer delete(visited)
 	bqueue := make([dynamic]int, 0, nb)
 	defer delete(bqueue)
-	touches_terrain := proc(plan: ^Modter_Plan, vol: ^Cave_Volume, tb: []int, w: int, cb: Cave_Brick) -> bool {
+	seed_brick := proc(plan: ^Modter_Plan, vol: ^Cave_Volume, vlo, vhi: []int, w: int, cb: Cave_Brick) -> bool {
 		i := cb.row*w + cb.col
-		top := cb.bottom + cb.rise
-		if top == tb[i] {
-			return true
+		if i >= 0 && i < len(vlo) && vlo[i] >= 0 {
+			return true // floor/ceiling slab adjacent to its own void
+		}
+		if i >= 0 && i < len(vol.ring_lo) && vol.ring_lo[i] >= 0 {
+			return true // ring brick anchored on cleared ground
 		}
 		if cb.bottom == plan.heights[i] {
 			return true
@@ -394,7 +462,7 @@ cave_check_plan :: proc(plan: ^Modter_Plan, vol: ^Cave_Volume) -> Cave_Check {
 	}
 	seed_count := 0
 	for cb, k in plan.cave_bricks {
-		if touches_terrain(plan, vol, terrain_bottom, w, cb) {
+		if seed_brick(plan, vol, void_lo, void_hi, w, cb) {
 			visited[k] = true
 			append(&bqueue, k)
 			seed_count += 1

@@ -269,10 +269,14 @@ gen_launch :: proc(app: ^App) {
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 	}
-	if app.cave_on && app.preset == .ModTerFull && len(app.cave_ops) > 0 {
-		job.cave_ops = make([]hm.Cave_Op, len(app.cave_ops))
-		copy(job.cave_ops, app.cave_ops[:])
-		job.params.cave_ops = job.cave_ops
+	if app.cave_on && app.preset == .ModTerFull {
+		if len(app.cave_pts) > 0 {
+			job.cave_ops = cave_snapshot_ops(app)
+			job.params.cave_ops = job.cave_ops
+		}
+		if app.cave_auto {
+			job.params.cave_auto = cave_auto_cfg(app)
+		}
 	}
 	// Painted edits feed generation from copies: the worker must never read
 	// a grid the editor can mutate mid-run (that race is why this is a

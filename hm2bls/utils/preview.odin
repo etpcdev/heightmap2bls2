@@ -200,6 +200,7 @@ preview_compute :: proc(
 	lakes := false,
 	lake_level := -1,
 	lake_level_pct := 0,
+	cave_auto: Cave_Auto = {},
 ) -> (
 	pv: Preview,
 	ok: bool,
@@ -798,10 +799,19 @@ preview_compute :: proc(
 				}
 				cave_vol := Cave_Volume{}
 				defer cave_volume_destroy(&cave_vol)
-				have_caves := len(cave_ops) > 0
+				have_caves := len(cave_ops) > 0 || cave_auto.enabled
 				if have_caves {
-					cave_vol = cave_rasterize(cave_ops, cwf, chf, full_gran)
-					_ = cave_apply_portals(full_heights, cwf, chf, &cave_vol)
+					if len(cave_ops) > 0 {
+						cave_vol = cave_rasterize(cave_ops, cwf, chf, full_gran)
+						_ = cave_apply_tunnel_mouths(full_heights, cwf, chf, full_gran, cave_ops, &cave_vol)
+					}
+					if cave_auto.enabled {
+						auto_vol := cave_auto_build(full_heights, cwf, chf, full_gran, cave_auto)
+						cave_volume_merge(&cave_vol, &auto_vol)
+						cave_volume_destroy(&auto_vol)
+					}
+					_ = cave_apply_portals(full_heights, cwf, chf, &cave_vol, full_gran)
+					cave_clamp_volume(&cave_vol, full_heights, cwf, chf, full_gran)
 				}
 				mirror_columns(full_heights, cwf, chf)
 				mirror_columns(cols, cwf, chf)

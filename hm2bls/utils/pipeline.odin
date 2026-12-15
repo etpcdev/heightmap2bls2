@@ -199,6 +199,9 @@ Generate_Params :: struct {
 	lakes:           bool, // flatten basins below the water plane to water-coloured bricks
 	lake_level:      int, // water plane in plates; -1 = auto (water_level/lake_level_pct)
 	lake_level_pct:  int, // auto water plane percentile 0..100
+	// Heightmap-aware auto caves (ModTer Full only; appended last so
+	// earlier field order stays merge-clean). enabled=false = off.
+	cave_auto:       Cave_Auto,
 }
 
 estimate_bricks :: proc(width, height: int) -> int {
@@ -897,10 +900,19 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		// Optional cave/arch ops: rasterise in source orientation, cut
 		// portal surface heights before tiling, then mirror the volume with
 		// the terrain so every op lands in game orientation too.
-		have_caves := len(p.cave_ops) > 0
+		have_caves := len(p.cave_ops) > 0 || p.cave_auto.enabled
 		if have_caves {
-			cave_vol = cave_rasterize(p.cave_ops, cw, ch, full_gran)
-			_ = cave_apply_portals(surf, cw, ch, &cave_vol)
+			if len(p.cave_ops) > 0 {
+				cave_vol = cave_rasterize(p.cave_ops, cw, ch, full_gran)
+				_ = cave_apply_tunnel_mouths(surf, cw, ch, full_gran, p.cave_ops, &cave_vol)
+			}
+			if p.cave_auto.enabled {
+				auto_vol := cave_auto_build(surf, cw, ch, full_gran, p.cave_auto)
+				cave_volume_merge(&cave_vol, &auto_vol)
+				cave_volume_destroy(&auto_vol)
+			}
+			_ = cave_apply_portals(surf, cw, ch, &cave_vol, full_gran)
+			cave_clamp_volume(&cave_vol, surf, cw, ch, full_gran)
 		}
 		// Same X-axis fix as the classic path, applied to the cell grid before
 		// the tiler so every piece angle/census sees game orientation.

@@ -3005,7 +3005,7 @@ paint_editor_pane :: proc(ui: ^UI, app: ^App, r: Rect) {
 		"Colour tab: paint the colormap or generate the biome layer, colorset tools and selection.",
 		"Make tab: procedural height + colour map generator with theme, mask, erosion and sea.",
 		"Flora tab: scatter brick-built trees and rocks on the terrain.",
-		"Caves tab: ModTer Full tunnel/portal/arch carving tools (not saved to presets).",
+		"Caves tab: ModTer Full tube brush, heightmap-aware Auto caves and 3D cave editor (not saved to presets).",
 		"History tab: labelled undo timeline with click-to-jump state restore.",
 	}
 	tw := (r.w - 16 - 5 * 4) / 6

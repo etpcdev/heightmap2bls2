@@ -564,10 +564,19 @@ crop_compute :: proc(
 		}
 		cave_vol := Cave_Volume{}
 		defer cave_volume_destroy(&cave_vol)
-		have_caves := len(p.cave_ops) > 0
+		have_caves := len(p.cave_ops) > 0 || p.cave_auto.enabled
 		if have_caves {
-			cave_vol = cave_rasterize(p.cave_ops, cw, ch, full_gran)
-			_ = cave_apply_portals(surf, cw, ch, &cave_vol)
+			if len(p.cave_ops) > 0 {
+				cave_vol = cave_rasterize(p.cave_ops, cw, ch, full_gran)
+				_ = cave_apply_tunnel_mouths(surf, cw, ch, full_gran, p.cave_ops, &cave_vol)
+			}
+			if p.cave_auto.enabled {
+				auto_vol := cave_auto_build(surf, cw, ch, full_gran, p.cave_auto)
+				cave_volume_merge(&cave_vol, &auto_vol)
+				cave_volume_destroy(&auto_vol)
+			}
+			_ = cave_apply_portals(surf, cw, ch, &cave_vol, full_gran)
+			cave_clamp_volume(&cave_vol, surf, cw, ch, full_gran)
 		}
 		mirror_columns(surf, cw, ch)
 		mirror_columns(cc, cw, ch)
