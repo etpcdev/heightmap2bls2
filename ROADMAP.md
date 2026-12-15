@@ -158,7 +158,7 @@ default-off toggle and must leave the current output byte-identical when off.
 - [x] **Hydraulic erosion** — shipped 2026-12-14: opt-in flow/river age solver beside legacy droplets: (M): seeded droplet/flow erosion beside the
   existing thermal talus, with an erode/age slider. Acceptance: same seed
   byte-identical; eroded output has measurably more valley incision.
-- [x] **River networks** — shipped 2026-12-14: priority-flood channels, bed/bank colours, reeds, every river reaches a sink (hydrocheck): (L): flow accumulation carves channels, colours beds
+- [x] **River networks** — shipped 2026-12-15: priority-flood channels carved as inset water-only channels, reeds, every river reaches a sink (hydrocheck): (L): flow accumulation carves channels, colours beds
   and banks, and seeds reeds along them. Acceptance: every river reaches a
   lake/sea without an uphill segment.
 - [x] **Lake flooding** — shipped 2026-12-14: opt-in basin flatten to water plane, dry land unchanged: (M, optional): flatten below a chosen sea level and
@@ -170,7 +170,7 @@ default-off toggle and must leave the current output byte-identical when off.
 - [x] **Biome transition blending** — shipped 2026-12-14: altitude-band two-theme smoothstep blend, no seam; off byte-identical: (M): adjacent themes fade over a band
   instead of joining at a hard seam. Acceptance: a two-theme map shows a
   graded band and no single-pixel seam.
-- [x] **Continental masks** — shipped 2026-12-14: 11-mask menu with smooth coasts, Coastline rename, archipelago/continent rework, default off: (M): island/archipelago/peninsula/continent
+- [x] **Continental masks** — shipped 2026-12-15: 15-mask menu — smooth coasts, organic clustered Archipelago/Scattered Isles, plus forced-feature Mountain Range, Volcano, Canyon, Mesas; default off: (M): island/archipelago/peninsula/continent
   presets for the Make tab. Acceptance: each changes the land/water ratio
   measurably at the same seed.
 - [x] **Water level, 3D plane, underwater flora rules** — shipped 2026-12-14:
@@ -181,7 +181,7 @@ default-off toggle and must leave the current output byte-identical when off.
   where the brush ring shows.
 - [x] **Mirror/symmetry painting** — shipped 2026-12-14: vertical/horizontal/both on height and colour: (S): mirror strokes across the chosen axis
   on both grids. Acceptance: mirrored cells are identical within one pixel.
-- [x] **Caves, arches, overhangs** — shipped 2026-12-14: ModTer Full tunnel/portal/ring carve model + Caves tab + cavecheck (walkable solid-ceiling shells): (L): ModTer Full only — 3D carve brush,
+- [x] **Caves, arches, overhangs** — shipped 2026-12-15: ModTer Full thin-shell caves, heightmap-aware Auto caves (4-stud minimum cell) and a one-brush 3D cave editor with elastic smooth-follow point dragging + cavecheck; (L): ModTer Full only — 3D carve brush,
   tunnel ceilings and arch rings. Acceptance: a walkable tunnel with a solid
   ceiling and no floating/unreachable bricks; non-Full presets unchanged.
 - [ ] **Road/bridge carving** (L, optional): A* over a height/flatness cost
@@ -223,7 +223,7 @@ default-off toggle and must leave the current output byte-identical when off.
   Acceptance: output is deterministic for the same image and position.
 - [ ] **Walk-through preview** (M): eye-height camera in the 3D pane with a
   colour-coded climb indicator. Acceptance: the indicator matches the
-  playability verdict at sampled cells.
+  terrain climb verdict at sampled cells.
 - [x] **Precise crop preview** — shipped 2026-12-14: exact region pipeline/crop in 3D pane + crop CLI: (M): run gapfill/optimize/autotile on a capped
   region so the preview equals the save there. Acceptance: the preview crop
   matches the generated crop brick-for-brick.
@@ -273,6 +273,7 @@ default-off toggle and must leave the current output byte-identical when off.
 - **Baked hillshade + slope tint**: tried in wave 2; removed 2026-12-14 after in-game feedback (did not look good).
 - **Playability/stair-route pass**: tried in wave 3; removed 2026-12-14 after user feedback.
 - **Print-text signs**: tried in wave 3; removed 2026-12-14 per user request.
+- **Painting river sand/soil banks**: wave 3 rivers painted wide bank rings; removed 2026-12-15 so only the inset water channel is coloured.
 - **Batch export profiles**: superseded by JSON presets (named,
   dropdown, session restore) — a queue runner would duplicate them.
 - **Autosuggest/increment map names**: hotloading in-game requires

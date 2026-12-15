@@ -47,12 +47,17 @@ current width by the editor column instead of resetting it):
     Solve-from-map, theme Ramp editor, Zoom row, Hmap overlay slider; a `.bls`
     save can be picked as a colourset.
   - **Make:** procedural generator (theme, seed/Dice, size, full 2-column
-    grid of 11 masks, scale, octaves, erosion + flow-age, Sea, shared Water
-    level row, Generate/Cancel, Undo, hints).
+    grid of 15 masks, scale, octaves, erosion + flow-age, Sea, shared Water
+    level row, Generate/Cancel, Undo, hints). Sea shapes the terrain; the
+    Water level setting is preserved, not overwritten.
   - **Flora:** trees and rocks with density slider (water-aware habitat
     rules).
-  - **Caves:** ModTer Full tunnel/portal/arch carving tools (session-local,
-    not stored in presets).
+  - **Caves:** ModTer Full only (session-local, not stored in presets):
+    Enable + heightmap-aware **Auto caves** (Count/Depth/Seed) + one regular
+    tube brush (Radius/Height) in a **3D viewport editor** (orbit/pan/zoom,
+    click terrain to add a point, click/drag a point, Shift-drag vertical,
+    X/Y/Z axis handles, Delete/Clear, Undo/Redo). Dragging a point elastically
+    smooths neighbouring points along the cave. No Portal/Ring tool picker.
   - **History:** labelled undo timeline with click-to-jump exact state
     restore; jumps are themselves undoable.
   Both Colour canvases zoom (`-` / `+` / Fit / %), shift+wheel at the cursor

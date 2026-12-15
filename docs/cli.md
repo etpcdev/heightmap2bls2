@@ -31,7 +31,7 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
     the terrain itself).
   - Playability/stair-route flags were removed in the feedback round.
   - Rivers/lakes (off = byte-identical): `--rivers` (flow-accumulation
-    channels, bed/bank colours, reeds), `--river-strength N` (12, 1..60
+    channels carved as inset water-only channels, reeds), `--river-strength N` (12, 1..60
     plates at channel centre), `--river-width N` (2, 1..9 cells), `--lakes`
     (flatten basins below the water plane), `--lake-level N` (-1 = auto
     plates), `--lake-pct N` (15; auto percentile when `--water` is Auto).
@@ -52,11 +52,15 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   0 = off; two-theme altitude-band blend), `--size` (512), `--seed` (1234),
   `--scale` (1), `--octaves` (4), `--erosion` (12), `--sea` (50),
   `--age` (0..60, flow/river erosion age; 0 = classic droplets), and the
-  11-mask menu `--mask none|island|archipelago|coastline|continent|atoll|twins|
-  fjords|rift|inlandsea|isles` (default none; aliases accepted: `peninsula`/
-  `penin`, `twin-continents`, `inland-sea`, `scattered-isles`; numeric values
-  keep old presets valid). Also `--hm-out/--cm-out PNG` grid exports.
-  `--save-settings REF` records the Sea-derived water level.
+  15-mask menu `--mask none|island|archipelago|coastline|continent|atoll|twins|
+  fjords|rift|inlandsea|isles|mountainrange|volcano|canyon|mesas` (default
+  none; aliases accepted: `mountain`/`mountains`/`mountain-range`, `gorge`,
+  `mesa`/`badlands`, `peninsula`/`penin`, `twin-continents`, `inland-sea`,
+  `scattered-isles`; numeric values keep old presets valid). Archipelago and
+  Scattered Isles are seeded organic/clustered layouts; Mountain Range,
+  Volcano, Canyon and Mesas force distinct terrain features on any theme.
+  Also `--hm-out/--cm-out PNG` grid exports. `--save-settings REF` records the
+  actual options used including the preserved Water level setting.
 - `crop --hm H ... --crop X Y W H --out O` — precise crop pipeline: runs the
   real generation stages for the capped region (snapped to preset alignment,
   max 128² cells) and writes a valid `.bls` of exactly the bricks whose world
@@ -76,9 +80,11 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
   default seed = fixed Auto-biome seed); `biomes` lists the 28 theme names +
   indices.
 - Proof/diagnostic commands (all exit 0 on pass, 1 on failure):
-  - `makecheck [--size N --seed N --theme NAME --make opts]` — 11-mask
-    determinism, ratios, smooth-coast gradient/width, Sea composition,
-    erosion age, alias parsing; default 256² (128/512 also pass).
+  - `makecheck [--size N --seed N --theme NAME --make opts]` — 15-mask
+    determinism, ratios, smooth-coast gradient/width, organic island-layout
+    proofs, forced-feature proofs (mountain relief, volcano crater, canyon
+    notch, mesas flat plateaus), Sea composition, erosion age, alias parsing;
+    default 256² (128/512 also pass).
   - `materialcheck` — Auto-material rule table on synthetic fields.
   - `curvecheck` — height curve 848 checks.
   - `editorcheck` — mirror/image-brush/stamp 38 checks.
@@ -90,14 +96,22 @@ non-visual tests and scripted sweeps. Exit codes: 0 ok, 1 run failure
     uiNames, footprint/rise geometry, no overlapping positions, exact
     coverage, determinism, decoded-solid seam/hole and too-steep checks.
   - `cavecheck` — ModTer Full cave/tunnel/arch walkability + solid-ceiling
-    shell proofs on synthetic fields.
+    thin-shell proofs on synthetic fields at gran 4/8/16/32/64, heightmap-aware
+    auto-cave placement, determinism, and preview == save counts.
+  - Cave flags (ModTer Full only): `--cave-auto` (+ `--cave-auto-count N`
+    default 3, `--cave-auto-depth N` default 100 plates, `--cave-auto-seed N`
+    default 1234) runs the heightmap-aware auto cave generator; manual tube
+    flags `--cave-tunnel X0,Y0,X1,Y1,RADIUS,FLOOR,CEIL[,ARCH]` exist for
+    headless use. Legacy `--cave-portal`/`--cave-ring` are hidden compat flags
+    with bounded mouths (never pits). GUI exposes only one tube brush + Auto
+    caves + the 3D editor.
   - `hydrocheck [--size N --seed N --cs S]` — rivers/lakes proofs: every
-    channel reaches a sink downhill, lake planes flat, dry land unchanged,
-    reeds/flora occupancy, preview == save
-    including LOD/budget/auto-biome/ModTer Full.
-  - `watercheck` — water level 41 checks: encoding/legacy default, explicit
-    plate, tree/coral gates, determinism, preview == save, Make Sea coherence,
-    settings round-trip.
+    channel reaches a sink downhill, only water channel cells are recoloured
+    (uncoloured banks), lake planes flat, dry land unchanged, reeds/flora
+    occupancy, preview == save including LOD/budget/auto-biome/ModTer Full.
+  - `watercheck` — water level 40 checks: encoding/legacy default, explicit
+    plate, tree/coral gates, determinism, preview == save, Make preserves
+    Water level + Sea coherence, settings round-trip.
   - `addoncheck [--root DIR --cs FILE --out FILE --preset NAME --selftest]` —
     add-on dependency check: preset pack mapping, Blockland root/Add-Ons
     detection; `--selftest` runs 36 checks.

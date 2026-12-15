@@ -106,7 +106,7 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── undo_timeline.odin    ← History tab: labelled jumps + jump undo
 │   │   ├── stamp_library.odin    ← named selection stamps modal
 │   │   ├── addons.odin           ← add-on dependency warning UI
-│   │   ├── caves.odin            ← ModTer Full caves/arches tab
+│   │   ├── caves.odin            ← ModTer Full auto-caves + one-brush 3D cave editor
 │   │   ├── update.odin           ← first-boot consent + release notice UI
 │   │   ├── select.odin           ← selection + float engine (Rect/Ellipse/Lasso)
 │   │   ├── sel_height.odin       ← selection ops on the height grid
@@ -143,8 +143,9 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── water.odin            ← explicit water level encode/decode + percent plate
 │   │   ├── hydro.odin            ← river flow-accumulation channels + lake flooding
 │   │   ├── riparian.odin         ← reeds along banks/shore, shared occupancy
-│   │   ├── caves.odin            ← ModTer Full cave model + shell builder
-│   │   ├── cave_check.odin       ← cave walkability/solid-shell proofs
+│   │   ├── caves.odin            ← ModTer Full cave points/auto model + thin shell builder
+│   │   ├── caves_test.odin       ← elastic drag smoothing unit tests
+│   │   ├── cave_check.odin       ← cave walkability/thin-shell proofs
 │   │   ├── addons.odin           ← preset pack mapping + Blockland root detection
 │   │   ├── report.odin           ← JSON/HTML generation report card
 │   │   ├── thumbnail.odin        ← deterministic save thumbnail PNG

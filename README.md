@@ -119,11 +119,12 @@ look.
   check warns before generating when a preset's brick pack is missing from
   your Blockland folder. The optional JSON/HTML generation report card lives
   under **Help -> Debug**, not on the main panel.
-- **Make** also has a full mask menu (None, Island, Archipelago, Coastline,
+- **Make** also has a 15-mask menu (None, Island, Archipelago, Coastline,
   Continent, Atoll, Twin Continents, Fjords, Rift, Inland Sea, Scattered
-  Isles, plus forced-feature masks) with smooth coastal dropoffs, a second
-  blend theme + band width, and a flow/river erosion Age slider beside the
-  classic Erosion.
+  Isles, Mountain Range, Volcano, Canyon, Mesas) with smooth coastal dropoffs,
+  organic/clustered island layouts, forced-feature masks, a second blend
+  theme + band width, and a flow/river erosion Age slider beside the classic
+  Erosion.
 - The status line and the **~** estimate update live; the numbers after
   generating are exact.
 
@@ -144,12 +145,15 @@ The **Editor** button docks the paint column with six tabs:
   game. A `.bls` save can be loaded directly as a colourset.
 - **Make** — generate a complete map procedurally: theme (plus optional
   secondary blend theme and band width), seed, scale, roughness, erosion age
-  and sea level, plus the 11-mask menu with smooth coasts, then tweak it by
+  and sea level, plus the 15-mask menu with smooth coasts and forced-feature masks, then tweak it by
   hand.
 - **Flora** — scatter trees and rocks on the finished terrain, with a density
   slider; per-biome habitat rules keep trees above water, coral below it and
   trees off shore sand.
-- **Caves** — ModTer Full only: carve tunnels, portals and arch rings in 3D.
+- **Caves** — ModTer Full only: heightmap-aware **Auto caves** plus a 3D
+  cave editor with one regular tube brush, orbit/pan/zoom, X/Y/Z axis handles
+  and elastic smooth-follow dragging (drag one point and neighbours lerp to
+  keep the cave curve smooth).
 - **History** — a labelled undo timeline: click any entry to jump back to
   that exact state (the jump itself can be undone/redone).
 
@@ -208,7 +212,7 @@ images. The last session is restored on next launch.
 - Adaptive multi-size LOD, brick-budget autopilot, perceptual/blue-noise colour
 - Smooth-coast and forced-feature masks, two-theme biome blending and flow/river erosion in Make
 - Rivers/lakes (inset water channels, reeds, lake flooding) and explicit water level with 3D plane
-- ModTer Full caves/arches, undo timeline, stamp library, precise crop preview
+- ModTer Full thin-shell caves, heightmap-aware Auto caves and 3D cave editor; undo timeline, stamp library, precise crop preview
 - Add-on dependency check, non-collidable decor, thumbnail, debug report card
 - Mirror painting, image brush, terrain stamps and height curve editor
 - Tooltips on every control and click-safe popup menus
