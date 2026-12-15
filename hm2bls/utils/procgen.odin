@@ -527,7 +527,8 @@ proc_erode :: proc(h: []f32, w, height, iters: int) {
 // both the low-frequency coastline warp and the archipelago island layout.
 // ---------------------------------------------------------------------------
 
-PROC_MASK_COUNT :: 11
+PROC_MASK_COUNT :: 15
+PROC_MASK_FEATURE_FIRST :: 11 // Mountain_Range..Mesas: feature masks
 
 Proc_Mask :: enum {
 	None,
@@ -541,6 +542,11 @@ Proc_Mask :: enum {
 	Rift,
 	Inland_Sea,
 	Scattered_Isles,
+	// Forced-landform feature masks (11..14; appended to keep 0..10 stable).
+	Mountain_Range,
+	Volcano,
+	Canyon,
+	Mesas,
 }
 
 PROC_MASK_NAMES := [PROC_MASK_COUNT]string{
@@ -555,6 +561,14 @@ PROC_MASK_NAMES := [PROC_MASK_COUNT]string{
 	"Rift",
 	"Inland Sea",
 	"Scattered Isles",
+	"Mountain Range",
+	"Volcano",
+	"Canyon",
+	"Mesas",
+}
+
+proc_mask_is_feature :: proc(mask: Proc_Mask) -> bool {
+	return int(mask) >= PROC_MASK_FEATURE_FIRST
 }
 
 // Common coastal shaping: masks build a signed potential s (coast at s = 0,
@@ -611,6 +625,485 @@ proc_mask_rand01 :: proc(st: ^u64) -> f32 {
 	return f32((st^ >> 11) & 0xFFFFFF) / f32(1 << 24)
 }
 
+// ---------------------------------------------------------------------------
+// Organic island layouts (Archipelago / Scattered Isles) and the forced
+// feature masks (Mountain Range / Volcano / Canyon / Mesas). Layouts and
+// parameters are pure deterministic functions of the mask seed; sampling
+// helpers are pure per-pixel functions so makecheck can exercise them.
+// ---------------------------------------------------------------------------
+
+PROC_MASK_MAX_ISLANDS :: 24
+
+Proc_Mask_Island :: struct {
+	cx: f32,
+	cy: f32,
+	r:  f32,
+	w:  f32,
+}
+
+proc_mask_island_far_enough :: proc(out: []Proc_Mask_Island, n: int, cx, cy, r, factor: f32) -> bool {
+	for k in 0 ..< n {
+		dx := cx - out[k].cx
+		dy := cy - out[k].cy
+		rad := (r + out[k].r) * factor
+		if dx * dx + dy * dy < rad * rad {
+			return false
+		}
+	}
+	return true
+}
+
+// proc_mask_islands_potential: smooth union of island cone potentials via
+// log-sum-exp (softmax) around the largest value. Unlike repeated pairwise
+// smax this does not accumulate a positive bias across many islands (which
+// inflated islands and merged clusters); it blends only where potentials are
+// within ~k of each other. Gradient is a convex combination of the cone
+// gradients, so the coast slope stays bounded by one shelf.
+proc_mask_islands_potential :: proc(isls: []Proc_Mask_Island, n: int, wx, wy: f32) -> f32 {
+	k: f32 = 0.01
+	m: f32 = -2
+	se: f32 = 0
+	for j in 0 ..< n {
+		dx := wx - isls[j].cx
+		dy := wy - isls[j].cy
+		si := (isls[j].r - math.sqrt(dx * dx + dy * dy)) / isls[j].w
+		if se == 0 {
+			m = si
+			se = 1
+		} else if si > m {
+			se = se * math.exp((m - si) / k) + 1
+			m = si
+		} else {
+			se += math.exp((si - m) / k)
+		}
+	}
+	if se <= 0 {
+		return m
+	}
+	return m + k * math.ln(se)
+}
+
+// proc_mask_archipelago_layout: a few main islands (one large, varied down to
+// medium), each orbited by smaller satellite islets, plus two open-water
+// outliers. Main centres are seeded random with moderate overlap allowance
+// (factor 0.80), so layouts differ clearly per seed yet keep a stable land
+// budget instead of clumping into all-water/one-blob extremes.
+proc_mask_archipelago_layout :: proc(out: []Proc_Mask_Island, seed: u64) -> int {
+	st := (seed ~ 0x8E7D5A3C19B2F4A1) | 1
+	n := 0
+	base := [4]f32{0.295, 0.235, 0.180, 0.135}
+	for i := 3; i > 0; i -= 1 {
+		j := int(proc_mask_rand01(&st) * f32(i + 1))
+		if j > i {
+			j = i
+		}
+		base[i], base[j] = base[j], base[i]
+	}
+	main_n := 4
+	for i in 0 ..< main_n {
+		r := base[i] * (0.92 + proc_mask_rand01(&st) * 0.16)
+		w := 1.18 + proc_mask_rand01(&st) * 0.12
+		cx, cy: f32
+		placed := false
+		for _ in 0 ..< 192 {
+			cx = (proc_mask_rand01(&st) * 2 - 1) * 0.56
+			cy = (proc_mask_rand01(&st) * 2 - 1) * 0.56
+			if proc_mask_island_far_enough(out[:n], n, cx, cy, r, 1.04) {
+				placed = true
+				break
+			}
+		}
+		if !placed {
+			ang := f32(i) * (2 * math.PI / 4) + 0.37
+			cx = math.cos(ang) * 0.42
+			cy = math.sin(ang) * 0.42
+			_ = proc_mask_rand01(&st)
+		}
+		if n < len(out) {
+			out[n] = Proc_Mask_Island{cx = cx, cy = cy, r = r, w = w}
+			n += 1
+		}
+	}
+	// Satellite islets clustered around the main islands (some touching,
+	// some detached).
+	for _ in 0 ..< 6 {
+		parent := min(int(proc_mask_rand01(&st) * f32(main_n)), main_n - 1)
+		ang := proc_mask_rand01(&st) * 2 * math.PI
+		dist := out[parent].r * (0.96 + proc_mask_rand01(&st) * 0.90) + 0.015
+		r := 0.048 + proc_mask_rand01(&st) * 0.072
+		w := 1.18 + proc_mask_rand01(&st) * 0.12
+		cx := clamp(out[parent].cx + math.cos(ang) * dist, -0.86, 0.86)
+		cy := clamp(out[parent].cy + math.sin(ang) * dist, -0.86, 0.86)
+		if n < len(out) {
+			out[n] = Proc_Mask_Island{cx = cx, cy = cy, r = r, w = w}
+			n += 1
+		}
+	}
+	// Two outliers in open water for asymmetric silhouette.
+	for _ in 0 ..< 2 {
+		r := 0.052 + proc_mask_rand01(&st) * 0.050
+		w := 1.18 + proc_mask_rand01(&st) * 0.12
+		cx, cy: f32
+		for _ in 0 ..< 48 {
+			cx = (proc_mask_rand01(&st) * 2 - 1) * 0.74
+			cy = (proc_mask_rand01(&st) * 2 - 1) * 0.74
+			if proc_mask_island_far_enough(out[:n], n, cx, cy, r, 1.08) {
+				break
+			}
+		}
+		if n < len(out) {
+			out[n] = Proc_Mask_Island{cx = cx, cy = cy, r = r, w = w}
+			n += 1
+		}
+	}
+	return n
+}
+
+// proc_mask_scattered_layout: 16 varied-size islands, mostly gathered into
+// three loose seeded clusters with several free-floating outliers. Placement
+// is Poisson-like rejection (varied spacing, occasional close pairs) with no
+// grid rows/columns.
+proc_mask_scattered_layout :: proc(out: []Proc_Mask_Island, seed: u64) -> int {
+	st := (seed ~ 0x5C3917E4A2D8B06F) | 1
+	n := 0
+	sizes := [16]f32{
+		0.119, 0.104, 0.091, 0.080, 0.071, 0.063, 0.057, 0.052,
+		0.047, 0.042, 0.039, 0.036, 0.032, 0.030, 0.029, 0.027,
+	}
+	for i := 15; i > 0; i -= 1 {
+		j := int(proc_mask_rand01(&st) * f32(i + 1))
+		if j > i {
+			j = i
+		}
+		sizes[i], sizes[j] = sizes[j], sizes[i]
+	}
+	ccx, ccy: [3]f32
+	for c in 0 ..< 3 {
+		ccx[c] = (proc_mask_rand01(&st) * 2 - 1) * 0.52
+		ccy[c] = (proc_mask_rand01(&st) * 2 - 1) * 0.52
+	}
+	for i in 0 ..< 16 {
+		r := sizes[i] * (0.90 + proc_mask_rand01(&st) * 0.20)
+		w := 1.22 + proc_mask_rand01(&st) * 0.12
+		use_cluster := proc_mask_rand01(&st) < 0.68
+		c := min(int(proc_mask_rand01(&st) * 3), 2)
+		cang := proc_mask_rand01(&st) * 2 * math.PI
+		cr := 0.06 + proc_mask_rand01(&st) * 0.30
+		cx, cy: f32
+		placed := false
+		for _ in 0 ..< 96 {
+			if use_cluster {
+				cx = ccx[c] + math.cos(cang) * cr
+				cy = ccy[c] + math.sin(cang) * cr
+			} else {
+				cx = (proc_mask_rand01(&st) * 2 - 1) * 0.72
+				cy = (proc_mask_rand01(&st) * 2 - 1) * 0.72
+			}
+			cx = clamp(cx, -0.86, 0.86)
+			cy = clamp(cy, -0.86, 0.86)
+			if proc_mask_island_far_enough(out[:n], n, cx, cy, r, 1.08) {
+				placed = true
+				break
+			}
+			cang += 0.9 + proc_mask_rand01(&st) * 1.8
+			cr = 0.06 + proc_mask_rand01(&st) * 0.30
+		}
+		if !placed {
+			ang := f32(i) * 2.39996323
+			cx = clamp(math.cos(ang) * 0.45, -0.84, 0.84)
+			cy = clamp(math.sin(ang) * 0.45, -0.84, 0.84)
+		}
+		if n < len(out) {
+			out[n] = Proc_Mask_Island{cx = cx, cy = cy, r = r, w = w}
+			n += 1
+		}
+	}
+	return n
+}
+
+PROC_MASK_MT_PEAKS :: 5
+
+Proc_Mask_Mountain :: struct {
+	ca:         f32,
+	sa:         f32,
+	off_u:      f32,
+	off_v:      f32,
+	curve_a:    f32,
+	curve_f:    f32,
+	curve_ph:   f32,
+	sw:         f32,
+	half_len:   f32,
+	noise_seed: u64,
+	pu:         [PROC_MASK_MT_PEAKS]f32,
+	amp:        [PROC_MASK_MT_PEAKS]f32,
+	plen:       [PROC_MASK_MT_PEAKS]f32,
+	pw:         [PROC_MASK_MT_PEAKS]f32,
+}
+
+proc_mask_prepare_mountain :: proc(st: ^u64) -> Proc_Mask_Mountain {
+	p: Proc_Mask_Mountain
+	rot := proc_mask_rand01(st) * math.PI
+	p.ca, p.sa = math.cos(rot), math.sin(rot)
+	p.off_u = (proc_mask_rand01(st) - 0.5) * 0.12
+	p.off_v = (proc_mask_rand01(st) - 0.5) * 0.16
+	p.curve_a = (proc_mask_rand01(st) - 0.5) * 0.34
+	p.curve_f = 1.2 + proc_mask_rand01(st) * 1.1
+	p.curve_ph = proc_mask_rand01(st) * 2 * math.PI
+	p.sw = 0.30 + proc_mask_rand01(st) * 0.06
+	p.half_len = 0.88
+	p.noise_seed = st^ ~ 0x9E3779B97F4A7C15
+	for k in 0 ..< PROC_MASK_MT_PEAKS {
+		p.pu[k] = -0.68 + f32(k) * 0.34 + (proc_mask_rand01(st) - 0.5) * 0.14
+		p.amp[k] = 0.44 + proc_mask_rand01(st) * 0.44
+		p.plen[k] = 0.23 + proc_mask_rand01(st) * 0.11
+		p.pw[k] = 0.26 + proc_mask_rand01(st) * 0.10
+	}
+	return p
+}
+
+// proc_mask_mountain_sample: positive-only forced relief: an elongated
+// curved spine with seeded orientation, five varied peaks and ridged-noise
+// crags. Independent of the theme amplitude (added at full strength).
+proc_mask_mountain_sample :: proc(p: Proc_Mask_Mountain, nx, ny: f32) -> f32 {
+	u := nx * p.ca + ny * p.sa - p.off_u
+	v := -nx * p.sa + ny * p.ca - p.off_v
+	env_u := 1 / (1 + math.pow(abs(u) / p.half_len, 4.0))
+	v0 := p.curve_a * math.sin(u * p.curve_f + p.curve_ph) * (0.35 + 0.65 * env_u)
+	dv := v - v0
+	across := math.exp(-(dv * dv) / (p.sw * p.sw))
+	ridged_n := proc_ridged((nx + 3.1) * 1.9, (ny + 1.7) * 1.9, 3, p.noise_seed)
+	wide := math.exp(-(dv * dv) / (p.sw * p.sw * 4.0))
+	h := 0.36 * across * env_u + 0.18 * wide * env_u
+	peaks: f32 = 0
+	for k in 0 ..< PROC_MASK_MT_PEAKS {
+		du := (u - p.pu[k]) / p.plen[k]
+		dvk := dv / p.pw[k]
+		peaks += p.amp[k] * math.exp(-(du * du + dvk * dvk))
+	}
+	h += peaks * across * env_u * (0.82 + 0.36 * ridged_n)
+	h += 0.18 * (ridged_n - 0.25) * across * env_u
+	return max(h, 0)
+}
+
+Proc_Mask_Volcano :: struct {
+	cx:        f32,
+	cy:        f32,
+	ca:        f32,
+	sa:        f32,
+	aspect:    f32,
+	island_r:  f32,
+	cone_r:    f32,
+	crater_r:  f32,
+	cone_h:    f32,
+	crater_d:  f32,
+	ridges:    f32,
+	phase:     f32,
+}
+
+proc_mask_prepare_volcano :: proc(st: ^u64) -> Proc_Mask_Volcano {
+	p: Proc_Mask_Volcano
+	p.cx = (proc_mask_rand01(st) - 0.5) * 0.20
+	p.cy = (proc_mask_rand01(st) - 0.5) * 0.20
+	rot := proc_mask_rand01(st) * math.PI
+	p.ca, p.sa = math.cos(rot), math.sin(rot)
+	p.aspect = 0.86 + proc_mask_rand01(st) * 0.22
+	p.island_r = 0.66 + proc_mask_rand01(st) * 0.12
+	p.cone_r = 0.50 + proc_mask_rand01(st) * 0.08
+	p.crater_r = 0.34 + proc_mask_rand01(st) * 0.07
+	p.cone_h = 0.72 + proc_mask_rand01(st) * 0.14
+	p.crater_d = 0.42 + proc_mask_rand01(st) * 0.10
+	p.ridges = f32(5 + int(proc_mask_rand01(st) * 4))
+	p.phase = proc_mask_rand01(st) * 2 * math.PI
+	return p
+}
+
+// proc_mask_volcano_sample: coherent island shelf (soft coast) plus a tall
+// cone with a central crater depression and seeded radial flank ridges.
+proc_mask_volcano_sample :: proc(p: Proc_Mask_Volcano, nx, ny, n1, n2: f32) -> f32 {
+	dx := nx - p.cx
+	dy := ny - p.cy
+	u := dx * p.ca + dy * p.sa
+	v := -dx * p.sa + dy * p.ca
+	vv := v / p.aspect
+	dd := math.sqrt(u * u + vv * vv)
+	dw := dd + n1 * 0.16
+	s := proc_mask_raise((p.island_r - dw) / 1.05, 3.0)
+	base := PROC_MASK_AMP * proc_mask_soft(s) + PROC_MASK_BIAS
+	t := dd / p.cone_r
+	prof: f32 = 0
+	if t < 1 {
+		flank := 1 - t
+		if t < p.crater_r {
+			rim_h := p.cone_h * (1 - p.crater_r)
+			q := t / p.crater_r
+			prof = rim_h - p.crater_d * (1 - q * q)
+		} else {
+			prof = p.cone_h * (1 - t)
+		}
+		ang := math.atan2(v, u)
+		rg := 0.5 + 0.5 * math.cos(ang * p.ridges + p.phase)
+		rg *= 0.78 + 0.44 * (n2 + 0.5)
+		prof += 0.09 * flank * rg
+	}
+	return base + prof
+}
+
+Proc_Mask_Canyon :: struct {
+	ca:      f32,
+	sa:      f32,
+	off:     f32,
+	amp1:    f32,
+	f1:      f32,
+	ph1:     f32,
+	amp2:    f32,
+	f2:      f32,
+	ph2:     f32,
+	ph3:     f32,
+	half_w:  f32,
+	wall_w:  f32,
+	depth:   f32,
+	plateau: f32,
+}
+
+proc_mask_prepare_canyon :: proc(st: ^u64) -> Proc_Mask_Canyon {
+	p: Proc_Mask_Canyon
+	rot := proc_mask_rand01(st) * math.PI
+	p.ca, p.sa = math.cos(rot), math.sin(rot)
+	p.off = (proc_mask_rand01(st) - 0.5) * 0.24
+	p.amp1 = 0.14 + proc_mask_rand01(st) * 0.12
+	p.f1 = 1.1 + proc_mask_rand01(st) * 0.8
+	p.ph1 = proc_mask_rand01(st) * 2 * math.PI
+	p.amp2 = 0.05 + proc_mask_rand01(st) * 0.06
+	p.f2 = 2.2 + proc_mask_rand01(st) * 1.3
+	p.ph2 = proc_mask_rand01(st) * 2 * math.PI
+	p.ph3 = proc_mask_rand01(st) * 2 * math.PI
+	p.half_w = 0.085 + proc_mask_rand01(st) * 0.035
+	p.wall_w = 0.055 + proc_mask_rand01(st) * 0.025
+	p.depth = 0.46 + proc_mask_rand01(st) * 0.10
+	p.plateau = 0.40 + proc_mask_rand01(st) * 0.06
+	return p
+}
+
+// proc_mask_canyon_sample: high plateau offset plus a deep winding canyon
+// carved along a seeded sinusoidal centreline with variable width and steep
+// smoothstepped walls.
+proc_mask_canyon_sample :: proc(p: Proc_Mask_Canyon, nx, ny, n1, n2: f32) -> f32 {
+	u := nx * p.ca + ny * p.sa
+	v := -nx * p.sa + ny * p.ca
+	mid := p.off + p.amp1 * math.sin(u * p.f1 + p.ph1) +
+		p.amp2 * math.sin(u * p.f2 + p.ph2) + n1 * 0.14
+	dist := abs(v - mid)
+	w_here := p.half_w * (0.85 + 0.20 * math.sin(u * p.f1 * 0.7 + p.ph3))
+	carve := 1 - proc_smooth(w_here, w_here + p.wall_w, dist)
+	plateau := p.plateau + n2 * 0.05
+	return plateau - p.depth * carve
+}
+
+PROC_MASK_MESAS_N :: 6
+
+Proc_Mask_Mesas :: struct {
+	count: int,
+	cx:    [PROC_MASK_MESAS_N]f32,
+	cy:    [PROC_MASK_MESAS_N]f32,
+	rx:    [PROC_MASK_MESAS_N]f32,
+	ry:    [PROC_MASK_MESAS_N]f32,
+	ca:    [PROC_MASK_MESAS_N]f32,
+	sa:    [PROC_MASK_MESAS_N]f32,
+	h_top: [PROC_MASK_MESAS_N]f32,
+	h_mid: [PROC_MASK_MESAS_N]f32,
+	h_low: [PROC_MASK_MESAS_N]f32,
+}
+
+proc_mask_prepare_mesas :: proc(st: ^u64) -> Proc_Mask_Mesas {
+	p: Proc_Mask_Mesas
+	p.count = PROC_MASK_MESAS_N
+	base := [PROC_MASK_MESAS_N]f32{0.44, 0.37, 0.31, 0.26, 0.21, 0.17}
+	for i := PROC_MASK_MESAS_N - 1; i > 0; i -= 1 {
+		j := int(proc_mask_rand01(st) * f32(i + 1))
+		if j > i {
+			j = i
+		}
+		base[i], base[j] = base[j], base[i]
+	}
+	for k in 0 ..< PROC_MASK_MESAS_N {
+		rx := base[k] * (0.92 + proc_mask_rand01(st) * 0.16)
+		ry := rx * (0.78 + proc_mask_rand01(st) * 0.24)
+		rot := proc_mask_rand01(st) * math.PI
+		ca, sa := math.cos(rot), math.sin(rot)
+		cx, cy: f32
+		placed := false
+		for _ in 0 ..< 64 {
+			cx = (proc_mask_rand01(st) * 2 - 1) * 0.48
+			cy = (proc_mask_rand01(st) * 2 - 1) * 0.48
+			ok := true
+			for j in 0 ..< k {
+				dx := cx - p.cx[j]
+				dy := cy - p.cy[j]
+				mind := (rx + p.rx[j]) * 0.82
+				if dx * dx + dy * dy < mind * mind {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				placed = true
+				break
+			}
+		}
+		if !placed {
+			ang := f32(k) * 2.39996323
+			cx = math.cos(ang) * 0.35
+			cy = math.sin(ang) * 0.35
+		}
+		hoff := (proc_mask_rand01(st) - 0.5) * 0.06
+		p.cx[k] = cx
+		p.cy[k] = cy
+		p.rx[k] = rx
+		p.ry[k] = ry
+		p.ca[k] = ca
+		p.sa[k] = sa
+		p.h_top[k] = 0.96 + hoff
+		p.h_mid[k] = 0.82 + hoff
+		p.h_low[k] = 0.68 + hoff
+	}
+	return p
+}
+
+// proc_mask_mesas_sample returns (cover, target): cover is the union coverage
+// (1 inside a mesa, 0 outside with a narrow outer cliff), target is the
+// constant-height terrace surface (flat top, two flat benches, steep risers).
+proc_mask_mesas_sample :: proc(p: Proc_Mask_Mesas, nx, ny, n1, n2: f32) -> (cover, target: f32) {
+	wsum: f32 = 0
+	hsum: f32 = 0
+	for k in 0 ..< p.count {
+		dx := nx - p.cx[k]
+		dy := ny - p.cy[k]
+		u := dx * p.ca[k] + dy * p.sa[k]
+		v := -dx * p.sa[k] + dy * p.ca[k]
+		qx := u / p.rx[k]
+		qy := v / p.ry[k]
+		d := math.sqrt(qx * qx + qy * qy) + n1 * 0.22 + n2 * 0.08
+		if d >= 1.02 {
+			continue
+		}
+		cov := 1 - proc_smooth(0.92, 1.02, d)
+		if cov <= 0 {
+			continue
+		}
+		val := p.h_top[k]
+		val -= (p.h_top[k] - p.h_mid[k]) * proc_smooth(0.60, 0.67, d)
+		val -= (p.h_mid[k] - p.h_low[k]) * proc_smooth(0.80, 0.86, d)
+		wsum += cov
+		hsum += cov * val
+	}
+	if wsum <= 0 {
+		return 0, 0
+	}
+	cover = clamp(wsum, 0, 1)
+	target = hsum / wsum
+	return
+}
+
 // proc_apply_continental_mask biases hs in place toward one continental
 // silhouette. amp is the recipe amplitude (masks scale with terrain relief so
 // mountains still get real coastlines and drowned basins stay drowned).
@@ -624,32 +1117,42 @@ proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, 
 	scale := clamp(amp / 0.48, 0.7, 1.55)
 	st := mseed | 1
 
-	// Archipelago: 9 sizeable islands on a jittered 3x3 spread so every seed
-	// is evenly populated (old random placement could clump and leave almost
-	// all water). Radii/shelf widths are seeded; order is fixed.
-	ARCH_N :: 9
-	arch_cx, arch_cy, arch_r, arch_w: [ARCH_N]f32
-	for i in 0 ..< ARCH_N {
-		col := i % 3
-		row := i / 3
-		arch_cx[i] = -0.58 + f32(col) * 0.58 + (proc_mask_rand01(&st) - 0.5) * 0.16
-		arch_cy[i] = -0.58 + f32(row) * 0.58 + (proc_mask_rand01(&st) - 0.5) * 0.16
-		arch_r[i] = 0.16 + proc_mask_rand01(&st) * 0.07
-		arch_w[i] = 0.92 + proc_mask_rand01(&st) * 0.10
+	// The island masks keep their nominal coastline at the island radii by
+	// centring the shelf on the theme's mean height (clamped small so the
+	// Sea slider still shifts the water table normally). Without this,
+	// seed-to-seed base-height drift made the same layout range from almost
+	// all water to merged blobs.
+	bias_adj: f32 = 0
+	if mask == .Archipelago || mask == .Scattered_Isles {
+		mean_h: f32 = 0
+		for v in hs {
+			mean_h += v
+		}
+		mean_h /= f32(len(hs))
+		bias_adj = clamp(-PROC_MASK_BIAS * scale - mean_h, -0.06, 0.06)
 	}
 
-	// Scattered isles: 12 mid-small islands on a jittered 4x3 spread,
-	// distinct from the 9 bigger Archipelago islands.
-	ISLE_N :: 12
-	isle_cx, isle_cy, isle_r, isle_w: [ISLE_N]f32
-	for i in 0 ..< ISLE_N {
-		col := i % 4
-		row := i / 4
-		isle_cx[i] = -0.70 + f32(col) * 0.47 + (proc_mask_rand01(&st) - 0.5) * 0.18
-		isle_cy[i] = -0.66 + f32(row) * 0.66 + (proc_mask_rand01(&st) - 0.5) * 0.18
-		isle_r[i] = 0.085 + proc_mask_rand01(&st) * 0.055
-		isle_w[i] = 0.98 + proc_mask_rand01(&st) * 0.12
+	// Archipelago / Scattered Isles: seeded organic layouts (independent RNG
+	// streams so their placements differ freely per seed).
+	arch_isl: [PROC_MASK_MAX_ISLANDS]Proc_Mask_Island
+	arch_n := proc_mask_archipelago_layout(arch_isl[:], mseed ~ 0x1122334455667788)
+	isle_isl: [PROC_MASK_MAX_ISLANDS]Proc_Mask_Island
+	isle_n := proc_mask_scattered_layout(isle_isl[:], mseed ~ 0x8877665544332211)
+
+	// Keep the shared RNG stream aligned with the old build (the removed
+	// jittered-grid layouts consumed 9*4 + 12*4 draws before Twin Continents)
+	// so all the other continental masks keep their exact historical layouts.
+	for _ in 0 ..< 84 {
+		proc_mask_rand01(&st)
 	}
+
+	// Feature-mask parameters use their own stream (they do not disturb the
+	// coastal-mask layouts above).
+	fst := (mseed ~ 0xB7E151628AED2A6B) | 1
+	mountain_p := proc_mask_prepare_mountain(&fst)
+	volcano_p := proc_mask_prepare_volcano(&fst)
+	canyon_p := proc_mask_prepare_canyon(&fst)
+	mesas_p := proc_mask_prepare_mesas(&fst)
 
 	// Twin continents: two large lobes left/right, slight seeded offset.
 	twin_rot := (proc_mask_rand01(&st) - 0.5) * 0.30
@@ -722,6 +1225,27 @@ proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, 
 			// high-frequency warp roughened every coast.
 			n1 := proc_fbm(nx * 0.85 + 7.3, ny * 0.85 + 2.9, 2, nseed_a) - 0.5
 			n2 := proc_fbm(nx * 0.85 + 13.7, ny * 0.85 + 8.1, 2, nseed_b) - 0.5
+			// Forced feature masks add/reshape independent of theme amplitude
+			// (fixed absolute strength instead of the theme's amp scale).
+			if mask == .Mountain_Range {
+				hs[i] += proc_mask_mountain_sample(mountain_p, nx, ny)
+				continue
+			}
+			if mask == .Volcano {
+				hs[i] += proc_mask_volcano_sample(volcano_p, nx, ny, n1, n2)
+				continue
+			}
+			if mask == .Canyon {
+				hs[i] += proc_mask_canyon_sample(canyon_p, nx, ny, n1, n2)
+				continue
+			}
+			if mask == .Mesas {
+				cov, target := proc_mask_mesas_sample(mesas_p, nx, ny, n1, n2)
+				if cov > 0 {
+					hs[i] = hs[i] * (1 - cov) + target * cov
+				}
+				continue
+			}
 			s := f32(0)
 			switch mask {
 			case .None:
@@ -732,15 +1256,8 @@ proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, 
 			case .Archipelago:
 				wx := nx + n1 * 0.16
 				wy := ny + n2 * 0.16
-				s = f32(-2)
-				for j in 0 ..< ARCH_N {
-					dx := wx - arch_cx[j]
-					dy := wy - arch_cy[j]
-					dd := math.sqrt(dx * dx + dy * dy)
-					si := (arch_r[j] - dd) / arch_w[j]
-					s = proc_mask_smax(s, si, 0.06)
-				}
-				s = proc_mask_raise(s, 8.0)
+				s = proc_mask_islands_potential(arch_isl[:], arch_n, wx, wy)
+				s = proc_mask_raise(s, 14.0)
 			case .Coastline:
 				line := nx * 0.96 + ny * 0.10 + n1 * 0.50 + n2 * 0.16
 				s = proc_mask_raise((0.16 - line) / 1.15, 2.0)
@@ -793,17 +1310,12 @@ proc_apply_continental_mask :: proc(hs: []f32, w, height: int, mask: Proc_Mask, 
 			case .Scattered_Isles:
 				wx := nx + n1 * 0.14
 				wy := ny + n2 * 0.14
-				s = f32(-2)
-				for j in 0 ..< ISLE_N {
-					dx := wx - isle_cx[j]
-					dy := wy - isle_cy[j]
-					dd := math.sqrt(dx * dx + dy * dy)
-					si := (isle_r[j] - dd) / isle_w[j]
-					s = proc_mask_smax(s, si, 0.06)
-				}
-				s = proc_mask_raise(s, 18.0)
+				s = proc_mask_islands_potential(isle_isl[:], isle_n, wx, wy)
+				s = proc_mask_raise(s, 40.0)
+			case .Mountain_Range, .Volcano, .Canyon, .Mesas:
+				s = 0 // handled above (continue)
 			}
-			delta := (PROC_MASK_AMP * proc_mask_soft(s) + PROC_MASK_BIAS) * scale
+			delta := (PROC_MASK_AMP * proc_mask_soft(s) + PROC_MASK_BIAS) * scale + bias_adj
 			hs[i] += delta
 		}
 	}

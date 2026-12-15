@@ -1076,12 +1076,12 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	y += 30
 
 	// Continental mask menu: full 2-column grid of every preset (all names
-	// fit the editor width; 6 rows for 11 entries). Selected slot is accent.
+	// fit the editor width; 8 rows for 15 entries). Selected slot is accent.
 	draw_label("Mask", r.x + 8, y + 4, col_text_dim)
 	mask_tips := [hm.PROC_MASK_COUNT]string{
 		"Continental mask Off: no mask (free fBm landforms).",
 		"Continental mask Island: one central island with a wide coastal shelf.",
-		"Archipelago: evenly spread islands with wide shelves and a balanced land ratio.",
+		"Archipelago: seeded clumps of main islands plus satellite islets and open water.",
 		"Coastline: land on one side of a wavy shoreline (was Peninsula).",
 		"Continent: large landmass with bays, peninsulas and a river-like inlet.",
 		"Atoll: broad ring island around a central lagoon.",
@@ -1089,7 +1089,11 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 		"Fjords: large landmass cut by broad sea inlets.",
 		"Rift: a wide sea channel splitting the land in two.",
 		"Inland Sea: outer land ring around a central inland sea.",
-		"Scattered Isles: a dozen smaller islands spread across the map.",
+		"Scattered Isles: many varied-size islands, some loosely clustered, varied spacing.",
+		"Mountain Range: forces a tall elongated mountain spine with several peaks across the map.",
+		"Volcano: forces a tall conical volcano with a central crater depression and radial ridges.",
+		"Canyon: high plateau carved by a deep winding canyon with steep walls.",
+		"Mesas: flat-topped stepped mesas and plateaus with cliffs and terraces.",
 	}
 	mw := (r.w - 72 - 8 - 4) / 2
 	for i in 0 ..< hm.PROC_MASK_COUNT {
@@ -1122,11 +1126,11 @@ make_tab :: proc(ui: ^UI, app: ^App, r: Rect, y0: int) {
 	y += 30
 	paint_slider_row(ui, "Sea", &app.proc_sea, ID_PROC_SEA, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24}, PROC_SEA_MIN, PROC_SEA_MAX, 72,
 		tip = "Sea shapes terrain water table 0-100 (50 neutral, 100 flooded); Water level is preserved.")
-	y += 30
+	y += 44 // room for the Water-level row's own label above its slider
 	// Shared Water level control: Make preserves this setting untouched
 	// (Auto stays Auto, explicit stays explicit); Sea shapes terrain only.
 	water_level_row(ui, app, ID_WATER_MAKE, Rect{x = r.x + 8, y = y, w = r.w - 16, h = 24})
-	y += 30
+	y += 34
 
 	if button(ui, Rect{x = r.x + 8, y = y, w = 200, h = 28}, "Generate map" if !app.bm_busy else "Cancel", col_accent if !app.bm_busy else col_danger, col_white,
 		tip = "Cancel the running Make generation." if app.bm_busy else "Generate height + biome grids from the Make settings (replaces both; single undo).") {
