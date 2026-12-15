@@ -89,6 +89,11 @@ Gen_Opts :: struct {
 	// Optional cave/arch ops (ModTer Full only; parsed from repeated
 	// --cave-tunnel / --cave-portal / --cave-ring flags).
 	cave_ops:      [dynamic]hm.Cave_Op,
+	// Heightmap-aware auto caves (ModTer Full only; --cave-auto).
+	cave_auto:       bool,
+	cave_auto_count: int,
+	cave_auto_depth: int,
+	cave_auto_seed:  int,
 	// River networks + lake flooding (P3; appended last, default off).
 	rivers:         bool,
 	river_strength: int,
@@ -157,6 +162,10 @@ default_opts :: proc() -> Gen_Opts {
 		load_settings = "",
 		save_settings = "",
 		height_curve = hm.height_curve_default(),
+		cave_auto = false,
+		cave_auto_count = hm.CAVE_AUTO_COUNT_DEF,
+		cave_auto_depth = hm.CAVE_AUTO_DEPTH_DEF,
+		cave_auto_seed = hm.CAVE_AUTO_SEED_DEF,
 		rivers = false,
 		river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT,
 		river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT,
@@ -566,6 +575,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			a == "--colour-source" ||
 			a == "--budget" || a == "--play-step" ||
 			a == "--cave-tunnel" || a == "--cave-portal" || a == "--cave-ring" ||
+			a == "--cave-auto-count" || a == "--cave-auto-depth" || a == "--cave-auto-seed" ||
 			a == "--river-strength" || a == "--river-width" ||
 			a == "--lake-level" || a == "--lake-pct" ||
 			a == "--settings" || a == "--save-settings"
@@ -815,6 +825,34 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			append(&o.cave_ops, op)
+		case "--cave-auto":
+			o.cave_auto = true
+		case "--no-cave-auto":
+			o.cave_auto = false
+		case "--cave-auto-count":
+			n, ok := strconv.parse_int(val)
+			if !ok || n < 1 || n > hm.CAVE_AUTO_COUNT_MAX {
+				fmt.printf("error: --cave-auto-count needs 1..%d (got '%s')\n", hm.CAVE_AUTO_COUNT_MAX, val)
+				return false
+			}
+			o.cave_auto = true
+			o.cave_auto_count = n
+		case "--cave-auto-depth":
+			n, ok := strconv.parse_int(val)
+			if !ok || n < 0 {
+				fmt.printf("error: --cave-auto-depth needs >= 0 plates (got '%s')\n", val)
+				return false
+			}
+			o.cave_auto = true
+			o.cave_auto_depth = n
+		case "--cave-auto-seed":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --cave-auto-seed needs an integer (got '%s')\n", val)
+				return false
+			}
+			o.cave_auto = true
+			o.cave_auto_seed = n
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
@@ -938,6 +976,12 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		report_path = o.report_path,
 		thumbnail = o.thumbnail,
 		cave_ops = o.cave_ops[:],
+		cave_auto = hm.Cave_Auto{
+			enabled = o.cave_auto,
+			count = o.cave_auto_count,
+			depth = o.cave_auto_depth,
+			seed = u64(o.cave_auto_seed),
+		},
 		rivers = o.rivers,
 		river_strength = o.river_strength,
 		river_width = o.river_width,
@@ -1157,6 +1201,12 @@ run_make :: proc(o: Gen_Opts) -> int {
 		report_path = o.report_path,
 		thumbnail = o.thumbnail,
 		cave_ops = o.cave_ops[:],
+		cave_auto = hm.Cave_Auto{
+			enabled = o.cave_auto,
+			count = o.cave_auto_count,
+			depth = o.cave_auto_depth,
+			seed = u64(o.cave_auto_seed),
+		},
 		rivers = o.rivers,
 		river_strength = o.river_strength,
 		river_width = o.river_width,

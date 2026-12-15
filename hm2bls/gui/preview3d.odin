@@ -140,7 +140,8 @@ Voxel_Job :: struct {
 	// generate, no colormap input needed).
 	colour_source:   hm.Colour_Source,
 	colour_theme:    int,
-	cave_ops:        []hm.Cave_Op, // owned snapshot of App.cave_ops when cave_on
+	cave_ops:        []hm.Cave_Op, // owned snapshot derived from App.cave_pts when cave_on
+	cave_auto:       hm.Cave_Auto, // auto caves config snapshot (Full only)
 	pv:          hm.Preview, // outputs (worker writes, main collects after join)
 	ok:          bool,
 	err:         string, // worker-owned error message (crop; freed in voxel_finish)
@@ -440,6 +441,7 @@ voxel_worker :: proc(data: rawptr) {
 			lod = job.lod,
 			budget = job.budget,
 			cave_ops = job.cave_ops,
+			cave_auto = job.cave_auto,
 			water_level = job.water_level,
 			rivers = job.rivers,
 			river_strength = job.river_strength,
@@ -489,6 +491,7 @@ voxel_worker :: proc(data: rawptr) {
 			job.water_level,
 			job.rivers, job.river_strength, job.river_width,
 			job.lakes, job.lake_level, job.lake_level_pct,
+			job.cave_auto,
 		)
 		job.ok = ok
 	}
@@ -599,9 +602,13 @@ voxel_launch :: proc(app: ^App, key: string, full_w, full_h: int) {
 	job.shade = app.pv_shade
 	job.colour_source = app.gen_colour
 	job.colour_theme = app.biome_idx
-	if app.cave_on && len(app.cave_ops) > 0 {
-		job.cave_ops = make([]hm.Cave_Op, len(app.cave_ops))
-		copy(job.cave_ops, app.cave_ops[:])
+	if app.cave_on && app.preset == .ModTerFull {
+		if len(app.cave_pts) > 0 {
+			job.cave_ops = cave_snapshot_ops(app)
+		}
+		if app.cave_auto {
+			job.cave_auto = cave_auto_cfg(app)
+		}
 	}
 	// Paint-editor snapshot: clone the live-edited pixels so the worker
 	// never touches App memory. Freed by the worker after compute (with a
