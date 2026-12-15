@@ -101,6 +101,12 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── height_curve.odin     ← monotone height curve editor modal
 │   │   ├── paint_mirror.odin     ← mirror/symmetry stroke helpers
 │   │   ├── paint_tools.odin      ← image brush + terrain stamps UI
+│   │   ├── popup.odin            ← popup-menu click capture/swallow
+│   │   ├── tooltip.odin          ← hover tooltip system (all controls)
+│   │   ├── undo_timeline.odin    ← History tab: labelled jumps + jump undo
+│   │   ├── stamp_library.odin    ← named selection stamps modal
+│   │   ├── addons.odin           ← add-on dependency warning UI
+│   │   ├── caves.odin            ← ModTer Full auto-caves + one-brush 3D cave editor
 │   │   ├── update.odin           ← first-boot consent + release notice UI
 │   │   ├── select.odin           ← selection + float engine (Rect/Ellipse/Lasso)
 │   │   ├── sel_height.odin       ← selection ops on the height grid
@@ -109,13 +115,18 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── dialog.odin           ← native file/folder dialogs (auto-detected: zenity/qarma/kdialog on Linux, Win32 on Windows)
 │   │   ├── dialog_windows.odin   ← Win32 GetOpenFileName/GetSaveFileName/SHBrowseForFolder
 │   │   └── font.odin             ← system monospace lookup + load
-│   ├── cli/main.odin             ← headless driver: gen / make / paint / biomes / colorset
+│   ├── cli/main.odin             ← headless driver: gen / make / crop / paint / biomes / colorset
 │   ├── cli/floracheck.odin       ← flora habitat acceptance sweep
 │   ├── cli/modtercheck.odin      ← ModTer Full piece census + coverage proof
+│   ├── cli/cavecheck.odin        ← cave/tunnel/arch walkability + shell proofs
 │   ├── cli/makecheck.odin        ← masks/erosion determinism + ratios proof
 │   ├── cli/materialcheck.odin    ← Auto-material rule-table proofs
 │   ├── cli/curvecheck.odin       ← height curve proofs
 │   ├── cli/editorcheck.odin      ← mirror/image-brush/stamp proofs
+│   ├── cli/watercheck.odin       ← water level + flora gates + preview==save
+│   ├── cli/hydrocheck.odin       ← rivers/lakes channel + lake + occupancy proofs
+│   ├── cli/addoncheck.odin       ← add-on dependency/detection proofs
+│   ├── cli/stampcheck.odin       ← named stamp library proofs
 │   ├── cli/fuzz.odin             ← fuzz/property harness (valid save or clean error)
 │   ├── asset2bls/                ← procedural props & flora built from bricks
 │   ├── utils/
@@ -128,7 +139,19 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── modter_tile.odin      ← ModTer Full multi-size tiler
 │   │   ├── modter_geom.odin      ← decoded piece solids, seam/hole + too-steep proof
 │   │   ├── material.odin         ← theme-free Auto-material colour rules
-│   │   ├── color_fx.odin         ← CIELAB mapping, dither, hillshade, slope tint
+│   │   ├── color_fx.odin         ← CIELAB mapping + blue-noise dither
+│   │   ├── water.odin            ← explicit water level encode/decode + percent plate
+│   │   ├── hydro.odin            ← river flow-accumulation channels + lake flooding
+│   │   ├── riparian.odin         ← reeds along banks/shore, shared occupancy
+│   │   ├── caves.odin            ← ModTer Full cave points/auto model + thin shell builder
+│   │   ├── caves_test.odin       ← elastic drag smoothing unit tests
+│   │   ├── cave_check.odin       ← cave walkability/thin-shell proofs
+│   │   ├── addons.odin           ← preset pack mapping + Blockland root detection
+│   │   ├── report.odin           ← JSON/HTML generation report card
+│   │   ├── thumbnail.odin        ← deterministic save thumbnail PNG
+│   │   ├── stamp_library.odin    ← named selection stamp store/paste
+│   │   ├── crop.odin             ← precise crop preview pipeline
+│   │   └── (see list for the rest: biome_ramp, bls_palette, colorset_solve, ...)
 │   │   ├── lod.odin              ← adaptive multi-size LOD for classic presets
 │   │   ├── budget.odin           ← brick-budget resolution autopilot
 │   │   ├── height_curve.odin     ← monotone curve remap (h16 LUT)
@@ -158,9 +181,15 @@ slopdev/heightmap2bls/            ← project root
 │   │   ├── version.odin          ← VERSION file -> app_version()
 │   │   └── presets.odin          ← JSON Settings save/load/list/delete
 │   └── resources/                ← shipped defaults (canvas/colormap/colorset/icon)
-├── heightmap2bls/                ← design notes (BIOME_LOGIC, COLORSET_GEN,
-│                                    MODTER_TILING, CANVAS_VIEW, FLORA_HABITAT,
-│                                    DECISIONS)
+├── heightmap2bls/                ← design notes (DECISIONS + ADDON_CHECK,
+│                                    BIOME_BLEND, BIOME_LOGIC, CANVAS_VIEW,
+│                                    CAVES, COLOR_FX, COLORSET_GEN, CROP_PREVIEW,
+│                                    EDITOR_TOOLS, EROSION_MASKS, FLORA_HABITAT,
+│                                    FUZZ_HARNESS, HEIGHT_CURVE,
+│                                    HEIGHTMAP_ONLY_COLOURS, LOD_BUDGET,
+│                                    MODTER_TILING, OUTPUT_EXTRAS, PLAYABILITY,
+│                                    RAMP_EDITOR, RIVERS_LAKES, STAMP_LIBRARY,
+│                                    UPDATE_CHECK, WATER_LEVEL)
 ├── brickpacks/                   ← Blockland add-ons the non-default presets need
 │   ├── Brick_4n8brickH.zip       ← Mini preset (4x4/8x8 5brick)
 │   ├── Brick_4n8brickT.zip       ← MiniTall preset (4x4/8x8 30brick)

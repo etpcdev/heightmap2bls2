@@ -33,6 +33,15 @@ Flora_Ctx :: struct {
 	biome:       int, // theme index, same IDs as a2b.Biome (0..37)
 	seed:        u64,
 	density:     f32, // 0..1 thinning multiplier (callers clamp to [0.01, 1])
+	// Non-collidable decor layer: when true every flora brick emits
+	// collision 0 (walk-through), regardless of its own no_collide flag.
+	// Off = legacy flags (byte-identical output).
+	no_collide: bool,
+	// Water level setting (encoded, see utils/water.odin): 0 = legacy Auto
+	// (5% percentile), else explicit height-range percent + 1. Feeds the
+	// habitat water table; trees are denied at/below it and underwater-only
+	// assets (coral) are denied above it. Appended after wave3 fields.
+	water_level: int,
 	// Optional out: placed bricks dipping below the terrain surface
 	// (should always stay 0; see the check at the end of flora_emit).
 	surface_violations: ^int,
@@ -40,6 +49,9 @@ Flora_Ctx :: struct {
 	// context), collected only when non-nil. The CLI's floracheck sweep reads
 	// it to prove the habitat gates; Generate leaves it nil (no cost).
 	placements: ^[dynamic]Flora_Placement,
+	// Optional borrowed occupancy populated by an earlier pass (river reeds).
+	// Nil creates and owns a local occupancy as before.
+	occupied: ^a2b.Occupancy,
 }
 
 // Flora_Placement is one placed asset as the habitat gate saw it.
@@ -156,7 +168,13 @@ flora_scatter_end :: proc(fs: ^Flora_Scatter) {
 // flora_write_brick appends one placed asset brick as a host brick line
 // (own colorFx/shapeFx and raycast/collision/render flags; small plants
 // are no-collide).
-flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_owner: bool) {
+flora_write_brick :: proc(
+	bb: ^strings.Builder,
+	b: a2b.Brick,
+	bl_id: int,
+	write_owner: bool,
+	no_collide_all := false,
+) {
 	wpos := a2b.brick_world_center(b)
 	brick_line_ex(
 		bb,
@@ -172,7 +190,7 @@ flora_write_brick :: proc(bb: ^strings.Builder, b: a2b.Brick, bl_id: int, write_
 		int(b.color_fx),
 		int(b.shape_fx),
 		!b.no_raycast,
-		!b.no_collide,
+		!(b.no_collide || no_collide_all),
 		!b.no_render,
 	)
 }
@@ -322,15 +340,21 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	fs: Flora_Scatter
 	flora_scatter_begin(&fs, c)
 	defer flora_scatter_end(&fs)
-	occ: a2b.Occupancy
-	a2b.occupancy_init(&occ)
-	defer a2b.occupancy_destroy(&occ)
+	local_occ: a2b.Occupancy
+	occ: ^a2b.Occupancy
+	if c.occupied != nil {
+		occ = c.occupied
+	} else {
+		a2b.occupancy_init(&local_occ)
+		defer a2b.occupancy_destroy(&local_occ)
+		occ = &local_occ
+	}
 	s: a2b.Save
 	a2b.save_init(&s, fs.acs)
 	defer a2b.save_destroy(&s)
 
 	hi := [2]i32{i32(fs.c.w * fs.c.shape_x), i32(fs.c.h * fs.c.shape_x)}
-	flora_scatter(&fs, &s, &occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.c.density)
+	flora_scatter(&fs, &s, occ, a2b.Biome(fs.c.biome), [2]i32{0, 0}, hi, fs.c.seed, fs.c.density)
 
 	// Surface check: every flora brick must rest at or above the terrain
 	// surface of every cell it covers (modTer slope add-ons are invisible
@@ -351,7 +375,7 @@ flora_emit :: proc(bb: ^strings.Builder, ctx: Flora_Ctx) -> (bricks: int) {
 	}
 
 	for b in s.bricks {
-		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner)
+		flora_write_brick(bb, b, fs.c.bl_id, fs.c.write_owner, fs.c.no_collide)
 		bricks += 1
 	}
 
@@ -403,6 +427,7 @@ flora_estimate :: proc(
 	cs: ^Colorset, bl_id: int, write_owner: bool,
 	biome: int, seed: u64, density: f32,
 	cancel: ^bool = nil,
+	water_level: int = 0,
 ) -> (
 	est: Flora_Estimate,
 ) {
@@ -453,6 +478,7 @@ flora_estimate :: proc(
 		biome = biome,
 		seed = seed,
 		density = clamp(density, 0.01, 1),
+		water_level = water_level,
 	}
 	fs: Flora_Scatter
 	flora_scatter_begin(&fs, ctx)

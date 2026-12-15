@@ -13,13 +13,19 @@ import hm "../utils"
 // utils/image_brush.odin; the brush/stroke wiring lives in paint.odin +
 // paint_mirror.odin.
 
-ID_IMG_BRUSH_PATH :: 50
+ID_IMG_BRUSH_PATH :: 53 // unique (50-52 are ramp editor boxes)
 
 // draw_mirror_row draws the shared symmetry toggle + axis choice. Returns
 // the y below the row. Default-off: off keeps the old stroke path intact.
 draw_mirror_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
-	checkbox(ui, Rect{x = r.x + 8, y = y + 4, w = 92, h = 16}, "Mirror", &app.mirror_on)
+	checkbox(ui, Rect{x = r.x + 8, y = y + 4, w = 92, h = 16}, "Mirror", &app.mirror_on,
+		tip = "Symmetry painting: mirror every dab/stamp across the chosen axis or axes.")
 	axis_names := [3]string{"Vertical", "Horizontal", "Both"}
+	axis_tips := [3]string{
+		"Mirror left <-> right (vertical axis).",
+		"Mirror top <-> bottom (horizontal axis).",
+		"Mirror left <-> right and top <-> bottom together.",
+	}
 	ax0 := r.x + 104
 	total := r.x + r.w - 8 - ax0
 	bw := (total - 8) / 3
@@ -28,7 +34,7 @@ draw_mirror_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 		on := app.mirror_on && app.mirror_axis == hm.Mirror_Axis(i)
 		bg := col_accent if on else col_field_bg
 		fg := col_white if on else col_text_dim
-		if button(ui, b, axis_names[i], bg, fg) {
+		if button(ui, b, axis_names[i], bg, fg, tip = axis_tips[i]) {
 			app.mirror_axis = hm.Mirror_Axis(i)
 		}
 	}
@@ -234,17 +240,21 @@ draw_image_brush_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 	gap := 4
 	path_w := max(60, avail - browse_w - load_w - clear_w - toggle_w - 4 * gap)
 	x := r.x + 8
-	_ = text_box(ui, ID_IMG_BRUSH_PATH, Rect{x = x, y = y, w = path_w, h = 24}, &app.img_brush_path, &app.img_brush_cursor)
+	_ = text_box(ui, ID_IMG_BRUSH_PATH, Rect{x = x, y = y, w = path_w, h = 24}, &app.img_brush_path, &app.img_brush_cursor,
+		tip = "PNG image path for the image brush/stamp (type or browse).")
 	x += path_w + gap
-	if button(ui, Rect{x = x, y = y, w = browse_w, h = 24}, "...", col_field_bg, col_text) {
+	if button(ui, Rect{x = x, y = y, w = browse_w, h = 24}, "...", col_field_bg, col_text,
+		tip = "Browse for an image to use as the brush/stamp.") {
 		img_brush_browse(app)
 	}
 	x += browse_w + gap
-	if button(ui, Rect{x = x, y = y, w = load_w, h = 24}, "Load", col_field_bg, col_text) {
+	if button(ui, Rect{x = x, y = y, w = load_w, h = 24}, "Load", col_field_bg, col_text,
+		tip = "Load the brush image from the path.") {
 		_ = img_brush_load(app)
 	}
 	x += load_w + gap
-	if button(ui, Rect{x = x, y = y, w = clear_w, h = 24}, "Clear", col_field_bg, col_text) {
+	if button(ui, Rect{x = x, y = y, w = clear_w, h = 24}, "Clear", col_field_bg, col_text,
+		tip = "Unload the image brush and return to painting.") {
 		img_brush_clear(app)
 	}
 	x += clear_w + gap
@@ -252,7 +262,8 @@ draw_image_brush_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 	label := "Img: ON" if on else "Img: OFF"
 	bg := col_accent if on else col_field_bg
 	fg := col_white if on else col_text_dim
-	if button(ui, Rect{x = x, y = y, w = toggle_w, h = 24}, label, bg, fg) {
+	if button(ui, Rect{x = x, y = y, w = toggle_w, h = 24}, label, bg, fg,
+		tip = "Toggle the loaded image as the active brush/stamp (Size = footprint).") {
 		if app.img_brush_loaded && app.img_brush_img.rgba != nil {
 			app.img_brush_on = !app.img_brush_on
 			if app.img_brush_on {
@@ -272,6 +283,14 @@ draw_image_brush_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 // stamp mode and turns the image brush off (one active shape tool).
 draw_stamp_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 	names := [6]string{"Off", "Crater", "Ridge", "Cliff", "Plateau", "Arch"}
+	stamp_tips := [6]string{
+		"Brush mode: turn terrain stamps off.",
+		"Crater stamp: rimmed depression inside the brush radius.",
+		"Ridge stamp: raised horizontal ridge along X.",
+		"Cliff stamp: vertical escarpment (left lowered, right raised).",
+		"Plateau stamp: flat-topped raised plateau.",
+		"Arch stamp: four small islands inside the brush radius.",
+	}
 	bw := (r.w - 16 - 20) / 6
 	for i in 0 ..< 6 {
 		b := Rect{x = r.x + 8 + i * (bw + 4), y = y, w = bw, h = 24}
@@ -283,7 +302,7 @@ draw_stamp_row :: proc(ui: ^UI, app: ^App, r: Rect, y: int) -> int {
 		}
 		bg := col_accent if on else col_field_bg
 		fg := col_white if on else col_text_dim
-		if button(ui, b, names[i], bg, fg) {
+		if button(ui, b, names[i], bg, fg, tip = stamp_tips[i]) {
 			if i == 0 {
 				app.stamp_on = false
 			} else {

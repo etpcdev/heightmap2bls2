@@ -24,12 +24,16 @@ package utils
 //   * the group is emitted as a stack of `large` bricks with the SAME z
 //     convention as the small towers (the top brick's bottom sits at `top`,
 //     so a column's bands run bottom = top - (bricks-1)*shape_z ... top and
-//     the surface is at top + shape_z), where top is the quantised block
-//     surface (block max when spread <= tol, else min + tol). `bricks` is
-//     the ceiling count that puts the group's lowest bottom at or below
-//     every covered cell's own lowest tower bottom `height - (stacks-1)*shape_z`,
-//     so cliff faces stay sealed and |top - height| <= tol holds for every
-//     covered cell;
+//     the surface is at top + shape_z). `top` stays inside
+//     [hmax-tol, hmin+tol] so |top - height| <= tol for every covered cell.
+//     `bricks` is the MINIMAL count whose lowest bottom
+//     top-(bricks-1)*shape_z is at or below every covered cell's own lowest
+//     tower bottom `height - (stacks-1)*shape_z` (cliff faces stay sealed),
+//     while also staying >= 0 (no brick ever starts below plate 0). A
+//     no-gap block whose spread fits in tol picks top = bottom_min with one
+//     brick (no hidden extra layer). If no safe/saving count exists (it
+//     would go underground or not save bricks), the cells keep their small
+//     towers;
 //   * both bricks of a preset share shape_z, so the stack strides match the
 //     small towers exactly and the z lattice is unchanged.
 //
@@ -51,7 +55,7 @@ Lod_Group :: struct {
 	row:    int,
 	kx:     int,
 	ky:     int,
-	top:    int, // surface height in plates (highest covered cell)
+	top:    int, // bottom of the group's top brick, plates
 	bricks: int, // stacked large bricks in this column
 	color:  int, // palette slot written on every brick of the group
 }
@@ -231,22 +235,52 @@ lod_plan_build :: proc(
 				col += 1
 				continue
 			}
-			// Quantise the block: the max when it already fits in tol of
-			// every cell, else min + tol (the middle of a 2*tol range), so
-			// |top - height| <= tol for every covered cell. Then stack
-			// enough large bricks to reach the lowest covered tower bottom.
-			top := hmax if hmax - hmin <= tol else hmin + tol
-			span := top - bottom_min
-			n := 1
-			if span > 0 {
-				n = (span + shape_z - 1) / shape_z + 1
-			}
-			if n < 1 {
+			// Choose a valid top (bottom of the top large brick) and the
+			// minimal brick count that still seals the block's own lowest
+			// tower bottom `bottom_min`, with every brick bottom >= 0.
+			//
+			// Height error bound: |top - height| <= tol for every covered
+			// cell, so top must sit in [hmax-tol, hmin+tol] (clamped to >=0).
+			// Sealing needs the lowest large-brick bottom
+			//   bottom = top - (n-1)*shape_z
+			// to be <= bottom_min (covering every covered cell's own tower
+			// bottom) AND >= 0 (never underground). For a no-gap block
+			// (bottom_min == hmin, stacks all 1) and spread <= tol this
+			// picks top = bottom_min with n = 1: no hidden extra layer.
+			// When the block cannot be sealed above plate 0 within tol, or
+			// the minimal stack does not save bricks, keep the small towers.
+			top_lo := max(hmax - tol, 0)
+			top_hi := hmin + tol
+			top := 0
+			n := 0
+			if top_lo <= bottom_min {
+				// One brick: bottom = top = bottom_min. Valid because
+				// bottom_min <= hmin <= top_hi and hmax-bottom_min <= tol.
+				top = bottom_min
 				n = 1
+			} else {
+				// n >= 2: need (n-2)*shape_z < top-bottom_min <= (n-1)*shape_z
+				// and top >= (n-1)*shape_z (lowest bottom >= 0), with
+				// top_lo <= top <= top_hi. Minimal feasible n:
+				lb := 1 + (top_lo - bottom_min + shape_z - 1) / shape_z
+				if lb < 2 {
+					lb = 2
+				}
+				ub1 := 1 + top_hi / shape_z
+				ub2 := 2 + (top_hi - bottom_min - 1) / shape_z
+				ub := min(ub1, ub2)
+				low := max(top_lo, (lb-1)*shape_z, bottom_min + (lb-2)*shape_z + 1)
+				high := min(top_hi, bottom_min + (lb-1)*shape_z)
+				if lb <= ub && low <= high {
+					n = lb
+					// Pick the highest feasible top: keeps the lowest bottom
+					// as close to bottom_min as the stride allows.
+					top = high
+				}
 			}
-			if n >= stack_sum {
-				// No brick saved: keep the small towers (a swap that changes
-				// nothing, or costs bricks on raised cells, is not worth it).
+			if n < 1 || top - (n-1)*shape_z < 0 || n >= stack_sum {
+				// No safe/saving merge: keep the small towers. (An
+				// impossible seal above plate 0 lands here too.)
 				col += 1
 				continue
 			}

@@ -41,6 +41,7 @@ Gen_Job :: struct {
 	cs_path:    string,
 	out_path:   string,
 	print_name: string,
+	report_path: string,
 
 	// owned override grids (painted heights / colours), nil when unused
 	hm_rgba: []u8,
@@ -53,11 +54,13 @@ Gen_Job :: struct {
 	cm_h:    int,
 	use_cm:  bool,
 	use_biome: bool, // the biome layer fed the colour input
+	cave_ops: []hm.Cave_Op, // owned snapshot when caves active on Full
 
 	status:    string, // heap clone set by the worker
 	ok:        bool,
 	cancel:    bool, // GUI thread sets (atomically); pipeline polls
 	cancelled: bool, // worker sets when the abort flag shortened the run
+	addon_warn: string, // missing add-on warning snapshotted at launch (owned)
 }
 
 // output_mtime_ns returns path's modification time in Unix nanoseconds (0
@@ -195,6 +198,12 @@ first_run_hint :: proc(app: ^App, allocator := context.allocator) -> string {
 	if len(app.out_path) == 0 {
 		return strings.clone("no output path - type one in the Output row", allocator)
 	}
+	// Advisory, not a setup failure: a non-default preset whose add-on pack
+	// is not in Blockland's Add-Ons folder still generates, but its bricks
+	// would be missing in game. Unknown roots stay silent.
+	if w := hm.addon_warning(&app.addon, allocator); len(w) > 0 {
+		return w
+	}
 	return ""
 }
 
@@ -207,6 +216,8 @@ gen_launch :: proc(app: ^App) {
 	job.cs_path = strings.clone(app.cs_path)
 	job.out_path = strings.clone(app.out_path)
 	job.print_name = strings.clone(app.print_name)
+	job.addon_warn = hm.addon_warning(&app.addon, context.allocator)
+	job.report_path = strings.clone(app.report_path)
 	job.params = hm.Generate_Params{
 		hm_path       = job.hm_path,
 		cm_path       = job.cm_path,
@@ -222,6 +233,11 @@ gen_launch :: proc(app: ^App) {
 		do_optimize   = app.optimize,
 		lod           = app.lod,
 		budget        = app.budget,
+		no_collide_flora = app.no_collide_flora,
+		report_json   = app.report_json,
+		report_html   = app.report_html,
+		report_path   = job.report_path,
+		thumbnail     = app.thumbnail,
 		preset        = app.preset,
 		write_owner   = app.write_owner,
 		modter_wedges = app.modter_wedges,
@@ -233,13 +249,27 @@ gen_launch :: proc(app: ^App) {
 		flora_biome   = app.biome_idx,
 		flora_seed    = hm.flora_seed(app.proc_seed),
 		flora_density = clamp(f32(app.flora_density) / 100, 0.01, 1),
+		water_level   = hm.water_level_encode(app.water_auto, app.water_pct),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither     = app.colour_dither,
-		hillshade         = app.hillshade,
-		slope_tint        = app.slope_tint,
+		rivers            = app.rivers,
+		river_strength    = app.river_strength,
+		river_width       = app.river_width,
+		lakes             = app.lakes,
+		lake_level        = app.lake_level,
+		lake_level_pct    = app.lake_level_pct,
 		colour_source = app.gen_colour,
 		colour_theme  = app.biome_idx,
 		colour_seed   = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
+	}
+	if app.cave_on && app.preset == .ModTerFull {
+		if len(app.cave_pts) > 0 {
+			job.cave_ops = cave_snapshot_ops(app)
+			job.params.cave_ops = job.cave_ops
+		}
+		if app.cave_auto {
+			job.params.cave_auto = cave_auto_cfg(app)
+		}
 	}
 	// Painted edits feed generation from copies: the worker must never read
 	// a grid the editor can mutate mid-run (that race is why this is a
@@ -343,6 +373,10 @@ gen_free_job :: proc(job: ^Gen_Job) {
 	delete(job.cs_path)
 	delete(job.out_path)
 	delete(job.print_name)
+	if len(job.addon_warn) > 0 {
+		delete(job.addon_warn)
+	}
+	delete(job.report_path)
 	if job.hm_rgba != nil {
 		delete(job.hm_rgba)
 	}
@@ -351,6 +385,9 @@ gen_free_job :: proc(job: ^Gen_Job) {
 	}
 	if job.cm_rgba != nil {
 		delete(job.cm_rgba)
+	}
+	if job.cave_ops != nil {
+		delete(job.cave_ops)
 	}
 	delete(job.status)
 	free(job)
@@ -385,8 +422,15 @@ gen_finish :: proc(app: ^App) {
 	} else if job.use_hm || job.use_cm {
 		short = strings.concatenate({short, " (edited)"}, context.temp_allocator)
 	}
+	// A successful run with a missing add-on pack keeps the warning first in
+	// the status line so it is not lost (amber, not a hard failure).
+	warn_ok := job.ok
+	if job.ok && len(job.addon_warn) > 0 {
+		short = strings.concatenate({job.addon_warn, " - ", short}, context.temp_allocator)
+		warn_ok = false
+	}
 	app.status = strings.clone(short)
-	app.status_ok = job.ok
+	app.status_ok = warn_ok
 
 	// Actual save size (exact, unlike the live "~" estimate in the 3D pane).
 	delete(app.size_text)

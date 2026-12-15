@@ -25,19 +25,35 @@ Help_Section :: enum {
 	Tabs,
 	Shortcuts,
 	Selection,
+	Addons,
 	Troubleshooting,
 	Update,
+	Debug,
 	Status_Log,
 }
 
-HELP_SECTIONS := [7]string{
+HELP_SECTIONS := [9]string{
 	"Quick start",
 	"Tabs",
 	"Shortcuts",
 	"Selection",
+	"Add-ons",
 	"Troubleshooting",
 	"Update",
+	"Debug",
 	"Status log",
+}
+
+HELP_SECTION_TIPS := [9]string{
+	"Quick start: load inputs, map settings and Generate.",
+	"Tabs: what the Height, Colour, Make and Flora editor tabs do.",
+	"Shortcuts: every keyboard shortcut in the app.",
+	"Selection: box/lasso, copy/cut/paste and float workflow.",
+	"Add-ons: which brick packs each preset needs and live detection.",
+	"Troubleshooting: common failures and how to fix them.",
+	"Update: opt-in automatic update check and latest result.",
+	"Debug: report card debug outputs (JSON/HTML and report path).",
+	"Status log: recent footer status messages (newest first).",
 }
 
 // Help_Line is one logical line; head lines draw in the bright text colour
@@ -65,6 +81,8 @@ HELP_QUICK := [?]Help_Line{
 	{"Width / Length = bricks across the ground plane (Auto", false},
 	{"keeps the image size). Max height rescales the height", false},
 	{"range; Step quantises plates (1 = plate, 3 = brick).", false},
+	{"Water level = % of height range (Auto = legacy 5% sea);", false},
+	{"trees stay above it, coral stays below it.", false},
 	{"Owner BL_ID stamps +-OWNER lines when Ownership is on.", false},
 	{"3. Generate", true},
 	{"Green Generate = preflight passes. Grey = it fails; the", false},
@@ -95,6 +113,9 @@ HELP_TABS := [?]Help_Line{
 	{"Str=height). Mirror: Vertical/Horizontal/Both symmetry.", false},
 	{"Image: load a PNG path or browse; Size = footprint, ring", false},
 	{"and rectangle show the landing area (grey height / RGB).", false},
+	{"Stamps: Save as stamp... stores the active selection", false},
+	{"(heights+h16+colour); Stamps... lists/renames/deletes and", false},
+	{"Place on canvas pastes at the clicked anchor (Esc cancels).", false},
 	{"Colour", true},
 	{"Paint the colormap. Source File = the loaded image,", false},
 	{"Biome = the generated layer. Scatter = patchy strokes,", false},
@@ -102,16 +123,28 @@ HELP_TABS := [?]Help_Line{
 	{"File grid also supports Mirror + image RGB stamps.", false},
 	{"Make", true},
 	{"Procedural map: theme, seed (Dice), size, scale,", false},
-	{"octaves, erosion, age, sea, mask. Age 0 = classic", false},
-	{"droplets; Age >0 = flow/river erosion. Replaces the", false},
-	{"height and colour grids (single-level undo). Same", false},
+	{"octaves, erosion, age, sea, water level, mask. Age 0 =", false},
+	{"classic droplets; Age >0 = flow/river erosion. Generate", false},
+	{"map preserves Water level; Sea shapes terrain. Replaces", false},
+	{"the height and colour grids (single-level undo). Same", false},
 	{"seed + sliders + mask = same map.", false},
 	{"Flora", true},
 	{"Scatters brick-built trees and rocks on the terrain;", false},
-	{"Density thins them. Flora rides the generate pipeline.", false},
+	{"Density thins them. Trees stay above the Water level;", false},
+	{"underwater-only coral stays below it. Flora rides the", false},
+	{"generate pipeline. The 3D pane's Water toggle shows", false},
+	{"the water-level plane (view only, never saved).", false},
+	{"History", true},
+	{"Labelled undo timeline for heights, colours and biome", false},
+	{"layer (Imports, brush strokes, selections, Curve,", false},
+	{"Auto-biome, Make, Clear). Click any entry to jump to", false},
+	{"that exact state; Ctrl+Z undoes the jump, Ctrl+Y redoes.", false},
 	{"Colour view extras", true},
 	{"Auto-biome paints the whole layer, Export PNG saves it,", false},
 	{"Clear drops it. Undo steps one generation at a time.", false},
+	{"Blend picks a secondary theme; Band % sets the altitude", false},
+	{"transition width (0 = off; primary lowlands -> secondary", false},
+	{"highlands, mixed continuously across the band).", false},
 }
 
 HELP_SHORTCUTS := [?]Help_Line{
@@ -165,6 +198,25 @@ HELP_SELECTION := [?]Help_Line{
 	{"before a heavy flora run to keep it predictable.", false},
 }
 
+HELP_ADDONS := [?]Help_Line{
+	{"Brick presets and add-ons", true},
+	{"Default uses the base game bricks and needs no add-on.", false},
+	{"Mini needs Brick_4n8brickH.zip; MiniTall needs", false},
+	{"Brick_4n8brickT.zip. ModTer Layered/Full needs the", false},
+	{"Basic, Ramps and 4x packs; current Blockland ships", false},
+	{"those built-in (detected via the base/ folder).", false},
+	{"Install: copy the zips from the release addons/ folder", false},
+	{"into Blockland/Add-Ons and enable them in game.", false},
+	{"Detection", true},
+	{"The Blockland root comes from Colorset", false},
+	{"(.../config/server/colorSet.txt) or Output (.../saves/).", false},
+	{"Add-Ons folders and .zip names match case-insensitively;", false},
+	{"an extracted pack folder also counts as present.", false},
+	{"If the root is unknown the app stays quiet instead of", false},
+	{"warning. A missing pack is only a warning: Generate still", false},
+	{"runs, but the bricks will be missing in game until enabled.", false},
+}
+
 HELP_TROUBLE := [?]Help_Line{
 	{"Generate button is grey", true},
 	{"Preflight is failing. Press it anyway to get the reason in", false},
@@ -187,6 +239,9 @@ HELP_TROUBLE := [?]Help_Line{
 	{"Overwrite warning", true},
 	{"The output .bls is newer than the inputs: press Generate", false},
 	{"again within a few seconds to confirm the overwrite.", false},
+	{"Add-on warning shown", true},
+	{"Copy the named .zip into Blockland/Add-Ons and enable", false},
+	{"it in game; Generate still runs. See Help > Add-ons.", false},
 }
 
 HELP_UPDATE := [?]Help_Line{
@@ -199,6 +254,16 @@ HELP_UPDATE := [?]Help_Line{
 	{"No account, token, usage data, or file contents are sent.", false},
 	{"Failures are silent: offline, DNS and server errors change", false},
 	{"nothing and are never retried in the same launch.", false},
+}
+
+HELP_DEBUG := [?]Help_Line{
+	{"Debug outputs", true},
+	{"Generation report cards are debug outputs, not map settings.", false},
+	{"When enabled, a successful Generate writes JSON and/or HTML", false},
+	{"next to the save, derived from the exact emitted brick lines", false},
+	{"(brick counts, colour slots, height histogram, biome coverage,", false},
+	{"timings). Off by default; the choice is saved with presets.", false},
+	{"CLI: --report, --report-html, --report-path PATH.", false},
 }
 
 // help_rect centres the modal, clamped to the window.
@@ -240,16 +305,28 @@ help_body_rect :: proc(r: Rect) -> Rect {
 }
 
 // help_click resolves one click inside the modal: section buttons, Close,
-// or an outside click (which closes the panel).
-help_click :: proc(app: ^App) {
+// or an outside click (which closes the panel). Focus owned by the Debug
+// text box is dropped whenever the section changes or the modal closes, so
+// keys can never land in a box that is no longer on screen.
+help_click :: proc(ui: ^UI, app: ^App) {
 	r := help_rect()
 	close_r := help_close_rect(r)
+	drop_focus :: proc(ui: ^UI, app: ^App) {
+		if app.ui_focus == ID_REPORT_PATH {
+			ui.focus = 0
+			app.ui_focus = 0
+		}
+	}
 	if point_in(mouse_pos_help(), close_r) {
 		app.help_open = false
+		drop_focus(ui, app)
 		return
 	}
 	for i in 0 ..< len(HELP_SECTIONS) {
 		if point_in(mouse_pos_help(), help_section_rect(r, i)) {
+			if app.help_sel != i {
+				drop_focus(ui, app)
+			}
 			app.help_sel = i
 			app.help_scroll = 0
 			return
@@ -260,7 +337,45 @@ help_click :: proc(app: ^App) {
 	}
 	if !point_in(mouse_pos_help(), r) {
 		app.help_open = false
+		drop_focus(ui, app)
 	}
+}
+
+// --- Help > Debug controls -------------------------------------------------
+// Report-card settings live here (not on the main panel): they are debug
+// outputs. The same widget procs run in the interactive pass (real mouse
+// edges + keyboard, so clicks/typing work) and in the draw pass (parked
+// mouse + modal keyboard, so they render on top with the current state).
+help_debug_json_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 98, w = br.w, h = 20}
+}
+
+help_debug_html_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 72, w = br.w, h = 20}
+}
+
+help_debug_path_label_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 44, w = br.w, h = 18}
+}
+
+help_debug_path_rect :: proc(r: Rect) -> Rect {
+	br := help_body_rect(r)
+	return Rect{x = br.x, y = br.y + br.h - 24, w = br.w, h = 24}
+}
+
+help_debug_controls :: proc(ui: ^UI, app: ^App, r: Rect) {
+	checkbox(ui, help_debug_json_rect(r), "Report card (JSON next to save)", &app.report_json,
+		tip = "Debug output: write a JSON generation report card next to the save (stats, timings).")
+	checkbox(ui, help_debug_html_rect(r), "Report card (HTML)", &app.report_html,
+		tip = "Debug output: write a viewable HTML generation report card next to the save.")
+	lab := help_debug_path_label_rect(r)
+	draw_label("Report path (blank = next to save)", lab.x, lab.y, col_text_dim)
+	tip_rect(ui, lab, "Base path for report card files; blank derives it next to the save.")
+	_ = text_box(ui, ID_REPORT_PATH, help_debug_path_rect(r), &app.report_path, &app.report_cursor,
+		tip = "Base path for report card files; blank derives it next to the save.")
 }
 
 // mouse_pos_help caches the pointer for the two help passes (the input pass
@@ -278,8 +393,29 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 	_help_mouse = ui.mouse_pos
 	r := help_rect()
 	if interactive {
+		// Help controls are custom-drawn in the deferred draw pass, so their
+		// tooltips are registered here while the real pointer is available.
+		tip_rect(ui, help_close_rect(r), "Close the Help panel (F1 or Esc).")
+		for i in 0 ..< len(HELP_SECTIONS) {
+			tip_rect(ui, help_section_rect(r, i), HELP_SECTION_TIPS[i])
+		}
+		if app.help_sel == int(Help_Section.Update) {
+			tip_rect(ui, help_update_toggle_rect(r),
+				"Toggle the opt-in update check: asks GitHub once per launch and remembers the choice.")
+			if app.upd_out.newer {
+				tip_rect(ui, help_update_open_rect(r), "Open the release page in your browser.")
+				tip_rect(ui, help_update_copy_rect(r), "Copy the release link to the clipboard.")
+			}
+		}
 		if ui.mouse_clicked {
-			help_click(app)
+			help_click(ui, app)
+		}
+		// Debug controls own their clicks/keys in this pass. The draw pass
+		// below re-runs the same widgets with parked mouse/modal keyboard so
+		// they paint on top and track state; the tooltip registered here is
+		// the one tip_end draws.
+		if app.help_open && app.help_sel == int(Help_Section.Debug) {
+			help_debug_controls(ui, app, r)
 		}
 		// wheel scrolls the body
 		if w := rl.GetMouseWheelMove(); w != 0 && point_in(ui.mouse_pos, help_body_rect(r)) {
@@ -325,6 +461,8 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 		y = help_draw_status(app, br, y)
 	} else if sec == int(Help_Section.Update) {
 		y = help_draw_update(app, br, y)
+	} else if sec == int(Help_Section.Addons) {
+		y = help_draw_addons(app, br, y)
 	} else {
 		lines := HELP_QUICK[:]
 		switch Help_Section(sec) {
@@ -336,10 +474,14 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 			lines = HELP_SHORTCUTS[:]
 		case .Selection:
 			lines = HELP_SELECTION[:]
+		case .Addons:
+			lines = HELP_ADDONS[:]
 		case .Troubleshooting:
 			lines = HELP_TROUBLE[:]
 		case .Update:
 			lines = HELP_QUICK[:]
+		case .Debug:
+			lines = HELP_DEBUG[:]
 		case .Status_Log:
 			lines = HELP_QUICK[:]
 		}
@@ -349,6 +491,13 @@ help_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 		}
 	}
 	rl.EndScissorMode()
+
+	// Debug controls draw after the clipped text so the field's own scissor
+	// restore cannot interfere with the body clip. This pass has parked
+	// mouse/modal keyboard, so widgets only paint current state.
+	if sec == int(Help_Section.Debug) {
+		help_debug_controls(ui, app, r)
+	}
 
 	// close button
 	cr := help_close_rect(r)

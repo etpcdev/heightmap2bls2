@@ -217,6 +217,9 @@ ramp_edit_panel :: proc(ui: ^UI, app: ^App) {
 		lbl := fmt.tprintf("slot %d", i)
 		lw := measure_slice(lbl)
 		draw_label(lbl, cell.x + (cell.w - lw) / 2, cell.y + cell.h + 2, col_white if sel else col_text_dim)
+		if hover {
+			tip_rect(ui, hit, fmt.tprintf("Select ramp slot %d (Left/Right also cycles).", i))
+		}
 		if ui.mouse_clicked && hover {
 			ramp_edit_select(app, i)
 		}
@@ -230,6 +233,7 @@ ramp_edit_panel :: proc(ui: ^UI, app: ^App) {
 	swatch := Rect{x = r.x + 16, y = ey, w = 96, h = 56}
 	draw_rect(swatch, rl.Color{c[0], c[1], c[2], 255})
 	draw_rect_outline(swatch, col_border)
+	tip_rect(ui, swatch, "Selected ramp slot colour (edit R/G/B on the right).")
 	draw_label(fmt.tprintf("Slot %d", sel), swatch.x + swatch.w + 12, ey + 4, col_white)
 	draw_label(fmt.tprintf("#%02X%02X%02X", c[0], c[1], c[2]), swatch.x + swatch.w + 12, ey + 22, col_text)
 	tbl := hm.BIOME_TABLE[theme]
@@ -257,13 +261,16 @@ ramp_edit_panel :: proc(ui: ^UI, app: ^App) {
 
 	// Slot navigation + reset slot.
 	by := ey + 92
-	if button(ui, Rect{x = r.x + 16, y = by, w = 64, h = 24}, "< Prev", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 16, y = by, w = 64, h = 24}, "< Prev", col_field_bg, col_text,
+		tip = "Select the previous ramp slot (Left/Up also cycles).") {
 		ramp_edit_select(app, app.ramp_sel - 1)
 	}
-	if button(ui, Rect{x = r.x + 86, y = by, w = 64, h = 24}, "Next >", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 86, y = by, w = 64, h = 24}, "Next >", col_field_bg, col_text,
+		tip = "Select the next ramp slot (Right/Down also cycles).") {
 		ramp_edit_select(app, app.ramp_sel + 1)
 	}
-	if button(ui, Rect{x = r.x + 156, y = by, w = 100, h = 24}, "Reset slot", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 156, y = by, w = 100, h = 24}, "Reset slot", col_field_bg, col_text,
+		tip = "Reset this ramp slot to the compiled theme table colour.") {
 		app.ramp_buf[sel] = tc
 		ramp_edit_pull(app)
 		app.status = strings.clone(fmt.tprintf("ramp slot %d reset to compiled table", sel))
@@ -272,10 +279,12 @@ ramp_edit_panel :: proc(ui: ^UI, app: ^App) {
 
 	// Apply / revert row.
 	ay := by + 38
-	if button(ui, Rect{x = r.x + 16, y = ay, w = 148, h = 26}, "Preview on map", col_accent, col_white) {
+	if button(ui, Rect{x = r.x + 16, y = ay, w = 148, h = 26}, "Preview on map", col_accent, col_white,
+		tip = "Apply this ramp as a session override for the theme and repaint the biome layer on the current heightmap.") {
 		ramp_preview_on_map(app)
 	}
-	if button(ui, Rect{x = r.x + 172, y = ay, w = 136, h = 26}, "Revert to table", col_field_bg, col_text) {
+	if button(ui, Rect{x = r.x + 172, y = ay, w = 136, h = 26}, "Revert to table", col_field_bg, col_text,
+		tip = "Clear the session override and reload the compiled theme ramp.") {
 		hm.biome_ramp_override_clear(theme)
 		ramp_load_table(app)
 		app.status = strings.clone(fmt.tprintf("ramp reverted to compiled table (%s)", hm.BIOME_TABLE[theme].name))
@@ -292,7 +301,7 @@ ramp_edit_panel :: proc(ui: ^UI, app: ^App) {
 
 	rc := ramp_edit_close_rect(r)
 	draw_label_fit(app.status, r.x + 14, r.y + r.h - 28, r.w - 130, col_ok if app.status_ok else col_warn)
-	if button(ui, rc, "Close (Esc)", col_field_bg, col_text) {
+	if button(ui, rc, "Close (Esc)", col_field_bg, col_text, tip = "Close the colour-ramp editor (Esc).") {
 		ramp_edit_close(app, ui)
 	}
 }

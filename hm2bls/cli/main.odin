@@ -41,10 +41,10 @@ Gen_Opts :: struct {
 	write_owner:   bool,
 	flora:         bool, // flora post-process (trees & rocks)
 	flora_density: int, // flora density percent 1..100
+	water_auto:    bool, // water level Auto (legacy 5% percentile); Make preserves it
+	water_pct:     int, // explicit water level percent of height range 0..100
 	perceptual_colour: bool, // nearest colour in CIELAB
-	colour_dither:     bool, // ordered Bayer dither
-	hillshade:         bool, // baked hillshade
-	slope_tint:        bool, // altitude/slope tint
+	colour_dither:     bool, // blue-noise threshold dither
 	preset:        hm.Brick_Preset,
 	modter_wedges: bool,
 	modter_size:   int,
@@ -54,8 +54,15 @@ Gen_Opts :: struct {
 	times:         bool,
 	lod:           bool, // adaptive multi-size LOD (classic presets)
 	budget:        int, // brick-budget autopilot target (0 = off)
+	no_collide_flora: bool, // flora/decor bricks emit collision 0
+	report_json:   bool, // generation report card (JSON)
+	report_html:   bool, // generation report card (HTML)
+	report_path:   string, // report base path ("" = next to save)
+	thumbnail:     bool, // auto thumbnail PNG next to save
 	// make-mode knobs (gui.odin new_app defaults)
 	theme:         int,
+	theme2:        int, // secondary theme for biome transition blending
+	blend_width:   int, // blend band width percent (0 = off)
 	proc_size:     int,
 	proc_seed:     int,
 	proc_scale:    int,
@@ -79,6 +86,29 @@ Gen_Opts :: struct {
 	// GUI Settings round-trip (the curve is an editor setting here, not a
 	// pipeline step: gen never applies it automatically).
 	height_curve:  hm.Height_Curve,
+	// Optional cave/arch ops (ModTer Full only; parsed from repeated
+	// --cave-tunnel / --cave-portal / --cave-ring flags).
+	cave_ops:      [dynamic]hm.Cave_Op,
+	// Heightmap-aware auto caves (ModTer Full only; --cave-auto).
+	cave_auto:       bool,
+	cave_auto_count: int,
+	cave_auto_depth: int,
+	cave_auto_seed:  int,
+	// River networks + lake flooding (P3; appended last, default off).
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
+	// crop mode: region in generation-grid cells (game orientation; pixels
+	// for classic/Layered, base cells for Full) + exact-brick crop output.
+	// Appended last so earlier fields keep their order.
+	crop_x:        int,
+	crop_y:        int,
+	crop_w:        int,
+	crop_h:        int,
+	has_crop:      bool,
 }
 
 default_opts :: proc() -> Gen_Opts {
@@ -94,10 +124,10 @@ default_opts :: proc() -> Gen_Opts {
 		write_owner = false,
 		flora = false,
 		flora_density = 100,
+		water_auto = true,
+		water_pct = hm.WATER_AUTO_DISPLAY_PCT,
 		perceptual_colour = false,
 		colour_dither = false,
-		hillshade = false,
-		slope_tint = false,
 		preset = .Default,
 		modter_wedges = true,
 		modter_size = 8,
@@ -107,7 +137,14 @@ default_opts :: proc() -> Gen_Opts {
 		times = false,
 		lod = false,
 		budget = 0,
+		no_collide_flora = false,
+		report_json = false,
+		report_html = false,
+		report_path = "",
+		thumbnail = false,
 		theme = 0,
+		theme2 = 0,
+		blend_width = 0,
 		proc_size = 512,
 		proc_seed = 1234,
 		proc_scale = 1,
@@ -125,6 +162,16 @@ default_opts :: proc() -> Gen_Opts {
 		load_settings = "",
 		save_settings = "",
 		height_curve = hm.height_curve_default(),
+		cave_auto = false,
+		cave_auto_count = hm.CAVE_AUTO_COUNT_DEF,
+		cave_auto_depth = hm.CAVE_AUTO_DEPTH_DEF,
+		cave_auto_seed = hm.CAVE_AUTO_SEED_DEF,
+		rivers = false,
+		river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT,
+		river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT,
+		lakes = false,
+		lake_level = hm.HYDRO_LAKE_LEVEL_AUTO,
+		lake_level_pct = hm.HYDRO_LAKE_PCT_DEFAULT,
 	}
 }
 
@@ -199,13 +246,14 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.flora = s.flora
 	o.perceptual_colour = s.perceptual_colour
 	o.colour_dither = s.colour_dither
-	o.hillshade = s.hillshade
-	o.slope_tint = s.slope_tint
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		o.flora_density = s.flora_density
 	} else {
 		o.flora_density = 100
 	}
+	wl := hm.water_level_decode(s.water_level)
+	o.water_auto = wl.auto
+	o.water_pct = wl.pct
 	if s.preset >= 0 && s.preset <= 4 {
 		o.preset = hm.Brick_Preset(s.preset)
 	}
@@ -220,6 +268,23 @@ apply_settings_to_opts :: proc(o: ^Gen_Opts, s: hm.Settings) {
 	o.colour_source = hm.colour_source_from_int(s.colour_source)
 	o.lod = s.lod
 	o.budget = s.budget
+	if s.biome_sec >= 0 && s.biome_sec < hm.BIOME_COUNT {
+		o.theme2 = s.biome_sec
+	} else {
+		o.theme2 = 0
+	}
+	o.blend_width = clamp(s.biome_blend, 0, 100)
+	o.no_collide_flora = s.no_collide_flora
+	o.report_json = s.report_json
+	o.report_html = s.report_html
+	o.report_path = s.report_path
+	o.thumbnail = s.thumbnail
+	o.rivers = s.rivers
+	o.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT if s.river_strength <= 0 else s.river_strength
+	o.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT if s.river_width <= 0 else s.river_width
+	o.lakes = s.lakes
+	o.lake_level = s.lake_level if (s.lakes && s.lake_level >= 0) else hm.HYDRO_LAKE_LEVEL_AUTO
+	o.lake_level_pct = s.lake_level_pct if (s.lake_level_pct >= 0 && s.lake_level_pct <= 100) else hm.HYDRO_LAKE_PCT_DEFAULT
 }
 
 opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
@@ -240,10 +305,9 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		write_owner = o.write_owner,
 		flora = o.flora,
 		flora_density = o.flora_density,
+		water_level = hm.water_level_encode(o.water_auto, o.water_pct),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
-		hillshade = o.hillshade,
-		slope_tint = o.slope_tint,
 		preset = int(o.preset),
 		modter_wedges = o.modter_wedges,
 		modter_size = o.modter_size,
@@ -257,6 +321,19 @@ opts_to_settings :: proc(o: Gen_Opts) -> hm.Settings {
 		colour_source = int(o.colour_source),
 		lod = o.lod,
 		budget = o.budget,
+		biome_sec = o.theme2,
+		biome_blend = o.blend_width,
+		no_collide_flora = o.no_collide_flora,
+		report_json = o.report_json,
+		report_html = o.report_html,
+		report_path = o.report_path,
+		thumbnail = o.thumbnail,
+		rivers = o.rivers,
+		river_strength = o.river_strength,
+		river_width = o.river_width,
+		lakes = o.lakes,
+		lake_level = o.lake_level,
+		lake_level_pct = o.lake_level_pct,
 	}
 }
 
@@ -300,16 +377,22 @@ usage :: proc() {
 	fmt.println("hm2bls-cli: headless heightmap2bls driver (byte-identical to GUI Generate)")
 	fmt.println("Usage:")
 	fmt.println("  hm2bls-cli gen --hm H [--cm C | --colour-source biome|material] --cs S --out O [options]")
+	fmt.println("  hm2bls-cli crop --hm H [--cm C | --colour-source biome|material] --cs S --out O --crop X Y W H [options]")
 	fmt.println("  hm2bls-cli make --cs S --out O [--theme NAME] [make opts] [gen opts]")
-	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--seed N] [--times]")
+	fmt.println("  hm2bls-cli paint --hm H --out PNG [--theme NAME] [--theme2 NAME] [--blend N] [--seed N] [--times]")
 	fmt.println("  hm2bls-cli colorset --out TXT [--cm C | --from-save FILE.bls] [--solve] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli biomes")
 	fmt.println("  hm2bls-cli floracheck [--size N] [--seed N] [--z N] [--cs S]")
 	fmt.println("  hm2bls-cli modtercheck (Full piece census + coverage proof, synthetic fields)")
+	fmt.println("  hm2bls-cli cavecheck   (Full cave/tunnel/arch walkability + shell proofs, synthetic fields)")
 	fmt.println("  hm2bls-cli makecheck [--size N] [--seed N] [--theme NAME] [make opts]")
 	fmt.println("  hm2bls-cli curvecheck (height curve proofs: monotonicity, identity, JSON, h16)")
+	fmt.println("  hm2bls-cli watercheck (water level proofs: encoding, tree/coral gates, preview==save, Make Sea, settings)")
 	fmt.println("  hm2bls-cli editorcheck (mirror/image-brush/stamp deterministic proofs)")
+	fmt.println("  hm2bls-cli addoncheck [--root DIR] [--cs FILE --out FILE] [--preset NAME] [--selftest]")
+	fmt.println("  hm2bls-cli stampcheck (named stamp library round-trip/paste proofs)")
 	fmt.println("  hm2bls-cli materialcheck [--cs S] [--out PNG] (material rules proof, synthetic fields)")
+	fmt.println("  hm2bls-cli hydrocheck [--size N] [--seed N] [--cs S] (rivers+lakes proofs)")
 	fmt.println("  hm2bls-cli fuzz [--iters N] [--seed S] [--size N] [--skip K] [--flags N] [--keep] [--verbose]")
 	fmt.println("  hm2bls-cli --version")
 	fmt.println("Gen options (factory defaults shown):")
@@ -327,18 +410,35 @@ usage :: proc() {
 	fmt.println("  --budget N (0 = off; brick-budget autopilot: lowers effective resolution to fit N)")
 	fmt.println("  --flora/--no-flora (off; trees & rocks on the terrain, theme as biome)")
 	fmt.println("  --flora-density PCT (1..100, default 100; flora thinning)")
+	fmt.println("  --no-collide-flora/--collide-flora (off; flora/decor bricks emit collision 0)")
+	fmt.println("  --report/--no-report (off; write <save>.report.json next to the save)")
+	fmt.println("  --report-html/--no-report-html (off; also write <save>.report.html)")
+	fmt.println("  --report-path PATH (report base path; .json/.html suffix picks that file)")
+	fmt.println("  --thumbnail/--no-thumbnail (off; write <save>.png preview next to the save)")
+	fmt.println("  --water PCT | auto (auto; explicit water level = percent of height range;")
+	fmt.println("    trees denied at/below it, underwater-only coral denied above it;")
+	fmt.println("    auto = legacy 5% percentile; Make preserves the level, Sea shapes terrain)")
 	fmt.println("  --perceptual/--no-perceptual (off; CIELAB nearest colour instead of RGBA)")
-	fmt.println("  --dither/--no-dither (off; ordered Bayer 8x8 dither between two nearest slots)")
-	fmt.println("  --hillshade/--no-hillshade (off; baked NW lighting + valley AO from heights)")
-	fmt.println("  --slope-tint/--no-slope-tint (off; altitude/slope tint: green low/rock/snow)")
+	fmt.println("  --dither/--no-dither (off; blue-noise threshold dither between two nearest slots)")
+	fmt.println("  --rivers/--no-rivers (off; flow-accumulation water channels inset in terrain + reeds)")
+	fmt.println("  --river-strength N (12; plates carved at channel centre 1..60)")
+	fmt.println("  --river-width N (2; channel width in cells 1..9)")
+	fmt.println("  --lakes/--no-lakes (off; flatten basins below water plane to water bricks)")
+	fmt.println("  --lake-level N (-1 = auto; water plane in plates, -1 = --lake-pct / --water)")
+	fmt.println("  --lake-pct N (15; auto water plane percentile 0..100 when --water Auto)")
+	fmt.println("  --cave-auto/--no-cave-auto (off; heightmap-aware auto caves, ModTer Full only)")
+	fmt.println("  --cave-auto-count N (3) --cave-auto-depth N (100 plates) --cave-auto-seed N (1234)")
+	fmt.println("  --cave-tunnel X0,Y0,X1,Y1,RADIUS,FLOOR,CEIL[,ARCH] (manual tube, Full only)")
+	fmt.println("  --crop X Y W H (crop/precise-preview region in generation cells, game grid; writes only that region's bricks)")
 	fmt.println("  --times (stage breakdown)")
 	fmt.println("  --settings REF (load GUI preset NAME or .json path as the base; explicit flags win)")
 	fmt.println("  --save-settings REF (write final opts as a GUI preset NAME or .json path)")
 	fmt.println("floracheck options: --size N (160)  --seed N (1234)  --z N (300)  --cs S (shipped default)")
-	fmt.println("Make options: --theme NAME|N (Grasslands)  --size N (512)  --seed N (1234)")
+	fmt.println("Make options: --theme NAME|N (Grasslands)  --theme2 NAME|N (secondary blend theme)")
+	fmt.println("  --blend N (0..100 band width % of height range; 0 = off)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --age 0..60 (0; flow/river hydraulic erosion age; 0 = classic droplets)")
-	fmt.println("  --mask none|island|archipelago|peninsula|continent (none)")
+	fmt.println("  --mask none|island|archipelago|coastline|continent|atoll|twins|fjords|rift|inlandsea|isles|mountainrange|volcano|canyon|mesas (none)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
 	fmt.println("  --from-save FILE.BLS (extract the save's embedded 64-colour palette)")
@@ -391,10 +491,30 @@ parse_mask :: proc(s: string) -> (hm.Proc_Mask, bool) {
 		return .Island, true
 	case "archipelago", "arch", "2":
 		return .Archipelago, true
-	case "peninsula", "penin", "3":
-		return .Peninsula, true
+	case "coastline", "coast", "peninsula", "penin", "3":
+		return .Coastline, true
 	case "continent", "cont", "4":
 		return .Continent, true
+	case "atoll", "5":
+		return .Atoll, true
+	case "twins", "twin", "twincontinents", "twin-continents", "twin_continents", "6":
+		return .Twin_Continents, true
+	case "fjords", "fjord", "7":
+		return .Fjords, true
+	case "rift", "ridge", "8":
+		return .Rift, true
+	case "inlandsea", "inland-sea", "inland_sea", "inland", "9":
+		return .Inland_Sea, true
+	case "isles", "scattered", "scatteredisles", "scattered-isles", "scattered_isles", "10":
+		return .Scattered_Isles, true
+	case "mountainrange", "mountain-range", "mountain_range", "mountain", "mountains", "11":
+		return .Mountain_Range, true
+	case "volcano", "volcanic", "12":
+		return .Volcano, true
+	case "canyon", "gorge", "13":
+		return .Canyon, true
+	case "mesas", "mesa", "badlands", "14":
+		return .Mesas, true
 	}
 	return .None, false
 }
@@ -430,17 +550,45 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 	i := 0
 	for i < len(args) {
 		a := args[i]
+		if a == "--crop" {
+			if i + 4 >= len(args) {
+				fmt.println("error: --crop needs 4 integers: X Y W H")
+				return false
+			}
+			if !parse_int_flag(&o.crop_x, "--crop X", args[i+1]) {
+				return false
+			}
+			if !parse_int_flag(&o.crop_y, "--crop Y", args[i+2]) {
+				return false
+			}
+			if !parse_int_flag(&o.crop_w, "--crop W", args[i+3]) {
+				return false
+			}
+			if !parse_int_flag(&o.crop_h, "--crop H", args[i+4]) {
+				return false
+			}
+			o.has_crop = true
+			i += 5
+			continue
+		}
 		need_val := a == "--hm" || a == "--cm" || a == "--cs" || a == "--out" ||
 			a == "--w" || a == "--l" || a == "--z" || a == "--step" ||
 			a == "--blid" || a == "--preset" || a == "--cell" || a == "--gran" ||
 			a == "--print" || a == "--smooth" ||
-			a == "--theme" || a == "--size" || a == "--seed" || a == "--scale" ||
+			a == "--report-path" ||
+			a == "--theme" || a == "--theme2" || a == "--blend" ||
+			a == "--size" || a == "--seed" || a == "--scale" ||
 			a == "--octaves" || a == "--erosion" || a == "--age" ||
 			a == "--mask" || a == "--sea" ||
 			a == "--hm-out" || a == "--cm-out" || a == "--flora-density" ||
+			a == "--water" ||
 			a == "--from-save" ||
 			a == "--colour-source" ||
-			a == "--budget" ||
+			a == "--budget" || a == "--play-step" ||
+			a == "--cave-tunnel" || a == "--cave-portal" || a == "--cave-ring" ||
+			a == "--cave-auto-count" || a == "--cave-auto-depth" || a == "--cave-auto-seed" ||
+			a == "--river-strength" || a == "--river-width" ||
+			a == "--lake-level" || a == "--lake-pct" ||
 			a == "--settings" || a == "--save-settings"
 		val := ""
 		if need_val {
@@ -513,6 +661,8 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.modter_smooth = n
 		case "--print":
 			o.print_name = val
+		case "--report-path":
+			o.report_path = val
 		case "--theme":
 			t, ok := parse_theme(val)
 			if !ok {
@@ -520,6 +670,24 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.theme = t
+		case "--theme2":
+			t, ok := parse_theme(val)
+			if !ok {
+				fmt.printf("error: unknown secondary theme '%s' (try: hm2bls-cli biomes)\n", val)
+				return false
+			}
+			o.theme2 = t
+		case "--blend":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --blend needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 0 || n > hm.BIOME_BLEND_MAX {
+				fmt.printf("error: --blend needs 0..%d (got '%s')\n", hm.BIOME_BLEND_MAX, val)
+				return false
+			}
+			o.blend_width = n
 		case "--size":
 			if !parse_int_flag(&o.proc_size, a, val) {
 				return false
@@ -547,7 +715,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 		case "--mask":
 			m, ok := parse_mask(val)
 			if !ok {
-				fmt.printf("error: unknown mask '%s' (try: none, island, archipelago, peninsula, continent)\n", val)
+				fmt.printf("error: unknown mask '%s' (try: none, island, archipelago, coastline, continent, atoll, twins, fjords, rift, inlandsea, isles, mountainrange, volcano, canyon, mesas)\n", val)
 				return false
 			}
 			o.proc_mask = m
@@ -555,6 +723,27 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			if !parse_int_flag(&o.proc_sea, a, val) {
 				return false
 			}
+		case "--water":
+			low := strings.to_lower(val, context.temp_allocator)
+			if low == "auto" {
+				o.water_auto = true
+				o.water_pct = hm.WATER_AUTO_DISPLAY_PCT
+			} else {
+				n, ok := strconv.parse_int(val)
+				if !ok {
+					fmt.printf("error: --water needs an integer 0..100 or auto (got '%s')\n", val)
+					return false
+				}
+				if n < 0 || n > hm.WATER_LEVEL_PCT_MAX {
+					fmt.printf("error: --water needs 0..%d (got '%s')\n", hm.WATER_LEVEL_PCT_MAX, val)
+					return false
+				}
+				o.water_auto = false
+				o.water_pct = n
+			}
+		case "--water-auto":
+			o.water_auto = true
+			o.water_pct = hm.WATER_AUTO_DISPLAY_PCT
 		case "--hm-out":
 			o.hm_out = val
 		case "--cm-out":
@@ -590,6 +779,22 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.flora = true
 		case "--no-flora":
 			o.flora = false
+		case "--no-collide-flora":
+			o.no_collide_flora = true
+		case "--collide-flora":
+			o.no_collide_flora = false
+		case "--report":
+			o.report_json = true
+		case "--no-report":
+			o.report_json = false
+		case "--report-html":
+			o.report_html = true
+		case "--no-report-html":
+			o.report_html = false
+		case "--thumbnail":
+			o.thumbnail = true
+		case "--no-thumbnail":
+			o.thumbnail = false
 		case "--perceptual":
 			o.perceptual_colour = true
 		case "--no-perceptual":
@@ -598,14 +803,6 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 			o.colour_dither = true
 		case "--no-dither":
 			o.colour_dither = false
-		case "--hillshade":
-			o.hillshade = true
-		case "--no-hillshade":
-			o.hillshade = false
-		case "--slope-tint":
-			o.slope_tint = true
-		case "--no-slope-tint":
-			o.slope_tint = false
 		case "--flora-density":
 			n, ok := strconv.parse_int(val)
 			if !ok {
@@ -632,10 +829,97 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 				return false
 			}
 			o.budget = n
+		case "--cave-tunnel", "--cave-portal", "--cave-ring":
+			op, ook := parse_cave_op_flag(a, val)
+			if !ook {
+				fmt.printf("error: bad %s value '%s'\n", a, val)
+				return false
+			}
+			append(&o.cave_ops, op)
+		case "--cave-auto":
+			o.cave_auto = true
+		case "--no-cave-auto":
+			o.cave_auto = false
+		case "--cave-auto-count":
+			n, ok := strconv.parse_int(val)
+			if !ok || n < 1 || n > hm.CAVE_AUTO_COUNT_MAX {
+				fmt.printf("error: --cave-auto-count needs 1..%d (got '%s')\n", hm.CAVE_AUTO_COUNT_MAX, val)
+				return false
+			}
+			o.cave_auto = true
+			o.cave_auto_count = n
+		case "--cave-auto-depth":
+			n, ok := strconv.parse_int(val)
+			if !ok || n < 0 {
+				fmt.printf("error: --cave-auto-depth needs >= 0 plates (got '%s')\n", val)
+				return false
+			}
+			o.cave_auto = true
+			o.cave_auto_depth = n
+		case "--cave-auto-seed":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --cave-auto-seed needs an integer (got '%s')\n", val)
+				return false
+			}
+			o.cave_auto = true
+			o.cave_auto_seed = n
 		case "--wedges":
 			o.modter_wedges = true
 		case "--no-wedges":
 			o.modter_wedges = false
+		case "--rivers":
+			o.rivers = true
+		case "--no-rivers":
+			o.rivers = false
+		case "--river-strength":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --river-strength needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < hm.HYDRO_RIVER_STRENGTH_MIN || n > hm.HYDRO_RIVER_STRENGTH_MAX {
+				fmt.printf("error: --river-strength needs %d..%d (got '%s')\n", hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX, val)
+				return false
+			}
+			o.river_strength = n
+		case "--river-width":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --river-width needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < hm.HYDRO_RIVER_WIDTH_MIN || n > hm.HYDRO_RIVER_WIDTH_MAX {
+				fmt.printf("error: --river-width needs %d..%d (got '%s')\n", hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX, val)
+				return false
+			}
+			o.river_width = n
+		case "--lakes":
+			o.lakes = true
+		case "--no-lakes":
+			o.lakes = false
+		case "--lake-level":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --lake-level needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < -1 {
+				fmt.printf("error: --lake-level needs >= -1 (-1 = auto percentile; got '%s')\n", val)
+				return false
+			}
+			o.lake_level = n
+		case "--lake-pct":
+			n, ok := strconv.parse_int(val)
+			if !ok {
+				fmt.printf("error: --lake-pct needs an integer (got '%s')\n", val)
+				return false
+			}
+			if n < 0 || n > 100 {
+				fmt.printf("error: --lake-pct needs 0..100 (got '%s')\n", val)
+				return false
+			}
+			o.lake_level_pct = n
 		case "--times":
 			o.times = true
 		case:
@@ -663,7 +947,7 @@ report_times :: proc(t: ^hm.Gen_Times, wall: time.Duration) {
 }
 
 // gen_params_from_opts maps CLI opts onto the pipeline params (shared by
-// run_gen and the fuzz harness so both drive the exact same path).
+// run_gen, run_crop and the fuzz harness so all drive the exact same path).
 gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 	return hm.Generate_Params{
 		hm_path = o.hm_path,
@@ -689,15 +973,32 @@ gen_params_from_opts :: proc(o: Gen_Opts) -> hm.Generate_Params {
 		flora_biome = o.theme,
 		flora_seed = hm.FLORA_SEED_GEN,
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		water_level = hm.water_level_encode(o.water_auto, o.water_pct),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
-		hillshade = o.hillshade,
-		slope_tint = o.slope_tint,
 		colour_source = o.colour_source,
 		colour_theme = o.theme,
 		colour_seed = 0, // fixed Auto-biome seed (BIOME_PAINT_SEED)
 		lod = o.lod,
 		budget = o.budget,
+		no_collide_flora = o.no_collide_flora,
+		report_json = o.report_json,
+		report_html = o.report_html,
+		report_path = o.report_path,
+		thumbnail = o.thumbnail,
+		cave_ops = o.cave_ops[:],
+		cave_auto = hm.Cave_Auto{
+			enabled = o.cave_auto,
+			count = o.cave_auto_count,
+			depth = o.cave_auto_depth,
+			seed = u64(o.cave_auto_seed),
+		},
+		rivers = o.rivers,
+		river_strength = o.river_strength,
+		river_width = o.river_width,
+		lakes = o.lakes,
+		lake_level = o.lake_level,
+		lake_level_pct = o.lake_level_pct,
 	}
 }
 
@@ -726,6 +1027,64 @@ run_gen :: proc(o: Gen_Opts) -> int {
 		report_times(&t, el)
 	}
 	return 0 if ok else 1
+}
+
+run_crop :: proc(o: Gen_Opts) -> int {
+	if o.hm_path == "" || o.cs_path == "" || o.out_path == "" ||
+		(o.colour_source == .File && o.cm_path == "") {
+		if o.colour_source == .File {
+			fmt.println("error: crop needs --hm, --cm, --cs and --out (or --colour-source biome|material to skip --cm)")
+		} else {
+			fmt.println("error: crop needs --hm, --cs and --out")
+		}
+		return 2
+	}
+	if !o.has_crop {
+		fmt.println("error: crop needs --crop X Y W H (generation cells, game orientation)")
+		return 2
+	}
+	t: hm.Gen_Times
+	p := gen_params_from_opts(o)
+	if o.times {
+		p.times = &t
+	}
+	wall := time.now()
+	res := hm.crop_compute(p, o.crop_x, o.crop_y, o.crop_w, o.crop_h)
+	defer hm.crop_result_destroy(&res)
+	el := time.since(wall)
+	if !res.ok {
+		fmt.printf("error: %s\n", res.err if len(res.err) > 0 else "cancelled")
+		return 1
+	}
+	cs, cs_ok := hm.load_colorset(o.cs_path)
+	if !cs_ok {
+		fmt.printf("error: cannot load colorset: %s\n", o.cs_path)
+		return 1
+	}
+	defer hm.colorset_destroy(&cs)
+	if !hm.write_bls_file(o.out_path, cs, hm.BLS_DESCRIPTION, res.bricks, res.brick_count) {
+		fmt.printf("error: cannot write output: %s\n", o.out_path)
+		return 1
+	}
+	fmt.printf(
+		"%d bricks (crop %d,%d %dx%d -> snapped %d,%d %dx%d of %dx%d) -> %s\n",
+		res.brick_count,
+		o.crop_x,
+		o.crop_y,
+		o.crop_w,
+		o.crop_h,
+		res.x,
+		res.y,
+		res.w,
+		res.h,
+		res.grid_w,
+		res.grid_h,
+		o.out_path,
+	)
+	if o.times {
+		report_times(&t, el)
+	}
+	return 0
 }
 
 // run_make mirrors gui procgen_apply + Generate with the override seam:
@@ -761,6 +1120,10 @@ run_make :: proc(o: Gen_Opts) -> int {
 	)
 	hm.proc_erode(hs, size, size, 5)
 	height_ref := hm.procgen_stretch_peak(hs)
+	// Make preserves the Water level option untouched: default Auto stays
+	// encoded 0 (legacy 5% percentile), explicit --water PCT stays pct+1.
+	// Sea shapes the terrain only; --save-settings already saved the actual
+	// options used in setup_opts and is not rewritten.
 	hm_img := hm.ImageRGBA{
 		width = size,
 		height = size,
@@ -802,7 +1165,8 @@ run_make :: proc(o: Gen_Opts) -> int {
 	}
 	defer delete(cm_img.rgba)
 	pt: hm.Paint_Times
-	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt, height_ref)
+	hm.biome_paint(hs2, size, size, o.theme, o.proc_seed, cm_img.rgba, nil, &pt, height_ref,
+		hm.Biome_Blend{secondary = o.theme2, width = o.blend_width})
 	el_paint := time.since(t_proc)
 	if o.cm_out != "" {
 		if !hm.save_image_png(o.cm_out, cm_img) {
@@ -837,12 +1201,29 @@ run_make :: proc(o: Gen_Opts) -> int {
 		flora_biome = o.theme,
 		flora_seed = hm.flora_seed(o.proc_seed),
 		flora_density = clamp(f32(o.flora_density) / 100, 0.01, 1),
+		water_level = hm.water_level_encode(o.water_auto, o.water_pct),
 		perceptual_colour = o.perceptual_colour,
 		colour_dither = o.colour_dither,
-		hillshade = o.hillshade,
-		slope_tint = o.slope_tint,
 		lod = o.lod,
 		budget = o.budget,
+		no_collide_flora = o.no_collide_flora,
+		report_json = o.report_json,
+		report_html = o.report_html,
+		report_path = o.report_path,
+		thumbnail = o.thumbnail,
+		cave_ops = o.cave_ops[:],
+		cave_auto = hm.Cave_Auto{
+			enabled = o.cave_auto,
+			count = o.cave_auto_count,
+			depth = o.cave_auto_depth,
+			seed = u64(o.cave_auto_seed),
+		},
+		rivers = o.rivers,
+		river_strength = o.river_strength,
+		river_width = o.river_width,
+		lakes = o.lakes,
+		lake_level = o.lake_level,
+		lake_level_pct = o.lake_level_pct,
 	}
 	if o.times {
 		p.times = &t
@@ -897,7 +1278,8 @@ run_paint :: proc(o: Gen_Opts) -> int {
 	defer delete(out.rgba)
 	wall := time.now()
 	pt: hm.Paint_Times
-	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba, nil, &pt)
+	hm.biome_paint(hs, img.width, img.height, o.theme, o.paint_seed, out.rgba, nil, &pt, 1,
+		hm.Biome_Blend{secondary = o.theme2, width = o.blend_width})
 	el_paint := time.since(wall)
 	t_png := time.now()
 	if !hm.save_image_png(o.out_path, out) {
@@ -905,11 +1287,20 @@ run_paint :: proc(o: Gen_Opts) -> int {
 		return 1
 	}
 	el_png := time.since(t_png)
+	theme_cap := hm.BIOME_TABLE[o.theme].name
+	if o.blend_width > 0 {
+		theme_cap = fmt.tprintf(
+			"%s + %s, %d%% band",
+			theme_cap,
+			hm.BIOME_TABLE[clamp(o.theme2, 0, hm.BIOME_COUNT - 1)].name,
+			o.blend_width,
+		)
+	}
 	fmt.printf(
 		"painted %dx%d (%s) -> %s in %.2fs\n",
 		img.width,
 		img.height,
-		hm.BIOME_TABLE[o.theme].name,
+		theme_cap,
 		o.out_path,
 		time.duration_seconds(el_paint) + time.duration_seconds(el_png),
 	)
@@ -961,7 +1352,8 @@ synth_colour_grid :: proc(o: Gen_Opts) -> (img: hm.ImageRGBA, ok: bool) {
 		pixel_bytes = 4,
 		rgba = make([]u8, size * size * 4),
 	}
-	hm.biome_paint(hs, size, size, o.theme, o.proc_seed, img.rgba, nil, nil, height_ref)
+	hm.biome_paint(hs, size, size, o.theme, o.proc_seed, img.rgba, nil, nil, height_ref,
+		hm.Biome_Blend{secondary = o.theme2, width = o.blend_width})
 	return img, true
 }
 
@@ -1143,6 +1535,9 @@ main :: proc() {
 		// Piece census + coverage proof for ModTer Full (see
 		// modtercheck.odin). No options: synthetic fields only.
 		os.exit(run_modtercheck())
+	case "cavecheck":
+		// Cave/tunnel/arch proofs (see cavecheck.odin). No options.
+		os.exit(run_cavecheck())
 	case "makecheck":
 		o := default_opts()
 		o.proc_size = MAKECHECK_SIZE
@@ -1154,9 +1549,44 @@ main :: proc() {
 	case "curvecheck":
 		// Height curve proofs (see curvecheck.odin). No options.
 		os.exit(run_curvecheck())
+	case "watercheck":
+		// Water level proofs (see watercheck.odin). Optional --cs colorset.
+		o := default_opts()
+		i := 0
+		for i < len(rest) {
+			a := rest[i]
+			switch a {
+			case "--cs":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --cs needs a value")
+					os.exit(2)
+				}
+				o.cs_path = rest[i+1]
+				i += 2
+			case:
+				fmt.printf("error: unknown flag '%s'\n", a)
+				os.exit(2)
+			}
+		}
+		os.exit(run_watercheck(o))
 	case "editorcheck":
 		// P3 editor tool proofs: mirror math, image stamp, terrain stamps.
 		os.exit(run_editorcheck())
+	case "addoncheck":
+		// P3 add-on dependency check + fake-root selftest (see addoncheck.odin).
+		os.exit(run_addoncheck(rest))
+	case "stampcheck":
+		// P3 stamp library proofs: persistence round-trip, paste bounds,
+		// determinism, cross-map reuse.
+		os.exit(run_stampcheck())
+	case "hydrocheck":
+		o := default_opts()
+		o.proc_size = 128
+		o.proc_seed = 1234
+		if !parse_gen_flags(rest, &o) {
+			os.exit(2)
+		}
+		os.exit(run_hydrocheck(o))
 	case "materialcheck":
 		// Auto-material rule table + synthetic-field proofs (see
 		// materialcheck.odin). Optional --cs colorset, --out showcase PNG.
@@ -1203,6 +1633,12 @@ main :: proc() {
 			os.exit(2)
 		}
 		os.exit(run_gen(o))
+	case "crop":
+		o, ok := setup_opts(rest)
+		if !ok {
+			os.exit(2)
+		}
+		os.exit(run_crop(o))
 	case "make":
 		o, ok := setup_opts(rest)
 		if !ok {
@@ -1246,6 +1682,34 @@ main :: proc() {
 					os.exit(2)
 				}
 				o.theme = t
+				i += 2
+			case "--theme2":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --theme2 needs a value")
+					os.exit(2)
+				}
+				t, ok := parse_theme(rest[i+1])
+				if !ok {
+					fmt.printf("error: unknown secondary theme '%s'\n", rest[i+1])
+					os.exit(2)
+				}
+				o.theme2 = t
+				i += 2
+			case "--blend":
+				if i + 1 >= len(rest) {
+					fmt.println("error: --blend needs a value")
+					os.exit(2)
+				}
+				n, ok := strconv.parse_int(rest[i+1])
+				if !ok {
+					fmt.println("error: --blend needs an integer")
+					os.exit(2)
+				}
+				if n < 0 || n > hm.BIOME_BLEND_MAX {
+					fmt.printf("error: --blend needs 0..%d\n", hm.BIOME_BLEND_MAX)
+					os.exit(2)
+				}
+				o.blend_width = n
 				i += 2
 			case "--seed":
 				if i + 1 >= len(rest) {

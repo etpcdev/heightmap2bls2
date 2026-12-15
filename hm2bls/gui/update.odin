@@ -154,6 +154,8 @@ update_prompt_panel :: proc(ui: ^UI, app: ^App, interactive: bool) {
 	if interactive {
 		yes := update_prompt_yes_rect(r)
 		no := update_prompt_no_rect(r)
+		tip_rect(ui, yes, "Enable the update check: ask GitHub once per launch whether a newer release exists (remembered).")
+		tip_rect(ui, no, "Keep the update check off; you can turn it on later in Help > Update.")
 		if ui.mouse_released && point_in(ui.mouse_pos, yes) {
 			update_set_mode(app, .Enabled)
 			return
@@ -239,6 +241,9 @@ update_banner :: proc(ui: ^UI, app: ^App, area: Rect) {
 	if button(ui, x_r, "x", col_field_bg, col_text) {
 		app.upd_dismissed = true
 	}
+	tip_rect(ui, open_r, "Open the release page in your browser.")
+	tip_rect(ui, copy_r, "Copy the release link to the clipboard.")
+	tip_rect(ui, x_r, "Dismiss the update notice for this session.")
 }
 
 // --- Help > Update section -------------------------------------------------

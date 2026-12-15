@@ -195,12 +195,27 @@ cs_edit_save :: proc(app: ^App) {
 // cs_edit_channel_row draws one 0..255 channel: label, slider, number box.
 // The number box stays authoritative (typed values may overshoot until the
 // buffer clamps them), the slider just follows.
+cs_edit_channel_tip :: proc(label: string) -> string {
+	switch label {
+	case "R":
+		return "Red channel 0-255: drag the slider or type a value."
+	case "G":
+		return "Green channel 0-255: drag the slider or type a value."
+	case "B":
+		return "Blue channel 0-255: drag the slider or type a value."
+	}
+	return "Channel value 0-255: drag the slider or type a value."
+}
+
 cs_edit_channel_row :: proc(ui: ^UI, id: int, r: Rect, y: int, label: string, ch: ^int) -> bool {
 	draw_label(label, r.x, y + 3, col_text_dim)
 	track := Rect{x = r.x + 20, y = y, w = r.w - 20 - 62, h = 22}
 	box := Rect{x = r.x + r.w - 58, y = y, w = 58, h = 22}
 	moved := slider_int(ui, id, track, ch, 0, 255, false)
 	typed := int_box(ui, id, box, ch, 0, 255, true)
+	ch_tip := cs_edit_channel_tip(label)
+	tip_rect(ui, Rect{x = r.x, y = y, w = r.w, h = 22}, ch_tip)
+	tip_rect(ui, box, "Number box: click to type 0-255; Up/Down steps, Enter commits, Esc cancels.")
 	return moved || typed
 }
 
@@ -280,7 +295,7 @@ colorset_edit_panel :: proc(ui: ^UI, app: ^App) {
 	// footer: status line + Close
 	rc := cs_edit_close_rect(r)
 	draw_label_fit(app.status, r.x + 14, r.y + r.h - 28, r.w - 130, col_ok if app.status_ok else col_warn)
-	if button(ui, rc, "Close (Esc)", col_field_bg, col_text) {
+	if button(ui, rc, "Close (Esc)", col_field_bg, col_text, tip = "Close the colourset editor (Esc).") {
 		cs_edit_close(app, ui)
 	}
 }
@@ -329,6 +344,9 @@ cs_edit_draw_preview :: proc(ui: ^UI, app: ^App, pr: Rect) {
 			lw := measure_slice(lbl)
 			draw_label(lbl, cell.x + (cell.w - lw) / 2, cell.y + CS_CELL_H + 1, col_white if sel else col_text_dim)
 
+			if hover {
+				tip_rect(ui, hit, fmt.tprintf("Select colourset slot %d (click, or Left/Right to cycle).", slot))
+			}
 			if ui.mouse_clicked && hover {
 				cs_edit_select(app, slot)
 			}
@@ -359,6 +377,7 @@ cs_edit_draw_editor :: proc(ui: ^UI, app: ^App, pn: Rect) {
 	c := app.cs_edit.colors[sel]
 	draw_rect(sw, rl.Color{swatch_u8(c.r), swatch_u8(c.g), swatch_u8(c.b), 255})
 	draw_rect_outline(sw, col_border)
+	tip_rect(ui, sw, "Selected slot colour preview (edit R/G/B below).")
 	r8 := clamp(app.cs_edit_rgb[0], 0, 255)
 	g8 := clamp(app.cs_edit_rgb[1], 0, 255)
 	b8 := clamp(app.cs_edit_rgb[2], 0, 255)
@@ -390,13 +409,16 @@ cs_edit_draw_editor :: proc(ui: ^UI, app: ^App, pn: Rect) {
 
 	// Prev / Next / Reset slot
 	by := cy + 56 + 30
-	if button(ui, Rect{x = pn.x, y = by, w = 66, h = 24}, "< Prev", col_field_bg, col_text) {
+	if button(ui, Rect{x = pn.x, y = by, w = 66, h = 24}, "< Prev", col_field_bg, col_text,
+		tip = "Select the previous slot (Left/Up also cycles).") {
 		cs_edit_select(app, sel - 1)
 	}
-	if button(ui, Rect{x = pn.x + 72, y = by, w = 66, h = 24}, "Next >", col_field_bg, col_text) {
+	if button(ui, Rect{x = pn.x + 72, y = by, w = 66, h = 24}, "Next >", col_field_bg, col_text,
+		tip = "Select the next slot (Right/Down also cycles).") {
 		cs_edit_select(app, sel + 1)
 	}
-	if button(ui, Rect{x = pn.x + 144, y = by, w = 96, h = 24}, "Reset slot", col_field_bg, col_text) {
+	if button(ui, Rect{x = pn.x + 144, y = by, w = 96, h = 24}, "Reset slot", col_field_bg, col_text,
+		tip = "Reset the selected slot to its generated colour.") {
 		if hm.colorset_edit_reset_slot(&app.cs_edit, sel) {
 			cs_edit_pull(app)
 			app.status = strings.clone(fmt.tprintf("slot %d reset to the generated colour", sel))
@@ -411,9 +433,11 @@ cs_edit_draw_editor :: proc(ui: ^UI, app: ^App, pn: Rect) {
 	draw_rect(Rect{x = pn.x, y = dy, w = pn.w, h = 1}, col_border)
 	draw_label("Save As: 64 colours + 5 DIV headers (69 lines)", pn.x, dy + 8, col_text_dim)
 	pbox := Rect{x = pn.x, y = dy + 30, w = pn.w - 96, h = 24}
-	_ = text_box(ui, ID_CS_EDIT_PATH, pbox, &app.cs_gen_path, &app.cs_gen_cursor)
+	_ = text_box(ui, ID_CS_EDIT_PATH, pbox, &app.cs_gen_path, &app.cs_gen_cursor,
+		tip = "Output path for Save As (used when no system file picker is available).")
 	sbtn := Rect{x = pbox.x + pbox.w + 6, y = pbox.y, w = 90, h = 24}
-	if button(ui, sbtn, "Save As...", col_go, col_white, col_go_hover) {
+	if button(ui, sbtn, "Save As...", col_go, col_white, col_go_hover,
+		tip = "Write the 64-colour colourset (69 lines) to a file via Save dialog or this path.") {
 		cs_edit_save(app)
 	}
 	draw_label("click a swatch, or Left/Right to cycle", pn.x, pbox.y + 30, col_text_dim)
@@ -422,7 +446,8 @@ cs_edit_draw_editor :: proc(ui: ^UI, app: ^App, pn: Rect) {
 	// the buffer + Reset baseline; Save As writes it like a generated one.
 	draw_rect(Rect{x = pn.x, y = pbox.y + 52, w = pn.w, h = 1}, col_border)
 	solve_y := pbox.y + 60
-	if button(ui, Rect{x = pn.x, y = solve_y, w = 156, h = 24}, "Solve from map", col_accent, col_white) {
+	if button(ui, Rect{x = pn.x, y = solve_y, w = 156, h = 24}, "Solve from map", col_accent, col_white,
+		tip = "Replace the palette with 64 k-means colours solved from the current colour grid.") {
 		if colorset_solve_to_buffer(app) {
 			cs_edit_pull(app)
 		}

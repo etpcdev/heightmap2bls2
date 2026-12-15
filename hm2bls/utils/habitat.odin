@@ -100,12 +100,46 @@ flora_water :: proc(heights: []int, w, h: int) -> Flora_Water {
 	// Flat floor at the map minimum: table on it. Plateau above it: table
 	// just under the plateau (strictly-below cells only).
 	sea := pctl == mn ? pctl : pctl - 1
+	return flora_water_at(heights, w, h, sea, span)
+}
+
+// flora_water_at wraps a resolved sea plate into a Flora_Water with the
+// shared shore band/reach (span = max-min in plates).
+flora_water_at :: proc(heights: []int, w, h, sea, span: int) -> Flora_Water {
 	return Flora_Water {
 		sea = sea,
 		band = clamp(span / FLORA_SHORE_DIV, FLORA_SHORE_BAND_MIN, FLORA_SHORE_BAND_MAX),
 		reach = clamp(min(w, h) / FLORA_SHORE_REACH_DIV, FLORA_SHORE_REACH_MIN, FLORA_SHORE_REACH_MAX),
 		valid = true,
 	}
+}
+
+// flora_water_for resolves the versioned Water level setting against a height
+// grid: Auto (0) keeps the legacy 5% percentile/plateau rule exactly; an
+// explicit percent uses that percent of the grid's height range. Shared by
+// the ecosystem gate, the live estimate and the pipeline so all agree.
+flora_water_for :: proc(heights: []int, w, h, water_level: int) -> Flora_Water {
+	ws := water_level_decode(water_level)
+	if ws.auto {
+		return flora_water(heights, w, h)
+	}
+	if w <= 0 || h <= 0 || len(heights) != w * h {
+		return {}
+	}
+	mn, mx := heights[0], heights[0]
+	for v in heights {
+		mn = min(mn, v)
+		mx = max(mx, v)
+	}
+	span := mx - mn
+	if span <= 0 {
+		return {}
+	}
+	sea, ok := water_pct_plate(heights, ws.pct)
+	if !ok {
+		return {}
+	}
+	return flora_water_at(heights, w, h, sea, span)
 }
 
 // flora_cell_terrain classifies one grid cell against the water table. Shore
@@ -159,6 +193,16 @@ Flora_Class :: enum u8 {
 	Crystal,
 	Deadwood, // logs and stumps
 	Landmark, // standing stones, graves, cairns, mounds, craters
+}
+
+// flora_class_is_tree reports the six dry-land tree classes (never allowed
+// at/below water, even by a biome allow_water rule).
+flora_class_is_tree :: proc(c: Flora_Class) -> bool {
+	#partial switch c {
+	case .Tree_Conifer, .Tree_Broadleaf, .Tree_Wet, .Tree_Dry, .Tree_Palm, .Tree_Alien:
+		return true
+	}
+	return false
 }
 
 // One class per asset kind. The table is exhaustive so a new asset2bls kind
@@ -262,6 +306,11 @@ Biome_Habitat :: struct {
 	deny:        bit_set[Flora_Class],
 	deny_alive:  bit_set[Flora_Class],
 	allow_water: bit_set[Flora_Class],
+	// Asset kinds that are underwater-only in this biome (e.g. reef coral
+	// and fan coral in Coral_Atoll): denied above water (shore/land) and
+	// allowed only on the waterbed. Kind-based because the same generator
+	// (Tentacle_Plant / Jungle_Plant) is a normal land plant in other biomes.
+	underwater_only: bit_set[a2b.Asset_Kind],
 }
 
 // Density scale for a class the biome allows on the waterbed: full, because
@@ -305,6 +354,8 @@ FLORA_BIOME := #partial [a2b.Biome]Biome_Habitat {
 	.Coral_Atoll = {
 		deny        = {.Cactus},
 		allow_water = {.Ground_Cover, .Rock}, // coral fans, shells
+		// Coral and fan coral are underwater-only: never on shore/land.
+		underwater_only = {.Tentacle_Plant, .Jungle_Plant},
 	},
 	.Jungle         = {deny = {.Cactus}},
 	.Alien_Jungle   = {deny = {.Cactus}},
@@ -342,7 +393,7 @@ Flora_Habitat :: struct {
 
 flora_habitat_init :: proc(fs_c: ^Flora_Ctx) -> Flora_Habitat {
 	return Flora_Habitat {
-		water = flora_water(fs_c.heights, fs_c.w, fs_c.h),
+		water = flora_water_for(fs_c.heights, fs_c.w, fs_c.h, fs_c.water_level),
 		c = fs_c,
 	}
 }
@@ -382,13 +433,23 @@ flora_habitat_verdict :: proc(
 	}
 	rule := (h.classes != nil ? h.classes : &FLORA_CONTEXT)[cls]
 	terrain := flora_terrain_at(h, at.x, at.y)
+	// Underwater-only kinds belong to the shipped biome table; an injected
+	// biomes table is a proof override and gets the rule-free answer. They
+	// are denied above water (shore and land) and full density below it.
+	if h.biomes == nil && kind in bh.underwater_only {
+		if terrain != .Waterbed {
+			return false, 0
+		}
+		return true, FLORA_WATER_DENSITY
+	}
 	scale := rule.land
 	switch terrain {
 	case .Waterbed:
 		scale = rule.waterbed
 		// allow_water belongs to the shipped table; an injected biomes table
-		// is a proof override and gets the rule-free answer.
-		if scale <= 0 && h.biomes == nil && cls in bh.allow_water {
+		// is a proof override and gets the rule-free answer. Tree classes are
+		// never lifted out of the water by allow_water.
+		if scale <= 0 && h.biomes == nil && cls in bh.allow_water && !flora_class_is_tree(cls) {
 			scale = FLORA_WATER_DENSITY
 		}
 	case .Shore:

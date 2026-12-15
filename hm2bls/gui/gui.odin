@@ -46,6 +46,18 @@ ID_RAMP_R   :: 50 // colour-ramp editor channel boxes
 ID_RAMP_G   :: 51
 ID_RAMP_B   :: 52
 ID_PRESET   :: 22
+ID_REPORT_PATH :: 25
+ID_WATER_MAIN :: 60 // water level slider/number on the main panel
+ID_WATER_MAKE :: 61 // ... and on the Make tab (same App state)
+// Precise-crop region fields in the 3D pane header (x/y/w/h, game cells).
+ID_CROP_X   :: 62
+ID_CROP_Y   :: 63
+ID_CROP_W   :: 64
+ID_CROP_H   :: 65
+ID_RIVER_STRENGTH :: 70
+ID_RIVER_WIDTH    :: 71
+ID_LAKE_PCT       :: 72
+ID_LAKE_LEVEL     :: 73
 
 // Two-press arm ids for destructive buttons (Arm_State, widgets.odin).
 ID_ARM_PRESET_DEL :: 30
@@ -127,13 +139,31 @@ App :: struct {
 	optimize:    bool,
 	lod:         bool, // adaptive multi-size LOD (classic presets)
 	budget:      int, // brick-budget autopilot target (0 = off)
+	no_collide_flora: bool, // flora/decor bricks emit collision 0
+	report_json: bool, // report card JSON next to save (Help > Debug)
+	report_html: bool, // report card HTML next to save (Help > Debug)
+	report_path: string, // report base path ("" = next to save; Help > Debug)
+	report_cursor: int,
+	thumbnail: bool, // auto thumbnail PNG next to save
 	write_owner: bool, // emit +-OWNER lines (off = public bricks, like real saves)
 	flora:       bool, // flora post-process (trees & rocks, asset2bls)
 	flora_density: int, // flora thinning percent 1..100
+	// Water level map setting (persisted via Settings.water_level encoding,
+	// see utils/water.odin): Auto = legacy 5% percentile sea; an explicit
+	// percent of the height range feeds the flora habitat gates, the live
+	// flora estimate and the 3D preview water plane.
+	water_auto: bool,
+	water_pct:  int,
 	perceptual_colour: bool, // CIELAB nearest colour mapping
-	colour_dither:     bool, // ordered Bayer dither
-	hillshade:         bool, // baked hillshade
-	slope_tint:        bool, // altitude/slope tint
+	colour_dither:     bool, // blue-noise threshold dither
+	// River networks + lake flooding (P3, append-only Settings fields;
+	// both toggles default off = byte-identical output).
+	rivers:         bool,
+	river_strength: int, // plates carved at channel centre 1..60
+	river_width:    int, // channel width in cells 1..9
+	lakes:          bool,
+	lake_level:     int, // water plane in plates; -1 = auto (Water level or lake_level_pct)
+	lake_level_pct: int, // auto water plane percentile 0..100
 	preset:      hm.Brick_Preset, // Default / Mini / Mini_Tall / ModTerLayered / ModTerFull
 	modter_wedges: bool, // ModTer mode: wedge caps on convex layer corners
 	modter_size: int, // ModTer Layered cell size in studs: 4/8/16/32/64
@@ -178,6 +208,7 @@ App :: struct {
 	pv_has_raw:   bool,
 	pv_show_raw:  bool, // Raw toggle: pre-mapping colours in the 3D view
 	pv_show_pal:  bool, // palette overlay in the 3D viewport corner
+	pv_show_water: bool, // Water toggle: translucent water plane at the water level (view-only)
 	cs_pal:       hm.Colorset_Grouped, // DIV columns for the overlay
 	cs_pal_key:   string, // cs_path the overlay was built from
 	pal_used:     int, // distinct slots hit by the live mapping
@@ -189,6 +220,13 @@ App :: struct {
 	pv_span:      f32, // max horizontal world extent (drives custom far plane)
 	pv_cam_set:   bool,
 	pv_shade:     bool, // face shading in the 3D pane (depth cue on white maps)
+	// Precise crop preview (session-local view mode; see utils/crop.odin):
+	// region coords are generation-grid cells (game orientation).
+	pv_crop:      bool,
+	pv_crop_x:    int,
+	pv_crop_y:    int,
+	pv_crop_w:    int,
+	pv_crop_h:    int,
 	pv_hint:      string, // shown in the 3D pane when no model is up
 	font:         rl.Font, // system monospace (see font.odin; ok=false = default)
 	font_ok:      bool,
@@ -197,6 +235,8 @@ App :: struct {
 	stat_text:    string, // live "h min-max · mean · steep %" terrain stats
 	size_text:    string, // actual "name · X MiB" after Generate
 
+	// labelled undo timeline (see undo_timeline.odin)
+	history:        History,
 	// paint editor (heightmap strokes; see paint.odin)
 	paint_open:     bool, // editor column docked (window widened to fit it)
 	paint_mode:     Paint_Mode, // Raise / Lower / Smudge / Noise / Flat
@@ -214,10 +254,8 @@ App :: struct {
 	paint_last_ok:  bool,
 	paint_seq:      int, // stroke+undo count; >0 = edited grid feeds Generate/preview
 	edited:         bool,
-	paint_undo:     [dynamic][]u8, // stroke snapshots (heap clones)
-	paint_redo:     [dynamic][]u8,
-	paint_undo_h:   [dynamic][]u16, // paired h16 snapshots (nil entry = no h16)
-	paint_redo_h:   [dynamic][]u16,
+	paint_undo:     [dynamic]^History_Snap, // refcounted height snapshots (rgba + paired h16)
+	paint_redo:     [dynamic]^History_Snap,
 	// P3 editor tools (mirror / image brush / terrain stamps; primitives
 	// live in utils/mirror.odin, utils/image_brush.odin,
 	// utils/stamp_shapes.odin; see gui/paint_mirror.odin + paint_tools.odin)
@@ -242,30 +280,70 @@ App :: struct {
 	gen_colour:     hm.Colour_Source,
 	biome_mode:     Biome_Mode, // Scatter (patchy) or Solid (base coat)
 	biome_idx:      int, // selected biome table index
+	biome_sec:      int, // secondary theme index for transition blending
+	biome_blend:    int, // blend band width percent (0 = off)
 	cm_painting:    bool, // colour stroke in progress
 	cm_last_x:      int,
 	cm_last_y:      int,
 	cm_last_ok:     bool,
 	cm_seq:         int, // colour strokes; >0 = edited colours feed Generate/preview
 	cm_edited:      bool,
-	cm_undo:        [dynamic][]u8,
-	cm_redo:        [dynamic][]u8,
+	cm_undo:        [dynamic]^History_Snap, // refcounted colour-grid snapshots
+	cm_redo:        [dynamic]^History_Snap,
 	// generated biome layer (auto-biome / Make tab): single-level undo
 	// (regenerations, not strokes), feeds Generate/preview when selected.
 	bm_img:         hm.ImageRGBA,
 	bm_tex:         rl.Texture2D,
 	bm_loaded:      string, // provenance caption ("auto-biome (...)", "make (seed N)")
-	bm_backup:      []u8, // previous generation (heap clone, nil when none)
-	bm_has_backup:  bool,
+	bm_backup:      ^History_Snap, // previous generation (refcounted snapshot, nil when none)
 	bm_seq:         int,
 	bm_edited:      bool,
 	bm_busy:        bool, // paint worker running; GUI stays interactive
 	bm_job:         ^Biome_Job, // worker input/output (owned until finish)
 	bm_thread:      ^thread.Thread, // live paint worker (nil when idle)
 
+	// ModTer Full cave layer (see gui/caves.odin + utils/caves.odin):
+	// one regular tube brush (3D control points), auto caves, 3D editor.
+	cave_on:          bool,
+	cave_auto:        bool,
+	cave_auto_count:  int,
+	cave_auto_depth:  int,
+	cave_auto_seed:   int,
+	cave_pts:         [dynamic]hm.Cave_Point,
+	cave_undo:        [dynamic][]hm.Cave_Point,
+	cave_redo:        [dynamic][]hm.Cave_Point,
+	cave_sel:         int,
+	cave_radius:      int, // studs
+	cave_clear:       int, // plates
+	cave_seq:         int,
+	cave_drag_active: bool,
+	cave_drag_idx:    int,
+	cave_drag_mode:   Cave_Drag_Mode,
+	cave_drag_base:   []hm.Cave_Point,
+	cave_cam_target:  rl.Vector3,
+	cave_cam_yaw:     f32,
+	cave_cam_pitch:   f32,
+	cave_cam_dist:    f32,
+	cave_cam_set:     bool,
+
 	// selection tools (image editing; see select.odin for the contract)
 	sel_h:          Selection, // Height-tab selection + float state
 	sel_c:          Selection, // Colour-tab selection (active source grid)
+
+	// stamp library (utils/stamp_library.odin; gui/stamp_library.odin)
+	stamp_open:        bool, // library modal visible
+	stamp_names:       [dynamic]string, // cached stamp stems (owned)
+	stamp_sel:         int, // selected list row
+	stamp_list_scroll: f32, // list scroll offset (px)
+	stamp_sel_stamp:   hm.Stamp, // loaded selected stamp (preview/details)
+	stamp_has_sel:     bool,
+	stamp_name_buf:    string, // shared name box (save + rename, owned)
+	stamp_name_cursor: int,
+	stamp_preview_tex: rl.Texture2D,
+	stamp_preview_key: string, // stamp name the preview texture belongs to (owned)
+	stamp_place_on:    bool, // anchor-placement mode active
+	stamp_place:       hm.Stamp, // loaded stamp armed for placement (owned)
+	stamp_place_name:  string, // name of the armed stamp (owned)
 
 	// canvas view state (session-local zoom/pan + height overlay; see
 	// canvas.odin). Deliberately never persisted: zoom is a per-session
@@ -287,6 +365,7 @@ App :: struct {
 	proc_sea:     int, // water table 0..100 (50 neutral, 100 flooded)
 	proc_mask:    hm.Proc_Mask, // continental mask preset (default None/off)
 	biome_menu_open: bool, // Make-tab theme dropdown expanded (drawn last)
+	biome_menu_sec:  bool, // theme menu targets the secondary (blend) theme
 	biome_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 	folio_open:      [3]bool, // Colour-tab biome folders expanded (Natural/Exotic/Worlds)
 	folio_scroll:    f32, // Colour-tab folder list scroll offset (px)
@@ -300,6 +379,10 @@ App :: struct {
 	preset_menu_open: bool, // dropdown list expanded (drawn last = on top)
 	preset_btn_rect:  Rect, // dropdown button rect (anchors the menu)
 	preset_sel:       int, // keyboard-highlighted menu row (arrows + Enter)
+
+	// Add-on dependency check cache (see gui/addons.odin + utils/addons.odin)
+	addon:     hm.Addon_Report, // Blockland root/Add-Ons scan for the current preset
+	addon_key: string, // preset|cs_path|out_path the report was built for (owned)
 
 	// QOL bundle (see help.odin + generate.odin)
 	help_open:   bool, // Help panel visible (F1 / footer button)
@@ -413,7 +496,12 @@ new_app :: proc() -> App {
 		proc_mask = .None,
 		folio_open = {true, true, true},
 		pv_shade = true,
+		pv_crop_w = 64,
+		pv_crop_h = 64,
 		pv_show_pal = true,
+		pv_show_water = false,
+		water_auto = true,
+		water_pct = hm.WATER_AUTO_DISPLAY_PCT,
 		pal_dom = {-1, -1, -1},
 		pv_yaw = -0.8,
 		pv_pitch = 0.65,
@@ -425,6 +513,16 @@ new_app :: proc() -> App {
 		height_curve = hm.height_curve_default(),
 		curve_edit = hm.height_curve_default(),
 		curve_sel = 2,
+		cave_sel = -1,
+		cave_radius = 8,
+		cave_clear = 30,
+		cave_auto_count = hm.CAVE_AUTO_COUNT_DEF,
+		cave_auto_depth = hm.CAVE_AUTO_DEPTH_DEF,
+		cave_auto_seed = hm.CAVE_AUTO_SEED_DEF,
+		cave_cam_yaw = -0.8,
+		cave_cam_pitch = 0.62,
+		cave_cam_dist = 200,
+		history = new_history(),
 	}
 	apply_factory_defaults(&app)
 	// One-time import of presets saved next to the binary by older builds.
@@ -445,6 +543,8 @@ new_app :: proc() -> App {
 		app.update_open = true
 	}
 	preset_refresh_list(&app)
+	app.stamp_name_buf = strings.clone("stamp")
+	app.stamp_name_cursor = len(app.stamp_name_buf)
 	return app
 }
 
@@ -463,19 +563,40 @@ apply_factory_defaults :: proc(app: ^App) {
 	app.optimize = false
 	app.lod = false
 	app.budget = 0
+	app.no_collide_flora = false
+	app.report_json = false
+	app.report_html = false
+	app.thumbnail = false
 	app.write_owner = false
 	app.flora = false
 	app.flora_density = 100
+	app.water_auto = true
+	app.water_pct = hm.WATER_AUTO_DISPLAY_PCT
 	app.perceptual_colour = false
 	app.colour_dither = false
-	app.hillshade = false
-	app.slope_tint = false
+	app.rivers = false
+	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT
+	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT
+	app.lakes = false
+	app.lake_level = hm.HYDRO_LAKE_LEVEL_AUTO
+	app.lake_level_pct = hm.HYDRO_LAKE_PCT_DEFAULT
 	app.preset = .Default
 	app.modter_wedges = true
 	app.modter_size = 8
 	app.modter_gran = 4
 	app.modter_smooth = 0
+	app.cave_on = false
+	app.cave_auto = false
+	app.cave_auto_count = hm.CAVE_AUTO_COUNT_DEF
+	app.cave_auto_depth = hm.CAVE_AUTO_DEPTH_DEF
+	app.cave_auto_seed = hm.CAVE_AUTO_SEED_DEF
+	app.cave_radius = 8
+	app.cave_clear = 30
+	app.cave_sel = -1
+	app.cave_cam_set = false
 	app.height_curve = hm.height_curve_default()
+	app.biome_sec = 0
+	app.biome_blend = 0
 	app.pv_shade = true
 	app.proc_mask = .None
 	app.proc_age = 0
@@ -485,6 +606,8 @@ apply_factory_defaults :: proc(app: ^App) {
 	// deleting a string literal would free static memory (crashed once).
 	app.print_name = strings.clone("Letters/-space")
 	app.print_cursor = len(app.print_name)
+	app.report_path = "" // blank = derive next to the save
+	app.report_cursor = 0
 	app.hm_path = res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png")
 	app.cm_path = res_path(app.base_dir, "hm2bls", "resources", "white1024.png")
 	app.cs_path = res_path(app.base_dir, "hm2bls", "resources", "colorset_default.txt")
@@ -509,11 +632,15 @@ settings_free_strings :: proc(app: ^App) {
 	if len(app.print_name) > 0 {
 		delete(app.print_name)
 	}
+	if len(app.report_path) > 0 {
+		delete(app.report_path)
+	}
 	app.hm_path = ""
 	app.cm_path = ""
 	app.cs_path = ""
 	app.out_path = ""
 	app.print_name = ""
+	app.report_path = ""
 }
 
 // app_to_settings snapshots the persisted settings (no clones: marshal
@@ -535,6 +662,11 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		optimize = app.optimize,
 		lod = app.lod,
 		budget = app.budget,
+		no_collide_flora = app.no_collide_flora,
+		report_json = app.report_json,
+		report_html = app.report_html,
+		report_path = app.report_path,
+		thumbnail = app.thumbnail,
 		write_owner = app.write_owner,
 		preset = int(app.preset),
 		modter_wedges = app.modter_wedges,
@@ -545,16 +677,23 @@ app_to_settings :: proc(app: ^App) -> hm.Settings {
 		pv_shade = app.pv_shade,
 		flora = app.flora,
 		flora_density = app.flora_density,
+		water_level = hm.water_level_encode(app.water_auto, app.water_pct),
 		proc_mask = int(app.proc_mask),
 		proc_age = clamp(app.proc_age, 0, hm.PROC_FLOW_AGE_MAX),
 		perceptual_colour = app.perceptual_colour,
 		colour_dither = app.colour_dither,
-		hillshade = app.hillshade,
-		slope_tint = app.slope_tint,
 		last_out_ns = app.gen_wrote_ns,
 		height_curve = app.height_curve,
 		colour_source = int(app.gen_colour),
 		update_check = int(app.update_mode),
+		biome_sec = app.biome_sec,
+		biome_blend = app.biome_blend,
+		rivers = app.rivers,
+		river_strength = app.river_strength,
+		river_width = app.river_width,
+		lakes = app.lakes,
+		lake_level = app.lake_level,
+		lake_level_pct = app.lake_level_pct,
 	}
 }
 
@@ -601,17 +740,30 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.optimize = s.optimize
 	app.lod = s.lod
 	app.budget = max(s.budget, 0)
+	app.no_collide_flora = s.no_collide_flora
+	app.report_json = s.report_json
+	app.report_html = s.report_html
+	app.report_path = strings.clone(s.report_path)
+	app.report_cursor = len(app.report_path)
+	app.thumbnail = s.thumbnail
 	app.write_owner = s.write_owner
 	app.flora = s.flora
 	app.perceptual_colour = s.perceptual_colour
 	app.colour_dither = s.colour_dither
-	app.hillshade = s.hillshade
-	app.slope_tint = s.slope_tint
+	app.rivers = s.rivers
+	app.river_strength = hm.HYDRO_RIVER_STRENGTH_DEFAULT if s.river_strength <= 0 else clamp(s.river_strength, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX)
+	app.river_width = hm.HYDRO_RIVER_WIDTH_DEFAULT if s.river_width <= 0 else clamp(s.river_width, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX)
+	app.lakes = s.lakes
+	app.lake_level = s.lake_level if (s.lakes && s.lake_level >= 0) else hm.HYDRO_LAKE_LEVEL_AUTO
+	app.lake_level_pct = s.lake_level_pct if (s.lake_level_pct >= 0 && s.lake_level_pct <= 100) else hm.HYDRO_LAKE_PCT_DEFAULT
 	if s.flora_density >= 1 && s.flora_density <= 100 {
 		app.flora_density = s.flora_density
 	} else {
 		app.flora_density = 100
 	}
+	wl := hm.water_level_decode(s.water_level)
+	app.water_auto = wl.auto
+	app.water_pct = wl.pct
 	if s.preset >= 0 && s.preset <= 4 {
 		app.preset = hm.Brick_Preset(s.preset)
 	}
@@ -620,6 +772,12 @@ apply_settings :: proc(app: ^App, s: hm.Settings) {
 	app.modter_gran = hm.modter_gran_valid(s.modter_gran)
 	app.modter_smooth = hm.modter_smooth_valid(s.modter_smooth)
 	app.height_curve = hm.height_curve_normalized(s.height_curve)
+	if s.biome_sec >= 0 && s.biome_sec < hm.BIOME_COUNT {
+		app.biome_sec = s.biome_sec
+	} else {
+		app.biome_sec = 0
+	}
+	app.biome_blend = clamp(s.biome_blend, 0, hm.BIOME_BLEND_MAX)
 	app.print_name = strings.clone(s.print_name)
 	app.print_cursor = len(app.print_name)
 	app.pv_shade = s.pv_shade
@@ -917,20 +1075,10 @@ app_free :: proc(app: ^App) {
 	hm.preview_free(&app.pv)
 	curve_modal_abort(app)
 	paint_clear(app)
+	cave_free(app)
+	history_destroy(app)
 	delete(app.paint_undo)
 	delete(app.paint_redo)
-	for s in app.paint_undo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	delete(app.paint_undo_h)
-	for s in app.paint_redo_h {
-		if s != nil {
-			delete(s)
-		}
-	}
-	delete(app.paint_redo_h)
 	delete(app.cm_undo)
 	delete(app.cm_redo)
 	delete(app.preset_name)
@@ -946,6 +1094,10 @@ app_free :: proc(app: ^App) {
 	}
 	delete(app.ow_path)
 	delete(app.gen_wrote_path)
+	hm.addon_report_destroy(&app.addon)
+	if len(app.addon_key) > 0 {
+		delete(app.addon_key)
+	}
 	// P3 editor tool state: brush image + typed path.
 	if app.img_brush_img.rgba != nil {
 		delete(app.img_brush_img.rgba)
@@ -958,6 +1110,8 @@ app_free :: proc(app: ^App) {
 		delete(app.img_brush_path)
 		app.img_brush_path = ""
 	}
+	// stamp library state + texture (gui/stamp_library.odin).
+	stamp_app_free(app)
 	// textures own their pixel data via LoadTextureFromImage, && the stb
 	// image buffers are no longer needed once the textures are gone
 }
@@ -1053,8 +1207,12 @@ refresh_previews :: proc(app: ^App) {
 				}
 				app.hm_img = {}
 			}
-			load_texture(app, 0, app.hm_path)
-			app.hm_loaded = app.hm_path
+			if load_texture(app, 0, app.hm_path) {
+				app.hm_loaded = app.hm_path
+				history_seed_initial(app, fmt.tprintf("Load heightmap %s", filepath.base(app.hm_path)))
+			} else {
+				app.hm_loaded = app.hm_path
+			}
 		}
 	}
 	if app.cm_path != app.cm_loaded {
@@ -1077,8 +1235,12 @@ refresh_previews :: proc(app: ^App) {
 				delete(app.cm_img.rgba)
 				app.cm_img = {}
 			}
-			load_texture(app, 1, app.cm_path)
-			app.cm_loaded = app.cm_path
+			if load_texture(app, 1, app.cm_path) {
+				app.cm_loaded = app.cm_path
+				history_seed_initial(app, fmt.tprintf("Load colormap %s", filepath.base(app.cm_path)))
+			} else {
+				app.cm_loaded = app.cm_path
+			}
 		}
 	}
 	// Palette overlay follows the colorset (stamped even on failure so a
@@ -1106,11 +1268,13 @@ frame :: proc(app: ^App) {
 	// publish the frame font for every draw/measure helper below
 	ui_use_font(app.font, app.font_ok)
 	steal_focus(&ui)
+	tip_begin()
 
 	screen_w := int(rl.GetScreenWidth())
 	screen_h := int(rl.GetScreenHeight())
 
 	refresh_previews(app)
+	addon_refresh(app)
 	gen_poll(app)
 	update_poll(app)
 	// Destructive buttons: a click anywhere else disarms the pending press.
@@ -1137,6 +1301,11 @@ frame :: proc(app: ^App) {
 	if curve_pass {
 		curve_modal_capture(&ui)
 	}
+	// Stamp library modal (gui/stamp_library.odin): same capture contract.
+	stamp_pass := app.stamp_open
+	if stamp_pass {
+		stamp_modal_capture(&ui)
+	}
 
 	// First-boot update consent modal: same two-pass contract as Help and
 	// the highest priority input owner (it only exists before any answer).
@@ -1150,8 +1319,13 @@ frame :: proc(app: ^App) {
 	// Help panel (F1 or the footer button): its input pass runs before any
 	// panel widget so the modal swallows this frame's mouse edges; the
 	// visuals draw last, on top of everything (see the end of frame).
-	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open {
+	if rl.IsKeyPressed(rl.KeyboardKey.F1) && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open {
+		was_open := app.help_open
 		app.help_open = !app.help_open
+		if was_open && app.ui_focus == ID_REPORT_PATH {
+			ui.focus = 0
+			app.ui_focus = 0
+		}
 	}
 	if app.help_open {
 		help_panel(&ui, app, true)
@@ -1160,7 +1334,33 @@ frame :: proc(app: ^App) {
 		ui.mouse_down = false
 	}
 	// The modal owns the keyboard too: widgets keep drawing, keys don't land.
-	ui.modal = app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.update_open
+	modal_now := app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.stamp_open || app.update_open
+	ui.modal = modal_now
+
+	// Popup menus (preset dropdown, Make theme grid) own the mouse while
+	// open: capture the frame's edges, swallow them for every panel behind,
+	// and hand inside presses to the menu's draw pass at the end. An outside
+	// press closes the menu and latches so its release is swallowed too
+	// (widgets activate on release — without the latch a click outside
+	// activated the control behind the menu).
+	preset_was_open := app.preset_menu_open
+	biome_was_open := app.biome_menu_open
+	menu_was_open := preset_was_open || biome_was_open
+	_popup_capture = {}
+	if !modal_now && menu_was_open {
+		mr := preset_menu_rect(app) if preset_was_open else biome_menu_rect(app)
+		decision := popup_capture_frame(&ui, true, mr)
+		if decision == .Close_Outside {
+			app.preset_menu_open = false
+			app.biome_menu_open = false
+		}
+	} else if !modal_now && _popup_eat_release {
+		// Menu already closed on the press frame: eat the matching release.
+		_ = popup_capture_frame(&ui, false, Rect{})
+	}
+	// Background tooltips are suppressed while a modal or menu owns input.
+	ui.tip_blocked = modal_now || menu_was_open ||
+		app.preset_menu_open || app.biome_menu_open
 
 	// Esc closes the topmost thing: update consent, Help, the colourset /
 	// ramp / curve editors, a focused text/number box, dropdown, else editor.
@@ -1170,7 +1370,19 @@ frame :: proc(app: ^App) {
 			// The modal's input pass already turned this into "No thanks";
 			// never fall through to closing the paint editor as well.
 		} else if app.help_open {
-			app.help_open = false
+			// A focused Debug report-path box eats the first Esc (the Help
+			// interactive pass already unfocused it); with nothing focused
+			// the modal closes.
+			if app.help_sel == int(Help_Section.Debug) && app.ui_focus == ID_REPORT_PATH {
+				ui.focus = 0
+				app.ui_focus = 0
+			} else {
+				app.help_open = false
+				if app.ui_focus == ID_REPORT_PATH {
+					ui.focus = 0
+					app.ui_focus = 0
+				}
+			}
 		} else if app.cs_edit_open {
 			// A focused box eats the first Esc (restores its value);
 			// with nothing focused the modal closes.
@@ -1188,6 +1400,10 @@ frame :: proc(app: ^App) {
 				app.ui_focus = 0
 				num_cancel_session()
 			}
+		} else if app.stamp_open {
+			if app.ui_focus == 0 {
+				stamp_modal_close(app, &ui)
+			}
 		} else if app.ui_focus != 0 {
 			// consumed by the focused box
 		} else if app.preset_menu_open {
@@ -1203,7 +1419,7 @@ frame :: proc(app: ^App) {
 	// reach text boxes (GetCharPressed yields nothing for them). The Help
 	// modal owns the keyboard while it is up.
 	ctrl_key := rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)
-	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open {
+	if ctrl_key && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open {
 		if rl.IsKeyPressed(rl.KeyboardKey.G) {
 			generate_bls(app)
 		} else if rl.IsKeyPressed(rl.KeyboardKey.O) {
@@ -1217,29 +1433,43 @@ frame :: proc(app: ^App) {
 	// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo paint strokes while
 	// the editor is open. Text boxes never see these (GetCharPressed
 	// yields nothing for control combos).
-	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
-		// Undo targets the active tab's layer (Height/Make/Flora = heights;
-		// Colour = file stack or biome backup by source).
-		undo_op := paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
-		redo_op := paint_redo_op if app.paint_target != .Colour else biome_redo_op
+	if app.paint_open && !app.help_open && !app.cs_edit_open && !app.ramp_open && !app.curve_open && !app.stamp_open && !app.update_open && (rl.IsKeyDown(rl.KeyboardKey.LEFT_CONTROL) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_CONTROL)) {
+		// Undo targets the active tab's layer (Height/Make/Flora/History =
+		// heights; Colour = file stack or biome backup by source; Caves =
+		// cave ops), except that an immediate jump undo/redo owns the first
+		// press on any tab.
+		undo_op := cave_undo_op if app.paint_target == .Caves else paint_undo_op if app.paint_target != .Colour else bm_undo_op if app.colour_source == .Biome else biome_undo_op
+		redo_op := cave_redo_op if app.paint_target == .Caves else paint_redo_op if app.paint_target != .Colour else biome_redo_op
 		if rl.IsKeyPressed(rl.KeyboardKey.Z) {
 			shift := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
-			if app.bm_busy && app.paint_target == .Colour && app.colour_source == .Biome && !shift {
+			if app.bm_busy && app.paint_target == .Colour && app.colour_source == .Biome && !shift && len(app.history.jump_undo) == 0 {
 				app.status = "biome paint running (Cancel first)"
 				app.status_ok = false
 			} else if shift {
-				if !redo_op(app) {
+				if len(app.history.jump_redo) > 0 {
+					if !history_jump_redo(app) {
+						app.status = "nothing to redo"
+						app.status_ok = false
+					}
+				} else if !redo_op(app) {
 					app.status = "nothing to redo"
 					app.status_ok = false
 				}
 			} else {
-				if !undo_op(app) {
+				if len(app.history.jump_undo) > 0 {
+					history_jump_undo(app)
+				} else if !undo_op(app) {
 					app.status = "nothing to undo"
 					app.status_ok = false
 				}
 			}
 		} else if rl.IsKeyPressed(rl.KeyboardKey.Y) {
-			if !redo_op(app) {
+			if len(app.history.jump_redo) > 0 {
+				if !history_jump_redo(app) {
+					app.status = "nothing to redo"
+					app.status_ok = false
+				}
+			} else if !redo_op(app) {
 				app.status = "nothing to redo"
 				app.status_ok = false
 			}
@@ -1274,9 +1504,13 @@ frame :: proc(app: ^App) {
 	// --- file rows (pitch 46: 24px box + 18px label + breathing room) ------
 	row := Rect{x = panel.x + 16, w = panel.w - 32, h = 24}
 	row.y = 72 - int(app.panel_scroll)
-	file_row(&ui, app, "Heightmap (Ctrl+O)", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset)
+	file_row(&ui, app, "Heightmap (Ctrl+O)", &app.hm_path, &app.hm_cursor, ID_HM_PATH, row, false, "Select heightmap", false, .Colorset,
+		box_tip = "Heightmap image (greyscale); R channel = height. Type a path or browse (Ctrl+O).",
+		browse_tip = "Browse for a heightmap image (Ctrl+O).")
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset)
+	file_row(&ui, app, "Colormap", &app.cm_path, &app.cm_cursor, ID_CM_PATH, row, false, "Select colourmap", false, .Colorset,
+		box_tip = "Terrain colour image (RGB). Used when Colour source (Generate) is File.",
+		browse_tip = "Browse for a colourmap image.")
 	row.y += ROW_LABEL_BOX
 	// Generate colour source: File keeps using the colour grid above (or the
 	// editor's Biome layer when that canvas is selected); the two auto modes
@@ -1284,6 +1518,11 @@ frame :: proc(app: ^App) {
 	// file is needed. Persisted as Settings.colour_source.
 	draw_label("Colour source (Generate)", row.x, row.y - 18, col_text_dim)
 	cs_names := [3]string{"File", "Auto-biome", "Auto-material"}
+	cs_tips := [3]string{
+		"Use the loaded/painted colour grid (colormap, or the editor's Biome layer when selected).",
+		"Synthesise colours from heights using the selected theme palette; no colormap file needed.",
+		"Synthesise colours from heights using theme-free material rules; no colormap file needed.",
+	}
 	cs_btn_w := (row.w - 8) / 3
 	for i in 0 ..< 3 {
 		b := Rect{x = row.x + i * (cs_btn_w + 4), y = row.y, w = cs_btn_w, h = 24}
@@ -1293,7 +1532,7 @@ frame :: proc(app: ^App) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(&ui, b, cs_names[i], bg, fg) {
+		if button(&ui, b, cs_names[i], bg, fg, tip = cs_tips[i]) {
 			app.gen_colour = hm.Colour_Source(i)
 		}
 	}
@@ -1313,9 +1552,15 @@ frame :: proc(app: ^App) {
 		draw_label_fit(caption, row.x, row.y, row.w, col_text_dim)
 		row.y += 16 + 6 + 18
 	}
-	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset or save (.bls)", true, .Colorset)
+	file_row(&ui, app, "Colorset", &app.cs_path, &app.cs_cursor, ID_CS_PATH, row, false, "Select colourset or save (.bls)", true, .Colorset,
+		box_tip = "Blockland colourset palette (up to 64 colours), or a .bls to read its embedded palette.",
+		browse_tip = "Browse for a colourset .txt or .bls file.",
+		root_tip = "Pick the Blockland folder to fill config/server/colorSet.txt.")
 	row.y += ROW_LABEL_BOX
-	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves)
+	file_row(&ui, app, "Output", &app.out_path, &app.out_cursor, ID_OUT_PATH, row, true, "Select output .bls", true, .Saves,
+		box_tip = "Output .bls save path written by Generate (Ctrl+G).",
+		browse_tip = "Browse for the output .bls save path.",
+		root_tip = "Pick the Blockland folder to fill saves/map.bls.")
 	// First-run / recovery hint: a fresh install with a moved binary or a
 	// relocated Blockland folder gets a "where to point" line instead of
 	// only red status text after a failed Generate.
@@ -1333,11 +1578,19 @@ frame :: proc(app: ^App) {
 	// track is only a display range, and the pipeline guards (MAX_PIXELS,
 	// MAX_BRICKS) name the fix when a value is genuinely too big. Step below
 	// stays clamped to its track.
-	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false)
+	slider_num_row(&ui, "Width (blocks, Auto = native)", &app.target_w, &last_manual_w, ID_W, row, SLIDER_W_MIN, SLIDER_W_MAX, true, false,
+		tip = "Bricks across the ground plane (width). 0/Auto keeps the heightmap's native width.",
+		auto_tip = "Auto: keep the heightmap's native width.")
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false)
+	slider_num_row(&ui, "Length (blocks, Auto = native)", &app.target_l, &last_manual_l, ID_L, row, SLIDER_L_MIN, SLIDER_L_MAX, true, false,
+		tip = "Bricks across the ground plane (length). 0/Auto keeps the heightmap's native height.",
+		auto_tip = "Auto: keep the heightmap's native length.")
 	row.y += ROW_LABEL_BOX
-	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false)
+	slider_num_row(&ui, "Max height (plates, Auto = no rescale)", &app.max_z, &last_manual_z, ID_Z, row, SLIDER_Z_MIN, SLIDER_Z_MAX, true, false,
+		tip = "Rescale heights to span this many plates. 0/Auto = no rescale.",
+		auto_tip = "Auto: keep the original height range (no rescale).")
+	row.y += ROW_LABEL_BOX
+	water_level_row(&ui, app, ID_WATER_MAIN, row)
 	row.y += ROW_LABEL_BOX
 	if is_modter {
 		if is_full {
@@ -1360,11 +1613,13 @@ frame :: proc(app: ^App) {
 		row.y += ROW_INFO_LABEL
 	} else {
 		step_manual := 0 // Step has no Auto state; slider min is 1
-		slider_num_row(&ui, "Step (plates)", &app.step, &step_manual, ID_STEP, row, SLIDER_STEP_MIN, SLIDER_STEP_MAX, false)
+		slider_num_row(&ui, "Step (plates)", &app.step, &step_manual, ID_STEP, row, SLIDER_STEP_MIN, SLIDER_STEP_MAX, false,
+			tip = "Round heights to multiples of N plates (1 = plate precision, 3 = brick-aligned).")
 		row.y += ROW_LABEL_BOX
 	}
 	row.y += ROW_LABEL_BOX
-	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row)
+	num_row(&ui, "Owner BL_ID", &app.bl_id, ID_BLID, row,
+		tip = "Blockland BL_ID stamped into +-OWNER lines when Ownership is on.")
 
 	// --- toggles -------------------------------------------------------------
 	row.y += ROW_BOX_NEXT
@@ -1376,6 +1631,13 @@ frame :: proc(app: ^App) {
 		size_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 		size_btn_w := (size_row.w - 16) / 5
 		sizes := hm.ModTer_Sizes
+		size_tips := [5]string{
+			"4 studs: finest ModTer cell (4x4 cube / Full base cell).",
+			"8 studs: ModTer cell size.",
+			"16 studs: ModTer cell size.",
+			"32 studs: ModTer cell size.",
+			"64 studs: coarsest ModTer cell size.",
+		}
 		for i in 0 ..< 5 {
 			v := sizes[i]
 			b := Rect{x = size_row.x + i * (size_btn_w + 4), y = size_row.y, w = size_btn_w, h = size_row.h}
@@ -1386,7 +1648,7 @@ frame :: proc(app: ^App) {
 				bg = col_accent
 				fg = col_white
 			}
-			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg) {
+			if button(&ui, b, fmt.tprintf("%dx", v), bg, fg, tip = size_tips[i]) {
 				if is_full {
 					app.modter_gran = v
 				} else {
@@ -1413,40 +1675,76 @@ frame :: proc(app: ^App) {
 				0,
 				hm.MODTER_SMOOTH_MAX,
 				false,
+				tip = "Box-average passes over the ModTer Full cell surface before quantisation (0 = off).",
 			)
 			row.y += 24 + 6
 		} else {
-			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges)
+			checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Wedges (smooth layer corners)", &app.modter_wedges,
+				tip = "Add wedge caps on convex ModTer Layered layer corners.")
 			row.y += ROW_CHECK
 		}
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill,
+			tip = "Stack extra towers under steep drops so cliff walls stay solid.")
 		row.y += ROW_CHECK
 		// Print texture on every ModTer brick (default blank). Free text
 		// so future per-biome prints need no new plumbing.
 		draw_label("Print (blank = Letters/-space)", row.x, row.y, col_text_dim)
 		row.y += 18
 		print_box := Rect{x = row.x, y = row.y, w = row.w, h = 24}
-		_ = text_box(&ui, ID_PRINT, print_box, &app.print_name, &app.print_cursor)
+		_ = text_box(&ui, ID_PRINT, print_box, &app.print_name, &app.print_cursor,
+			tip = "Print texture name on every ModTer brick; blank/Letters/-space = no print.")
+		tip_rect(&ui, Rect{x = row.x, y = row.y - 18, w = row.w, h = 18}, "Print texture name on every ModTer brick; blank/Letters/-space = no print.")
 		row.y += ROW_BOX_NEXT
 	} else {
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ground (min height on the floor)", &app.ground,
+			tip = "Subtract the minimum height so the lowest column sits at plate 0.")
 		row.y += ROW_CHECK
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Gap fill (fill steep vertical gaps)", &app.gapfill,
+			tip = "Stack extra towers under steep drops so cliff walls stay solid.")
 		row.y += ROW_CHECK
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Optimise (merge uniform areas)", &app.optimize,
+			tip = "Merge uniform areas into the larger brick (matches the brick footprint).")
 		row.y += ROW_CHECK
-		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "LOD (adaptive large bricks)", &app.lod)
+		checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "LOD (adaptive large bricks)", &app.lod,
+			tip = "Adaptive multi-size bricks: large bricks on uniform ground, small ones on detail.")
 	}
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Ownership (+-OWNER per brick)", &app.write_owner,
+		tip = "Write a +-OWNER <BL_ID> extra line after each brick (off = public bricks).")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Perceptual colour (CIELAB nearest)", &app.perceptual_colour)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Perceptual colour (CIELAB nearest)", &app.perceptual_colour,
+		tip = "Match pixel colours to the colourset in CIELAB instead of plain RGBA distance.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (ordered Bayer 8x8)", &app.colour_dither)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Dither (blue-noise threshold)", &app.colour_dither,
+		tip = "Blue-noise threshold dither between the two nearest palette slots to soften colour banding.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Baked hillshade (NW light + AO)", &app.hillshade)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Auto thumbnail (.png next to save)", &app.thumbnail,
+		tip = "Write a deterministic PNG thumbnail of the generated map next to the save.")
 	row.y += ROW_CHECK
-	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Slope tint (green/rock/snow)", &app.slope_tint)
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Rivers (channels + bank reeds)", &app.rivers,
+		tip = "Flow-accumulation river networks: carve downhill water channels inset in the terrain and seed bank reeds.")
+	row.y += ROW_LABEL_BOX
+	river_strength_manual := 0
+	slider_num_row(&ui, "River strength (plates)", &app.river_strength, &river_strength_manual, ID_RIVER_STRENGTH, row, hm.HYDRO_RIVER_STRENGTH_MIN, hm.HYDRO_RIVER_STRENGTH_MAX, false,
+		tip = "Plates carved at the river channel centre (1..60).")
+	row.y += ROW_LABEL_BOX
+	river_width_manual := 0
+	slider_num_row(&ui, "River width (cells)", &app.river_width, &river_width_manual, ID_RIVER_WIDTH, row, hm.HYDRO_RIVER_WIDTH_MIN, hm.HYDRO_RIVER_WIDTH_MAX, false,
+		tip = "Nominal river channel width in grid cells (1..9).")
+	row.y += ROW_CHECK
+	checkbox(&ui, Rect{x = row.x, y = row.y, w = row.w, h = 20}, "Lakes (flood basins to water level)", &app.lakes,
+		tip = "Flatten basins below the water plane to water-coloured bricks (dry land unchanged).")
+	row.y += ROW_LABEL_BOX
+	lake_pct_manual := 0
+	slider_num_row(&ui, "Lake level percentile (auto)", &app.lake_level_pct, &lake_pct_manual, ID_LAKE_PCT, row, 0, 100, false,
+		tip = "Auto lake plane percentile when Water level is Auto and Lake level is -1.")
+	row.y += ROW_LABEL_BOX
+	num_row(&ui, "Lake level plates (-1 = auto)", &app.lake_level, ID_LAKE_LEVEL, row,
+		tip = "Explicit lake water plane in plates; -1 = auto (shared Water level, else percentile).")
+	if app.lake_level < -1 {
+		app.lake_level = -1
+	}
+	row.y += ROW_BOX_NEXT
 
 	// --- brick preset: labelled rows get real bands (16px labels need
 	// 4px clear each side; the old in-gap labels overlapped the buttons) ---
@@ -1455,7 +1753,8 @@ frame :: proc(app: ^App) {
 		// Brick-budget autopilot target (0 = off): lowers the effective
 		// resolution (and reports it) so the save lands at or under N bricks.
 		row.y += 18
-		num_row(&ui, "Brick budget (0 = off)", &app.budget, ID_BUDGET, row)
+		num_row(&ui, "Brick budget (0 = off)", &app.budget, ID_BUDGET, row,
+			tip = "Target brick count for the budget autopilot. 0 = off; lowers effective resolution to fit.")
 		if app.budget < 0 {
 			app.budget = 0
 		}
@@ -1467,6 +1766,11 @@ frame :: proc(app: ^App) {
 	row.y += 20 // 4px under the labels
 	preset_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	preset_names := [3]string{"Default", "Mini", "MiniTall"}
+	preset_tips := [3]string{
+		"Default preset: 1x1x5 terrain bricks merged with 2x2x5 bricks (no add-on needed).",
+		"Mini preset: 4x4 / 8x8 5-brick terrain (needs the Brick_4n8brickH add-on).",
+		"MiniTall preset: 4x4 / 8x8 30-brick terrain (needs the Brick_4n8brickT add-on).",
+	}
 	for i in 0 ..< 3 {
 		b := Rect{x = preset_row.x + i * (preset_btn_w + 4), y = preset_row.y, w = preset_btn_w, h = preset_row.h}
 		bg := col_field_bg
@@ -1475,7 +1779,7 @@ frame :: proc(app: ^App) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(&ui, b, preset_names[i], bg, fg) {
+		if button(&ui, b, preset_names[i], bg, fg, tip = preset_tips[i]) {
 			app.preset = hm.Brick_Preset(i)
 		}
 	}
@@ -1485,6 +1789,10 @@ frame :: proc(app: ^App) {
 	modter_row := Rect{x = row.x, y = row.y, w = row.w, h = 24}
 	modter_btn_w := (modter_row.w - 4) / 2
 	modter_names := [2]string{"Layered", "Full"}
+	modter_tips := [2]string{
+		"ModTer Layered: stepped per-cell cubes at a fixed plate step (needs the ModTer add-on).",
+		"ModTer Full: smooth 10-plate tiled surface with auto-merged bricks and pieces (needs the ModTer add-on).",
+	}
 	for i in 0 ..< 2 {
 		b := Rect{x = modter_row.x + i * (modter_btn_w + 4), y = modter_row.y, w = modter_btn_w, h = modter_row.h}
 		bg := col_field_bg
@@ -1493,11 +1801,18 @@ frame :: proc(app: ^App) {
 			bg = col_accent
 			fg = col_white
 		}
-		if button(&ui, b, modter_names[i], bg, fg) {
+		if button(&ui, b, modter_names[i], bg, fg, tip = modter_tips[i]) {
 			app.preset = hm.Brick_Preset(i + 3)
 		}
 	}
 	row.y += ROW_RADIO
+	// Add-on dependency warning sits right under the preset buttons, where
+	// the pack is chosen; pressing Generate still proceeds (warning only).
+	if w := hm.addon_warning(&app.addon, context.temp_allocator); len(w) > 0 {
+		row.y += 6
+		draw_label_fit(w, row.x, row.y, row.w, col_warn)
+		row.y += 16 + 6
+	}
 	// Scroll content ends here (modTer radios): record the unscrolled
 	// height for next frame's clamp, end the clip, draw the scrollbar.
 	app.panel_content_h = f32(row.y + int(app.panel_scroll) - 72)
@@ -1521,6 +1836,7 @@ frame :: proc(app: ^App) {
 			app.panel_scroll = clamp((ui.mouse_pos.y - app.panel_grab - f32(track.y)) / f32(max(1, track.h - thumb_h)) * max_s, 0, max_s)
 		}
 		draw_rect(thumb, col_accent if app.panel_drag else col_border)
+		tip_rect(&ui, track, "Scroll the settings panel (drag the thumb or use the mouse wheel).")
 	} else {
 		app.panel_drag = false
 	}
@@ -1534,7 +1850,8 @@ frame :: proc(app: ^App) {
 	help_btn := Rect{x = frow.x + frow.w - 62, y = frow.y, w = 62, h = 28}
 	gen_btn := Rect{x = frow.x, y = frow.y, w = frow.w - 68, h = 28}
 	if app.gen_busy {
-		if button(&ui, gen_btn, "Cancel generation", col_danger, col_white, col_danger_hover) {
+		if button(&ui, gen_btn, "Cancel generation", col_danger, col_white, col_danger_hover,
+			tip = "Cancel the running generation at the next checkpoint; the previous .bls stays intact.") {
 			gen_cancel(app)
 		}
 	} else {
@@ -1542,12 +1859,14 @@ frame :: proc(app: ^App) {
 		gen_bg := col_go if ready else col_disabled
 		gen_hover := col_go_hover if ready else col_disabled
 		gen_fg := col_white if ready else col_text_dim
-		if button(&ui, gen_btn, "Generate .bls (Ctrl+G)", gen_bg, gen_fg, gen_hover) {
+		if button(&ui, gen_btn, "Generate .bls (Ctrl+G)", gen_bg, gen_fg, gen_hover,
+			tip = "Generate the .bls save from the current inputs (Ctrl+G). Green = ready; grey = press to see the preflight reason.") {
 			generate_bls(app)
 		}
 	}
 	if button(&ui, help_btn, "Help", col_accent if app.help_open else col_field_bg,
-		col_white if app.help_open else col_text) {
+		col_white if app.help_open else col_text,
+		tip = "Open the in-app Help panel with shortcuts and troubleshooting (F1).") {
 		app.help_open = !app.help_open
 	}
 
@@ -1612,7 +1931,8 @@ frame :: proc(app: ^App) {
 		plabel := "Editor" if !app.paint_open else "Editor: ON"
 		pbg := col_field_bg if !app.paint_open else col_accent
 		pfg := col_text_dim if !app.paint_open else col_white
-		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg) {
+		if button(&ui, Rect{x = preview.x, y = preview.y, w = 120, h = paint_bar_h}, plabel, pbg, pfg,
+			tip = "Open or close the paint editor column (Esc also undocks the editor when nothing else is open).") {
 			paint_set_open(app, !app.paint_open)
 		}
 		if app.edited || app.cm_edited {
@@ -1637,13 +1957,17 @@ frame :: proc(app: ^App) {
 			col_white if app.preset_menu_open else col_text) {
 			app.preset_menu_open = !app.preset_menu_open
 			if app.preset_menu_open {
+				app.biome_menu_open = false
 				preset_menu_open_focus(app)
 			}
 		}
+		tip_rect(&ui, app.preset_btn_rect, "Open the saved-presets list (Default restores factory settings). Arrow keys navigate, Enter picks, Esc closes.")
 		bx += 144
-		_ = text_box(&ui, ID_PRESET, Rect{x = bx, y = by + 3, w = 110, h = 24}, &app.preset_name, &app.preset_cursor)
+		_ = text_box(&ui, ID_PRESET, Rect{x = bx, y = by + 3, w = 110, h = 24}, &app.preset_name, &app.preset_cursor,
+			tip = "Name for saving a preset (letters, digits, spaces, - and _).")
 		bx += 114
-		if button(&ui, Rect{x = bx, y = by + 3, w = 56, h = 24}, "Save", col_field_bg, col_text) {
+		if button(&ui, Rect{x = bx, y = by + 3, w = 56, h = 24}, "Save", col_field_bg, col_text,
+			tip = "Save the current settings as a named preset.") {
 			name := strings.trim_space(app.preset_name)
 			if !hm.preset_name_ok(name) {
 				app.status = "bad preset name (a-z 0-9 - _ space)"
@@ -1659,7 +1983,8 @@ frame :: proc(app: ^App) {
 			}
 		}
 		bx += 60
-		if arm_button(&ui, &app.arm, ID_ARM_PRESET_DEL, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", "Del?") {
+		if arm_button(&ui, &app.arm, ID_ARM_PRESET_DEL, Rect{x = bx, y = by + 3, w = 44, h = 24}, "Del", "Del?",
+			tip = "Delete the named preset from disk (press twice to confirm).") {
 			name := strings.trim_space(app.preset_name)
 			if hm.settings_delete(name) {
 				preset_refresh_list(app)
@@ -1671,43 +1996,13 @@ frame :: proc(app: ^App) {
 			}
 		}
 		bx += 48
-		if arm_button(&ui, &app.arm, ID_ARM_RESET, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", "Reset?") {
+		if arm_button(&ui, &app.arm, ID_ARM_RESET, Rect{x = bx, y = by + 3, w = 58, h = 24}, "Reset", "Reset?",
+			tip = "Reset settings to factory defaults, keeping the loaded images (press twice to confirm).") {
 			reset_settings_keep_images(app)
 			preset_save_last(app)
 			preset_set_current(app, "Default")
 			app.status = "settings reset to defaults (images kept)"
 			app.status_ok = true
-		}
-		// Open dropdowns are modal: presses never reach the panes below
-		// (their press-edge handlers would otherwise fire through the
-		// menu — e.g. opening a file dialog under the selected entry).
-		// Releases still pass so menu items activate; an outside press
-		// closes the menu and is eaten entirely.
-		if app.preset_menu_open {
-			mr := preset_menu_rect(app)
-			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.preset_btn_rect)
-			if ui.mouse_clicked {
-				if !inside {
-					app.preset_menu_open = false
-					ui.mouse_clicked = false
-					ui.mouse_released = false
-				} else {
-					ui.mouse_clicked = false
-				}
-			}
-		}
-		if app.biome_menu_open {
-			mr := biome_menu_rect(app)
-			inside := point_in(ui.mouse_pos, mr) || point_in(ui.mouse_pos, app.biome_btn_rect)
-			if ui.mouse_clicked {
-				if !inside {
-					app.biome_menu_open = false
-					ui.mouse_clicked = false
-					ui.mouse_released = false
-				} else {
-					ui.mouse_clicked = false
-				}
-			}
 		}
 		top_h := preview.h * 36 / 100
 		if preview.h < 420 {
@@ -1720,16 +2015,22 @@ frame :: proc(app: ^App) {
 		draw_preview(&ui, app, left, "Heightmap (terrain heights)", "heightmap",
 			res_path(app.base_dir, "hm2bls", "resources", "canvas_1024.png", allocator = context.temp_allocator),
 			&app.hm_loaded, &app.hm_img, &app.hm_tex, &app.hm_path, &app.hm_cursor, "Select heightmap",
-			arm_id = ID_ARM_SLOT_HM)
+			arm_id = ID_ARM_SLOT_HM,
+			slot_tip = "Heightmap preview. Click the slot to pick a heightmap image (same as ... on the Heightmap row).",
+			reset_tip = "Restore the shipped default heightmap for this slot (press twice).")
 		if app.colour_source == .Biome {
 			draw_preview(&ui, app, right, "Colourmap (biome layer)", "colormap",
 				"", &app.bm_loaded, &app.bm_img, &app.bm_tex, &app.cm_path, &app.cm_cursor, "", false, .Biome,
-				"no biome layer - Auto-biome creates one", ID_ARM_SLOT_CM)
+				"no biome layer - Auto-biome creates one", ID_ARM_SLOT_CM,
+				slot_tip = "Generated biome layer preview (view only; Auto-biome/Make and the Colour tab fill it).",
+				reset_tip = "Clear the biome layer and return Colour source to File (press twice).")
 		} else {
 			draw_preview(&ui, app, right, "Colourmap (terrain colours)", "colormap",
 				res_path(app.base_dir, "hm2bls", "resources", "white1024.png", allocator = context.temp_allocator),
 				&app.cm_loaded, &app.cm_img, &app.cm_tex, &app.cm_path, &app.cm_cursor, "Select colourmap",
-				arm_id = ID_ARM_SLOT_CM)
+				arm_id = ID_ARM_SLOT_CM,
+				slot_tip = "Colourmap preview. Click the slot to pick a colourmap image (same as ... on the Colormap row).",
+				reset_tip = "Restore the shipped default colourmap for this slot (press twice).")
 		}
 		three_d := Rect{x = preview.x, y = two_d.y + two_d.h + pad, w = preview.w, h = preview.h - top_h - pad - hdr_h - pad}
 		refresh_voxel(app)
@@ -1741,12 +2042,15 @@ frame :: proc(app: ^App) {
 		ed := Rect{x = screen_w - ed_w, y = pad, w = ed_w - pad, h = screen_h - 2 * pad}
 		paint_editor_pane(&ui, app, ed)
 	}
-	// Dropdown lists render after everything clickable (always on top).
+	// Dropdown lists render after everything clickable (always on top) with
+	// the mouse edges captured for the popup at the top of the frame.
 	if app.preset_menu_open {
-		preset_menu_draw(&ui, app)
+		pui := popup_draw_ui(&ui, preset_was_open)
+		preset_menu_draw(&pui, app)
 	}
 	if app.biome_menu_open {
-		biome_menu_draw(&ui, app)
+		pui := popup_draw_ui(&ui, biome_was_open)
+		biome_menu_draw(&pui, app)
 	}
 	// Help modal draws on top of everything, non-interactively: its input
 	// pass already ran at the top of the frame (see help_panel).
@@ -1771,6 +2075,7 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _cs_edit_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		colorset_edit_panel(&eui, app)
 		ui.focus = eui.focus // the modal's boxes own the focus id
 	}
@@ -1784,6 +2089,7 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _ramp_edit_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		ramp_edit_panel(&eui, app)
 		ui.focus = eui.focus
 	}
@@ -1797,7 +2103,21 @@ frame :: proc(app: ^App) {
 		eui.mouse_down = _curve_down
 		eui.modal = false
 		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
 		curve_modal_panel(&eui, app)
+		ui.focus = eui.focus
+	}
+	// Stamp library modal: deferred pass with captured mouse edges.
+	if app.stamp_open && stamp_pass {
+		eui := ui
+		eui.mouse_pos = _stamp_mouse
+		eui.mouse_clicked = _stamp_clicked
+		eui.mouse_released = _stamp_released
+		eui.mouse_down = _stamp_down
+		eui.modal = false
+		eui.clip_on = false
+		eui.tip_blocked = false // modal controls own the tooltips
+		stamp_modal_panel(&eui, app)
 		ui.focus = eui.focus
 	}
 	// Consent modal draws above everything (it only exists until answered).
@@ -1813,6 +2133,9 @@ frame :: proc(app: ^App) {
 	// in draw order, so the cycle always matches what is on screen).
 	tab_nav(&ui, app)
 	status_history_poll(app)
+	// Tooltips draw last, above every panel, popup and modal; hidden while a
+	// popup menu is open (and background hints are blocked during modals).
+	tip_end(menu_was_open || app.preset_menu_open || app.biome_menu_open)
 
 	app.ui_focus = ui.focus
 }
@@ -1826,7 +2149,7 @@ tab_nav :: proc(ui: ^UI, app: ^App) {
 	if ui.nav_len == 0 {
 		return
 	}
-	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.update_open {
+	if !rl.IsKeyPressed(rl.KeyboardKey.TAB) || app.help_open || app.cs_edit_open || app.ramp_open || app.curve_open || app.stamp_open || app.update_open {
 		return
 	}
 	back := rl.IsKeyDown(rl.KeyboardKey.LEFT_SHIFT) || rl.IsKeyDown(rl.KeyboardKey.RIGHT_SHIFT)
@@ -1893,18 +2216,57 @@ status_history_poll :: proc(app: ^App) {
 	}
 }
 
+// water_level_row draws the shared Water level control: Auto checkbox (legacy
+// 5% percentile sea) + percent-of-height slider + number box. Editing either
+// widget switches to an explicit level. Used on the main panel and Make tab
+// (distinct focus ids, same App state).
+water_level_row :: proc(ui: ^UI, app: ^App, id: int, row: Rect) {
+	draw_label("Water level (%, Auto = legacy sea)", row.x, row.y - 18, col_text_dim)
+	x := row.x
+	auto := app.water_auto
+	checkbox(ui, Rect{x = x, y = row.y + 4, w = 64, h = 16}, "Auto", &auto)
+	if auto != app.water_auto {
+		app.water_auto = auto
+		if app.water_pct < 0 || app.water_pct > hm.WATER_LEVEL_PCT_MAX {
+			app.water_pct = hm.WATER_AUTO_DISPLAY_PCT
+		}
+	}
+	x += 64 + 8
+	box_w := 56
+	track := Rect{x = x, y = row.y, w = row.x + row.w - 8 - box_w - x, h = row.h}
+	box := Rect{x = track.x + track.w + 8, y = row.y, w = box_w, h = row.h}
+	pct := clamp(app.water_pct, 0, hm.WATER_LEVEL_PCT_MAX)
+	moved := slider_int(ui, id, track, &pct, 0, hm.WATER_LEVEL_PCT_MAX, app.water_auto)
+	typed := int_box(ui, id, box, &pct, 0, hm.WATER_LEVEL_PCT_MAX, true, true)
+	if moved || typed {
+		app.water_auto = false
+		app.water_pct = clamp(pct, 0, hm.WATER_LEVEL_PCT_MAX)
+	} else if !app.water_auto {
+		app.water_pct = pct
+	}
+}
+
 // preview_key snapshots every setting that affects the voxel preview or the
 // size estimate, so any slider/setting change schedules a rebuild.
 preview_key :: proc(app: ^App) -> string {
-	return fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%t|%t|%d|%t|%d",
+	base := fmt.tprintf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%t|%t|%t|%t|%t|%s|%d|%d|%d|%t|%d|%t|%d|%d|%d|%t|%t|%d|%t|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d|%t|%d|%d|%d|%d|%d",
 		app.hm_path, app.cm_path, app.cs_path,
 		app.target_w, app.target_l, app.max_z, app.step,
 		app.bl_id, int(app.preset), app.modter_size, app.modter_gran, app.modter_smooth,
 		app.ground, app.gapfill, app.optimize, app.modter_wedges, app.write_owner,
 		app.print_name, app.paint_seq, app.cm_seq, app.bm_seq, app.pv_shade, int(app.colour_source),
 		app.flora, app.flora_density, app.biome_idx, app.proc_seed,
-		app.perceptual_colour, app.colour_dither, app.hillshade, app.slope_tint,
-		int(app.gen_colour), app.lod, app.budget)
+		app.perceptual_colour, app.colour_dither,
+		int(app.gen_colour), app.lod, app.budget,
+		app.cave_on, app.cave_seq,
+		hm.water_level_encode(app.water_auto, app.water_pct),
+		app.rivers, app.river_strength, app.river_width, app.lakes, app.lake_level, app.lake_level_pct,
+		app.cave_auto, app.cave_auto_count, app.cave_auto_depth, app.cave_auto_seed, app.cave_radius, app.cave_clear)
+	if app.pv_crop {
+		return fmt.tprintf("%s|crop:%d|%d,%d,%d,%d",
+			base, int(app.preset), app.pv_crop_x, app.pv_crop_y, app.pv_crop_w, app.pv_crop_h)
+	}
+	return base
 }
 
 // refresh_voxel schedules capped preview rebuilds on a worker thread at
@@ -2033,22 +2395,38 @@ apply_blockland_root :: proc(app: ^App, target: Root_Target) {
 	}
 }
 
-file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int, id: int, row: Rect, is_save: bool, title: string, has_root: bool, root: Root_Target) {
+file_row :: proc(
+	ui: ^UI,
+	app: ^App,
+	label: string,
+	path: ^string,
+	cursor: ^int,
+	id: int,
+	row: Rect,
+	is_save: bool,
+	title: string,
+	has_root: bool,
+	root: Root_Target,
+	box_tip := "",
+	browse_tip := "",
+	root_tip := "",
+) {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	browse_w := 30
 	extra := 68 if has_root else 0
 	box := Rect{x = row.x, y = row.y, w = row.w - browse_w - 4 - extra, h = row.h}
-	_ = text_box(ui, id, box, path, cursor)
+	_ = text_box(ui, id, box, path, cursor, tip = box_tip)
+	tip_rect(ui, Rect{x = row.x, y = row.y - 18, w = box.w, h = 18}, box_tip)
 	bx := box.x + box.w + 4
 	if has_root {
 		rb := Rect{x = bx, y = row.y, w = 64, h = row.h}
-		if button(ui, rb, "BL Root", col_field_bg, col_text) {
+		if button(ui, rb, "BL Root", col_field_bg, col_text, tip = root_tip) {
 			apply_blockland_root(app, root)
 		}
 		bx += 64 + 4
 	}
 	btn := Rect{x = bx, y = row.y, w = browse_w, h = row.h}
-	if button(ui, btn, "...", col_field_bg, col_text) {
+	if button(ui, btn, "...", col_field_bg, col_text, tip = browse_tip if len(browse_tip) > 0 else title) {
 		if sel, ok := browse_file(title, path^, is_save); ok {
 			path^ = sel
 			cursor^ = len(sel)
@@ -2059,10 +2437,11 @@ file_row :: proc(ui: ^UI, app: ^App, label: string, path: ^string, cursor: ^int,
 	}
 }
 
-num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect) {
+num_row :: proc(ui: ^UI, label: string, value: ^int, id: int, row: Rect, tip := "") {
 	draw_label(label, row.x, row.y - 18, col_text_dim)
 	box := Rect{x = row.x, y = row.y, w = row.w, h = row.h}
-	_ = int_box(ui, id, box, value)
+	_ = int_box(ui, id, box, value, tip = tip)
+	tip_rect(ui, Rect{x = row.x, y = row.y - 18, w = row.w, h = 18}, tip)
 }
 
 // draw_preview renders one preview slot (title + fitted image || placeholder).
@@ -2096,6 +2475,8 @@ draw_preview :: proc(
 	reset_kind := Slot_Reset_Kind.Image,
 	empty_text := "no file",
 	arm_id := ID_ARM_SLOT_HM, // distinct per slot: the Reset confirm is per-button
+	slot_tip := "",
+	reset_tip := "",
 ) {
 	draw_rect_outline(r, col_border)
 
@@ -2133,10 +2514,11 @@ draw_preview :: proc(
 	// Reset draws last: bottom-right, above the bitmap, clear of caption.
 	// Two-press (Reset?): a slot reset drops the loaded image path, which
 	// must never happen on a single stray press.
-	if arm_button(ui, &app.arm, arm_id, reset_btn, "Reset", "Reset?") {
+	if arm_button(ui, &app.arm, arm_id, reset_btn, "Reset", "Reset?", tip = reset_tip) {
 		if reset_kind == .Biome {
-			bm_clear(app)
+			history_ensure_initial(app)
 			app.colour_source = .File
+			bm_clear_recorded(app)
 			app.status = "biome layer cleared - File feeds Generate" if app.gen_colour == .File else "biome layer cleared"
 			app.status_ok = true
 		} else {
@@ -2150,6 +2532,7 @@ draw_preview :: proc(
 
 	// caption
 	draw_label(strings.concatenate({title, "  —  click to change"}, context.temp_allocator), r.x + 8, r.y + 4, col_text_dim)
+	tip_rect(ui, Rect{x = r.x, y = r.y, w = r.w, h = r.h - 22}, slot_tip)
 
 }
 
@@ -2163,6 +2546,10 @@ draw_preview :: proc(
 // caller assigns it straight to app.status). Messages name the recovery
 // action, not just the fault: a fresh install has no idea where a
 // Blockland folder is supposed to live.
+//
+// A missing non-default add-on pack is deliberately NOT a failure here: it
+// is an advisory warning shown by first_run_hint / the panel / Help, and
+// gen_launch snapshots it into the status line while Generate still runs.
 preflight :: proc(app: ^App) -> (string, bool) {
 	if app.gen_busy {
 		return "generation already running (Cancel first)", false
@@ -2210,7 +2597,7 @@ preflight :: proc(app: ^App) -> (string, bool) {
 	}
 	// Fresh preview estimate only (stale/absent skips: the pipeline
 	// guard still refuses mid-run, same as before).
-	if !app.pv_busy && app.pv_built_key == app.pv_key && app.pv.est_bricks > hm.MAX_BRICKS {
+	if !app.pv_busy && app.pv_built_key == app.pv_key && !app.pv.precise && app.pv.est_bricks > hm.MAX_BRICKS {
 		return strings.clone(fmt.tprintf("too many bricks (est. %d, limit %d): shrink Width/Height",
 			app.pv.est_bricks, hm.MAX_BRICKS)), false
 	}

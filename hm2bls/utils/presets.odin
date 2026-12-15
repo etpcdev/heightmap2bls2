@@ -59,11 +59,11 @@ Settings :: struct {
 	// does not ask for an overwrite confirmation on our own file.
 	last_out_ns: i64,
 	// Optional colour features (appended at the end; old presets load as
-	// false = legacy byte-identical output).
+	// false = legacy byte-identical output). Retired hillshade/slope_tint/
+	// playable/play_step keys in old files are ignored by json.unmarshal
+	// (unknown fields are skipped without error) and are no longer written.
 	perceptual_colour: bool,
 	colour_dither:     bool,
-	hillshade:         bool,
-	slope_tint:        bool,
 	// Height curve control points (append-only field; added without bumping
 	// SETTINGS_VERSION). Old files lack it and load as the zero curve, which
 	// height_curve_normalized turns into the identity (off). Applying the
@@ -87,6 +87,39 @@ Settings :: struct {
 	// Brick-budget autopilot target brick count (0 = off). Appended the same
 	// way: old files load 0 = off. See utils/budget.odin.
 	budget:        int,
+	// Biome transition blending (P3): secondary theme index and transition
+	// band width percent (0 = off). Appended without bumping
+	// SETTINGS_VERSION: old files load as 0/0 = blend off.
+	biome_sec:   int,
+	biome_blend: int,
+	// Output extras (all default off; old presets load false/empty = legacy
+	// bytes unchanged). no_collide_flora makes flora/decor bricks collision 0.
+	no_collide_flora: bool,
+	// Generation report card (utils/report.odin): JSON and/or HTML next to
+	// the save (report_path "" = derive from out_path). Old files load off.
+	report_json: bool,
+	report_html: bool,
+	report_path: string,
+	// Auto thumbnail: optional PNG next to the save (old files load off).
+	thumbnail: bool,
+	// Water level map setting, appended after all wave3 fields without a
+	// SETTINGS_VERSION bump: 0 = Auto (legacy 5% height-percentile water
+	// table; old files load 0 and behave exactly as before); 1..101 =
+	// explicit height-range percent (stored = pct + 1). See utils/water.odin.
+	// Feeds the flora habitat gates, the live flora estimate and the 3D
+	// preview water plane. Narrow public surface for later rivers/lakes
+	// merge: encode/decode + water_level_for_grid.
+	water_level:   int,
+	// River networks + lake flooding (P3, append-only; old files load both
+	// toggles false = byte-identical legacy output). lake_level = -1 means
+	// auto (lake_level_pct, or the shared water_level setting when explicit).
+	// See utils/hydro.odin.
+	rivers:         bool,
+	river_strength: int,
+	river_width:    int,
+	lakes:          bool,
+	lake_level:     int,
+	lake_level_pct: int,
 }
 
 // preset_name_ok validates a user-visible preset name (no separators,

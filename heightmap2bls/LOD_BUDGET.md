@@ -21,11 +21,10 @@ Scan the generation grid (heights in plates, mapped colour slots, gapfill
 for Default/Mini/MiniTall):
 
 * **height eligibility**: `hmax - hmin <= 2 * step` (the caller passes
-  `tol = max(step, 1)`); the group surface `top` is then
-  `hmax` when `hmax - hmin <= step`, else `hmin + step` (the middle of a
-  2*step range), so **every covered cell's height error is |top - h| <=
-  step** — never more than the Step setting, and `top` stays on the step
-  lattice.
+  `tol = max(step, 1)`). The group surface `top` (the top brick's bottom)
+  is chosen inside `[max(hmax-step, 0), hmin+step]`, so **every covered
+  cell's height error is |top - h| <= step** — never more than the Step
+  setting.
 * **colour eligibility**: the block's palette slots differ by **at most one
   slot index** (the roadmap's `<=1 slot`), OR every covered cell's palette
   colour lies within `LOD_COLOUR_TOL = 0.35` RGBA Euclidean distance of the
@@ -40,12 +39,20 @@ for Default/Mini/MiniTall):
 * **brick saving**: the group is emitted as a column of `large` bricks with
   the same z convention as the small towers (top brick's bottom sits at
   `top`, bands step down by `large.shape_z`; the preset's two bricks share
-  `shape_z`). `bricks = ceil((top - bottom_min) / shape_z) + 1`, where
-  `bottom_min = min over covered cells of (height - (stacks-1)*shape_z)`, so
-  the group's lowest bottom is at or below every covered cell's own tower
-  bottom and cliff faces stay sealed. A group is only taken when
-  `bricks < sum(stacks)` (strictly fewer bricks); otherwise the cells keep
-  their small towers.
+  `shape_z`). `bottom_min = min over covered cells of
+  (height - (stacks-1)*shape_z)`. The planner picks the **minimal brick
+  count** that seals down to `bottom_min` (lowest bottom
+  `= top - (bricks-1)*shape_z <= bottom_min`, and no extra layer below the
+  needed stride), subject to **lowest bottom >= 0** so no emitted brick
+  starts underground. A no-gap block (`bottom_min == hmin`, spread <= step)
+  picks `top = bottom_min` with `bricks = 1` — no hidden extra layer under
+  the surface. Gapfill/cliff groups with `bottom_min < hmin` may stack large
+  bricks down to seal, but only above plate 0; if the minimal seal cannot
+  stay >= 0 within the height-error bound (or `bricks >= sum(stacks)`, i.e.
+  no brick saving), the cells keep their small towers. This also prevents
+  the old failure where a small spread with single-layer towers produced
+  `bricks = 2` and a hidden brick at `bottom = top - shape_z < 0` (Blockland
+  dropped those underground bricks on load).
 
 Cells claimed by a group are skipped, so footprints tile the grid without
 gaps or overlaps; the group anchor is the top-left claimed cell. This is a
@@ -64,8 +71,10 @@ knob).
 * contiguity per cell: each cell's bricks form one contiguous plate column,
   no z gaps, no z overlaps, no duplicate (x,y,z) positions;
 * surface: `|reconstructed_top - base_top| <= step` for every cell;
-* seal: each cell's lowest brick bottom <= min cardinal neighbour height
-  (the gapfill rule).
+* ground: every brick bottom >= 0 (no underground brick);
+* seal: a group's lowest brick bottom <= every covered cell's own lowest
+  tower bottom (`bottom_min`), with no surplus hidden layer (minimal count);
+* flat no-gap blocks (all `stacks == 1`, spread <= step) use one large brick.
 
 ## 2. Brick-budget autopilot (`budget_choose`)
 
@@ -116,28 +125,26 @@ saved `Linecount` for LOD, budget, and budget+LOD (verified below).
 
 `feat/wave2` adds `Colour_Source` (`File` / `Auto_Biome` / `Auto_Material`,
 auto grids synthesised from the heights via `synth_colours` with no colormap
-input), `Color_Map_Opts` (`map_colors_opts`: perceptual CIELAB + ordered
-dither) and colour post-processing (`postprocess_colours`: hillshade /
-slope_tint). The merged pipeline keeps the `classic_prepare` refactor and
-extends it:
+input) and `Color_Map_Opts` (`map_colors_opts`: perceptual CIELAB + blue-noise
+threshold dither); the retired hillshade/slope-tint post-process is gone. The
+merged pipeline keeps the `classic_prepare` refactor and extends it:
 
 * `classic_prepare` maps colours through `map_colors_opts` with the run's
   `Color_Map_Opts`. For `File` it maps the loaded/override colour grid; for
   the auto sources it synthesises a colour grid from the 0..1 source heights
   (`synth_colours(hf, w, h, colour_source, colour_theme, colour_seed)`) and
-  maps that — no `cm_img` is loaded or needed. Hillshade / slope_tint run via
-  `postprocess_colours` on the finalised plate grid BEFORE the X mirror, so
-  preview and save derive the same shade per source cell (exactly the wave2
-  ordering).
+  maps that — no `cm_img` is loaded or needed. Mapping (and dither thresholds)
+  run before the X mirror, so preview and save derive the same colours per
+  source cell.
 * Budget: the candidate count (`budget_count_at`) and the generated run both
   skip the colormap load for auto sources; when the budget downscales, only
   the heightmap is reloaded at the chosen size and the auto colour grid is
   synthesised at that size inside `classic_prepare`. `File` reloads both.
-* Full keeps wave2's ordering (`map_colors_opts` / `synth_colours`, colour
-  FX on the cell grid before the mirror, tiler); `lod` and `budget` are
-  no-ops for Full/Layered-LOD as before.
+* Full keeps wave2's ordering (`map_colors_opts` / `synth_colours` on the
+  cell grid before the mirror, tiler); `lod` and `budget` are no-ops for
+  Full/Layered-LOD as before.
 * `preview_compute` carries both parameter sets (`perceptual_colour`,
-  `colour_dither`, `hillshade`, `slope_tint`, `colour_source`, `colour_theme`,
+  `colour_dither`, `colour_source`, `colour_theme`,
   then `allocator`, `lod`, `budget`). Its exact LOD/budget mirror builds the
   same `Generate_Params` (colour source + FX included), so preview == save
   for File, Auto-biome and Auto-material with FX off/on and with lod/budget.
@@ -185,3 +192,11 @@ Budget on the 512² Grasslands map, step 3:
 * Settings round-trip via `--save-settings`/`--settings` byte-identical;
   legacy JSON without the fields loads as off.
 * GUI: builds clean, headless smoke under private Xvfb clean.
+* LOD underground-brick fix (2026-12-14): synthetic + 512² Default/Mini/
+  MiniTall step 1/3/5 x gapfill on/off x cliffs/coast sweep: every brick
+  bottom >= 0, 0 duplicate positions, exact coverage / 0 gap/overlap cells,
+  max height error <= step, minimal stacks / flat no-gap blocks 1 brick,
+  preview == save, determinism, non-LOD byte-identical to base `cdfceb7`,
+  savecheck 7/7. mapLOD.bls parsed read-only: 43,033
+  bricks, 372 with bottom < 0 (336 with centre z < 0, all 8x8 30brick,
+  min bottom -89 plates); mapNOLOD 53,797 with 0 negative.
