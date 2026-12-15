@@ -351,7 +351,8 @@ makecheck_old_mask_field :: proc(size, seed: int, mask: hm.Proc_Mask, amp: f32) 
 				d := math.sqrt(nx * nx + ny * ny) + (n1 - 0.5) * 0.45
 				v := 1 - hm.proc_smooth(0.65, 1.25, d)
 				delta = (v * 0.62 - 0.31) * scale
-			case .None, .Atoll, .Twin_Continents, .Fjords, .Rift, .Inland_Sea, .Scattered_Isles:
+			case .None, .Atoll, .Twin_Continents, .Fjords, .Rift, .Inland_Sea, .Scattered_Isles,
+				.Mountain_Range, .Volcano, .Canyon, .Mesas:
 				delta = 0
 			}
 			hs[y*size+x] = 0.25 + delta
@@ -362,6 +363,160 @@ makecheck_old_mask_field :: proc(size, seed: int, mask: hm.Proc_Mask, amp: f32) 
 
 makecheck_old_mask_has_ref :: proc(mask: hm.Proc_Mask) -> bool {
 	return mask == .Island || mask == .Archipelago || mask == .Coastline || mask == .Continent
+}
+
+// ---------------------------------------------------------------------------
+// Organic island layout + feature-mask proof helpers
+// ---------------------------------------------------------------------------
+
+Make_Comp :: struct {
+	area: int,
+	cx:   f32,
+	cy:   f32,
+}
+
+// makecheck_components finds 4-connected land components (hs > 0) of at
+// least 4 pixels, returning their areas/centroids (sorted largest first).
+makecheck_components :: proc(hs: []f32, size: int) -> []Make_Comp {
+	seen := make([]bool, len(hs))
+	defer delete(seen)
+	out := make([dynamic]Make_Comp)
+	for i in 0 ..< len(hs) {
+		if seen[i] || hs[i] <= 0 {
+			continue
+		}
+		stack := make([dynamic]int)
+		append(&stack, i)
+		seen[i] = true
+		area := 0
+		sx: f32 = 0
+		sy: f32 = 0
+		for len(stack) > 0 {
+			j := pop(&stack)
+			x := j % size
+			y := j / size
+			area += 1
+			sx += f32(x)
+			sy += f32(y)
+			if x > 0 && !seen[j-1] && hs[j-1] > 0 {
+				seen[j-1] = true
+				append(&stack, j-1)
+			}
+			if x + 1 < size && !seen[j+1] && hs[j+1] > 0 {
+				seen[j+1] = true
+				append(&stack, j+1)
+			}
+			if y > 0 && !seen[j-size] && hs[j-size] > 0 {
+				seen[j-size] = true
+				append(&stack, j-size)
+			}
+			if y + 1 < size && !seen[j+size] && hs[j+size] > 0 {
+				seen[j+size] = true
+				append(&stack, j+size)
+			}
+		}
+		delete(stack)
+		if area >= 4 {
+			append(&out, Make_Comp{area = area, cx = sx / f32(area), cy = sy / f32(area)})
+		}
+	}
+	slice.sort_by(out[:], proc(a, b: Make_Comp) -> bool { return a.area > b.area })
+	return out[:]
+}
+
+// makecheck_organic_check asserts an island layout is NOT a uniform grid:
+// multiple separate components, strongly varied component sizes (area CV /
+// max-min ratio, no single blob), and a clearly different layout for the
+// next seed.
+makecheck_organic_check :: proc(mask: hm.Proc_Mask, seed: int, amp: f32, fail: ^int) {
+	size := MASK_METRIC_SIZE
+	fa := makecheck_mask_field(size, seed, mask, amp)
+	defer delete(fa)
+	comps := makecheck_components(fa, size)
+	defer delete(comps)
+	count := len(comps)
+	total := 0
+	max_a := 0
+	min_a := 1 << 30
+	for c in comps {
+		total += c.area
+		max_a = max(max_a, c.area)
+		min_a = min(min_a, c.area)
+	}
+	mean := f32(total) / f32(max(count, 1))
+	var_sum: f32 = 0
+	for c in comps {
+		d := f32(c.area) - mean
+		var_sum += d * d
+	}
+	cv := math.sqrt(var_sum / f32(max(count, 1))) / max(mean, 0.001)
+	largest_share := f32(max_a) / f32(max(total, 1))
+	size_ratio := f32(max_a) / f32(max(min_a, 1))
+	fb := makecheck_mask_field(size, seed + 1, mask, amp)
+	defer delete(fb)
+	mismatch := 0
+	for i in 0 ..< len(fa) {
+		if (fa[i] > 0) != (fb[i] > 0) {
+			mismatch += 1
+		}
+	}
+	mismatch_frac := f32(mismatch) / f32(len(fa))
+	min_comps := 8
+	if mask == .Archipelago {
+		min_comps = 4
+	}
+	ok := count >= min_comps &&
+		cv > 0.30 &&
+		size_ratio > 3.0 &&
+		largest_share < 0.72 &&
+		mismatch_frac > 0.03
+	fmt.printf(
+		"  %-15s organic: comps %d area-CV %.2f max/min %.1fx largest %.0f%% seed-mismatch %.0f%%\n",
+		hm.PROC_MASK_NAMES[int(mask)],
+		count,
+		cv,
+		size_ratio,
+		100 * largest_share,
+		100 * mismatch_frac,
+	)
+	makecheck_check(
+		fmt.tprintf(
+			"%s is organic/non-uniform (varied sizes, clusters, seed-variant layout)",
+			hm.PROC_MASK_NAMES[int(mask)],
+		),
+		ok,
+		fail,
+	)
+}
+
+makecheck_sorted_copy :: proc(hs: []f32) -> []f32 {
+	v := make([]f32, len(hs))
+	copy(v, hs)
+	slice.sort(v)
+	return v
+}
+
+makecheck_pct :: proc(v: []f32, p: f32) -> f32 {
+	return v[clamp(int(p * f32(len(v))), 0, len(v) - 1)]
+}
+
+makecheck_feature_field :: proc(size, seed: int, mask: hm.Proc_Mask, scale_mult, sea_user: f32) -> []f32 {
+	// Low-relief Grasslands theme, mask-only + talus, so feature forcing is
+	// proven independent of a high-amplitude recipe.
+	return makecheck_build(size, 0, seed, 0, 0, mask, scale_mult, sea_user)
+}
+
+makecheck_volcano_params :: proc(seed: int) -> hm.Proc_Mask_Volcano {
+	mseed := u64(seed + 1) * u64(0x9E3779B97F4A7C15) + u64(0x5A17C3D9)
+	fst: u64 = (mseed ~ u64(0xB7E151628AED2A6B)) | 1
+	_ = hm.proc_mask_prepare_mountain(&fst)
+	return hm.proc_mask_prepare_volcano(&fst)
+}
+
+makecheck_sample_norm :: proc(hs: []f32, size: int, nx, ny: f32) -> f32 {
+	x := clamp(int((nx + 1) * 0.5 * f32(size)), 0, size - 1)
+	y := clamp(int((ny + 1) * 0.5 * f32(size)), 0, size - 1)
+	return hs[y*size+x]
 }
 
 run_makecheck :: proc(o: Gen_Opts) -> int {
@@ -415,6 +570,7 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 	none_ratio := makecheck_land_ratio(legacy)
 	fmt.printf("mask ratios (legacy erosion): none %.3f\n", none_ratio)
 	mask_ok := true
+	feature_ratio_ok := true
 	ratios: [hm.PROC_MASK_COUNT]f32
 	hashes: [hm.PROC_MASK_COUNT]u64
 	ratios[0] = none_ratio
@@ -433,30 +589,52 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		r := makecheck_land_ratio(hs)
 		ratios[int(mask)] = r
 		hashes[int(mask)] = makecheck_checksum(hs)
-		diff := abs(r - none_ratio)
-		has_both := r > lo_land && r < hi_land
-		fmt.printf(
-			"  %-16s land %.3f water %.3f delta-vs-none %.3f\n",
-			hm.PROC_MASK_NAMES[int(mask)],
-			r,
-			1 - r,
-			r - none_ratio,
-		)
-		if diff < 0.05 || !has_both {
-			mask_ok = false
+		if hm.proc_mask_is_feature(mask) {
+			// Feature masks force landforms rather than coastlines; some are
+			// legitimately dry/high (all land on a dry theme), so only a
+			// broad non-degenerate ratio bound applies here.
+			fmt.printf(
+				"  %-16s land %.3f water %.3f (feature bounds)\n",
+				hm.PROC_MASK_NAMES[int(mask)],
+				r,
+				1 - r,
+			)
+			if !(r > 0.02 && r <= 1.0) {
+				feature_ratio_ok = false
+			}
+		} else {
+			diff := abs(r - none_ratio)
+			has_both := r > lo_land && r < hi_land
+			fmt.printf(
+				"  %-16s land %.3f water %.3f delta-vs-none %.3f\n",
+				hm.PROC_MASK_NAMES[int(mask)],
+				r,
+				1 - r,
+				r - none_ratio,
+			)
+			if diff < 0.05 || !has_both {
+				mask_ok = false
+			}
 		}
 		delete(hs)
 	}
-	makecheck_check("each mask changes land/water ratio measurably at same seed (sensible band)", mask_ok, &fail)
+	makecheck_check("each coastal mask changes land/water ratio measurably at same seed (sensible band)", mask_ok, &fail)
+	makecheck_check("each feature mask keeps land/water ratio in bounds (>2% land)", feature_ratio_ok, &fail)
 
 	// Distinct presets: every grid hash differs; at normal map sizes every
-	// pair also differs by >= 0.05 land ratio.
+	// pair of coastal masks also differs by >= 0.03 land ratio (feature masks
+	// are covered by their own ratio bounds + shape assertions).
 	shapes_distinct := true
 	ratios_distinct := true
 	for i in 1 ..< hm.PROC_MASK_COUNT {
 		for j in i + 1 ..< hm.PROC_MASK_COUNT {
 			if hashes[i] == hashes[j] {
 				shapes_distinct = false
+			}
+			mi := hm.Proc_Mask(i)
+			mj := hm.Proc_Mask(j)
+			if hm.proc_mask_is_feature(mi) || hm.proc_mask_is_feature(mj) {
+				continue
 			}
 			if abs(ratios[i] - ratios[j]) < 0.03 && size >= 256 {
 				ratios_distinct = false
@@ -471,11 +649,12 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		}
 	}
 	makecheck_check("all mask presets are distinct grids", shapes_distinct, &fail)
-	makecheck_check("all mask presets have distinct land/water ratios (normal size, >=0.03)", ratios_distinct, &fail)
+	makecheck_check("coastal masks have distinct land/water ratios (normal size, >=0.03)", ratios_distinct, &fail)
 
 	// Masks also move the ratio with erosion off (Sea/theme still compose).
 	none0_ratio := makecheck_land_ratio(off0)
 	mask0_ok := true
+	feature0_ok := true
 	fmt.printf("mask ratios (erosion 0): none %.3f\n", none0_ratio)
 	for mask in hm.Proc_Mask {
 		if mask == .None {
@@ -484,12 +663,17 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		hs := makecheck_build(size, theme, seed, 0, 0, mask, scale_mult, sea_user)
 		r := makecheck_land_ratio(hs)
 		fmt.printf("  %-16s land %.3f\n", hm.PROC_MASK_NAMES[int(mask)], r)
-		if abs(r - none0_ratio) < 0.05 {
+		if hm.proc_mask_is_feature(mask) {
+			if !(r > 0.02 && r <= 1.0) {
+				feature0_ok = false
+			}
+		} else if abs(r - none0_ratio) < 0.05 {
 			mask0_ok = false
 		}
 		delete(hs)
 	}
-	makecheck_check("each mask changes land/water ratio with erosion off too", mask0_ok, &fail)
+	makecheck_check("each coastal mask changes land/water ratio with erosion off too", mask0_ok, &fail)
+	makecheck_check("feature mask ratios in bounds with erosion off too", feature0_ok, &fail)
 
 	// 4. Coast smoothness: mask-only coastal gradient + transition width,
 	// compared against the pre-smoothness reference for the original masks.
@@ -498,12 +682,36 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 	grad_ok := true
 	width_ok := true
 	improved_ok := true
+	volcano_coast_ok := true
 	for mask in hm.Proc_Mask {
 		if mask == .None {
 			continue
 		}
 		nf := makecheck_mask_field(MASK_METRIC_SIZE, seed, mask, amp)
 		nm := mask_coast_metric(nf, MASK_METRIC_SIZE)
+		if hm.proc_mask_is_feature(mask) {
+			// Feature masks intentionally force steep relief (canyons, mesas,
+			// mountain ridges); only Volcano carries a coastal shelf, which is
+			// still checked for the gentle coast bound.
+			if mask == .Volcano {
+				fmt.printf(
+					"  %-16s new maxgrad %.4f width %.1f (feature coast)\n",
+					hm.PROC_MASK_NAMES[int(mask)],
+					nm.max_step,
+					nm.mean_width,
+				)
+				if nm.max_step > MASK_MAX_GRAD || nm.mean_width < 5.0 {
+					volcano_coast_ok = false
+				}
+			} else {
+				fmt.printf(
+					"  %-16s feature mask (steep relief intentional, coast metric n/a)\n",
+					hm.PROC_MASK_NAMES[int(mask)],
+				)
+			}
+			delete(nf)
+			continue
+		}
 		has_old := makecheck_old_mask_has_ref(mask)
 		if has_old {
 			of := makecheck_old_mask_field(MASK_METRIC_SIZE, seed, mask, amp)
@@ -539,19 +747,25 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		}
 		delete(nf)
 	}
-	makecheck_check("every mask coast max-gradient <= 0.0105 raw/px", grad_ok, &fail)
-	makecheck_check("every mask coast transition width >= 5 px", width_ok, &fail)
+	makecheck_check("every coastal mask coast max-gradient <= 0.0105 raw/px", grad_ok, &fail)
+	makecheck_check("every coastal mask coast transition width >= 5 px", width_ok, &fail)
+	makecheck_check("Volcano coastal shelf smooth (max-gradient/width bound)", volcano_coast_ok, &fail)
 	makecheck_check(
 		"original masks: coast max-gradient <= 0.65x old and width >= 1.4x old",
 		improved_ok,
 		&fail,
 	)
 
-	// 5. Composition: masks + Sea slider + flow erosion.
+	// 4b. Organic / non-uniform layout proof for the reworked island masks.
+	fmt.printf("organic island layouts (mask-only %dx%d seed %d vs %d):\n", MASK_METRIC_SIZE, MASK_METRIC_SIZE, seed, seed + 1)
+	makecheck_organic_check(.Archipelago, seed, 0.45, &fail)
+	makecheck_organic_check(.Scattered_Isles, seed, 0.45, &fail)
+
+	// 5. Composition: coastal masks + Sea slider + flow erosion.
 	csize := clamp(size, 32, 128)
 	sea_ok := true
 	for mask in hm.Proc_Mask {
-		if mask == .None {
+		if mask == .None || hm.proc_mask_is_feature(mask) {
 			continue
 		}
 		dry := makecheck_build(csize, theme, seed, 0, 0, mask, scale_mult, 0.2)
@@ -565,7 +779,7 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		delete(dry)
 		delete(wet)
 	}
-	makecheck_check("every mask composes with Sea slider (dry > wet land)", sea_ok, &fail)
+	makecheck_check("every coastal mask composes with Sea slider (dry > wet land)", sea_ok, &fail)
 
 	// 6. Erosion incision + stability.
 	base := makecheck_incision(off0, size)
@@ -617,6 +831,148 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		&fail,
 	)
 
+	// 6b. Forced feature masks (11..14) on a fixed low-relief theme
+	// (Grasslands): the feature must dominate the theme's own amplitude.
+	f_none := makecheck_feature_field(size, seed, .None, scale_mult, sea_user)
+	defer delete(f_none)
+	f_none_s := makecheck_sorted_copy(f_none)
+	defer delete(f_none_s)
+	none_relief := makecheck_pct(f_none_s, 0.95) - makecheck_pct(f_none_s, 0.50)
+
+	// Mountain Range: strong positive p95-p50 relief vs None.
+	f_mt := makecheck_feature_field(size, seed, .Mountain_Range, scale_mult, sea_user)
+	defer delete(f_mt)
+	f_mt_s := makecheck_sorted_copy(f_mt)
+	defer delete(f_mt_s)
+	mt_relief := makecheck_pct(f_mt_s, 0.95) - makecheck_pct(f_mt_s, 0.50)
+	fmt.printf(
+		"feature Mountain Range: p95-p50 relief %.3f vs None %.3f (%.1fx)\n",
+		mt_relief,
+		none_relief,
+		mt_relief / max(none_relief, 0.001),
+	)
+	makecheck_check(
+		"Mountain Range forces strong positive relief vs None on low-relief theme",
+		mt_relief > none_relief * 1.5 + 0.05 && mt_relief > 0.25,
+		&fail,
+	)
+
+	// Volcano: central crater depression surrounded by a tall rim/summit,
+	// coherent island coast outside.
+	f_vol := makecheck_feature_field(size, seed, .Volcano, scale_mult, sea_user)
+	defer delete(f_vol)
+	vp := makecheck_volcano_params(seed)
+	vol_center := makecheck_sample_norm(f_vol, size, vp.cx, vp.cy)
+	ring_r := vp.cone_r * vp.crater_r * 1.12
+	ring_sum: f32 = 0
+	ring_n := 48
+	for k in 0 ..< ring_n {
+		a := f32(k) * 2 * math.PI / f32(ring_n)
+		ring_sum += makecheck_sample_norm(
+			f_vol,
+			size,
+			vp.cx + math.cos(a) * ring_r,
+			vp.cy + math.sin(a) * ring_r,
+		)
+	}
+	ring_avg := ring_sum / f32(ring_n)
+	out_sum: f32 = 0
+	out_r := vp.cone_r * 1.35
+	for k in 0 ..< ring_n {
+		a := f32(k) * 2 * math.PI / f32(ring_n)
+		out_sum += makecheck_sample_norm(
+			f_vol,
+			size,
+			vp.cx + math.cos(a) * out_r,
+			vp.cy + math.sin(a) * out_r,
+		)
+	}
+	out_avg := out_sum / f32(ring_n)
+	vol_land := makecheck_land_ratio(f_vol)
+	fmt.printf(
+		"feature Volcano: crater dip %.3f (center %.3f ring %.3f) summit %.3f land %.3f\n",
+		ring_avg - vol_center,
+		vol_center,
+		ring_avg,
+		ring_avg - out_avg,
+		vol_land,
+	)
+	makecheck_check(
+		"Volcano forces tall cone with summit and central crater depression",
+		ring_avg - vol_center > 0.15 &&
+			ring_avg - out_avg > 0.35 &&
+			vol_center > out_avg + 0.10 &&
+			vol_land > 0.15 &&
+			vol_land < 0.85,
+		&fail,
+	)
+
+	// Canyon: high plateau with a deep low notch (small low-cell share).
+	f_can := makecheck_feature_field(size, seed, .Canyon, scale_mult, sea_user)
+	defer delete(f_can)
+	f_can_s := makecheck_sorted_copy(f_can)
+	defer delete(f_can_s)
+	c05 := makecheck_pct(f_can_s, 0.05)
+	c50 := makecheck_pct(f_can_s, 0.50)
+	c90 := makecheck_pct(f_can_s, 0.90)
+	can_low_thr := c50 - 0.25
+	can_low := 0
+	for v in f_can {
+		if v < can_low_thr {
+			can_low += 1
+		}
+	}
+	can_low_frac := f32(can_low) / f32(len(f_can))
+	fmt.printf(
+		"feature Canyon: p05 %.3f p50 %.3f p90 %.3f deep-drop %.3f low-share %.2f\n",
+		c05,
+		c50,
+		c90,
+		c90 - c05,
+		can_low_frac,
+	)
+	makecheck_check(
+		"Canyon carves deep low notch inside a high plateau",
+		c90 - c05 > 0.45 && c50 > 0.60 && can_low_frac < 0.35,
+		&fail,
+	)
+
+	// Mesas: high flat-topped plateau cells with low local gradient.
+	f_mes := makecheck_feature_field(size, seed, .Mesas, scale_mult, sea_user)
+	defer delete(f_mes)
+	mes_high: f32 = 0.60
+	mes_high_n := 0
+	mes_flat_n := 0
+	mes_grad_sum: f32 = 0
+	for y in 1 ..< size - 1 {
+		for x in 1 ..< size - 1 {
+			i := y * size + x
+			if f_mes[i] > mes_high {
+				g := (abs(f_mes[i+1] - f_mes[i-1]) + abs(f_mes[i+size] - f_mes[i-size])) * 0.5
+				mes_high_n += 1
+				mes_grad_sum += g
+				if g < 0.004 {
+					mes_flat_n += 1
+				}
+			}
+		}
+	}
+	mes_high_frac := f32(mes_high_n) / f32(len(f_mes))
+	mes_flat_frac := f32(mes_flat_n) / f32(len(f_mes))
+	mes_flat_of_high := f32(mes_flat_n) / f32(max(mes_high_n, 1))
+	fmt.printf(
+		"feature Mesas: high-share %.2f flat-share %.2f flat-of-high %.2f high-mean-grad %.4f\n",
+		mes_high_frac,
+		mes_flat_frac,
+		mes_flat_of_high,
+		mes_grad_sum / f32(max(mes_high_n, 1)),
+	)
+	makecheck_check(
+		"Mesas force high flat-topped plateaus/terraces",
+		mes_high_frac > 0.12 && mes_flat_frac > 0.015 && mes_flat_of_high > 0.08,
+		&fail,
+	)
+
 	// 7. CLI mask names / aliases parse (peninsula kept as coastline alias).
 	canonical := [hm.PROC_MASK_COUNT]string{
 		"none",
@@ -630,6 +986,10 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 		"rift",
 		"inlandsea",
 		"isles",
+		"mountainrange",
+		"volcano",
+		"canyon",
+		"mesas",
 	}
 	alias_ok := true
 	for i in 0 ..< hm.PROC_MASK_COUNT {
@@ -653,10 +1013,37 @@ run_makecheck :: proc(o: Gen_Opts) -> int {
 	if m, ok := parse_mask("scattered-isles"); !ok || m != .Scattered_Isles {
 		alias_ok = false
 	}
+	if m, ok := parse_mask("mountain"); !ok || m != .Mountain_Range {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("mountains"); !ok || m != .Mountain_Range {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("gorge"); !ok || m != .Canyon {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("mesa"); !ok || m != .Mesas {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("badlands"); !ok || m != .Mesas {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("11"); !ok || m != .Mountain_Range {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("12"); !ok || m != .Volcano {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("13"); !ok || m != .Canyon {
+		alias_ok = false
+	}
+	if m, ok := parse_mask("14"); !ok || m != .Mesas {
+		alias_ok = false
+	}
 	if _, ok := parse_mask("not-a-mask"); ok {
 		alias_ok = false
 	}
-	makecheck_check("CLI mask names + aliases parse (peninsula -> coastline)", alias_ok, &fail)
+	makecheck_check("CLI mask names + aliases + numeric 0..14 parse (peninsula -> coastline)", alias_ok, &fail)
 
 	fmt.printf("checksums: legacy %016x off %016x flow20 %016x\n", makecheck_checksum(legacy), makecheck_checksum(off), makecheck_checksum(flow))
 	if fail == 0 {

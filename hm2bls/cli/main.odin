@@ -463,7 +463,7 @@ usage :: proc() {
 	fmt.println("  --blend N (0..100 band width % of height range; 0 = off)  --size N (512)  --seed N (1234)")
 	fmt.println("  --scale 1..8 (1)  --octaves 1..8 (4)  --erosion 0..60 (12)  --sea 0..100 (50)")
 	fmt.println("  --age 0..60 (0; flow/river hydraulic erosion age; 0 = classic droplets)")
-	fmt.println("  --mask none|island|archipelago|coastline|continent|atoll|twins|fjords|rift|inlandsea|isles (none)")
+	fmt.println("  --mask none|island|archipelago|coastline|continent|atoll|twins|fjords|rift|inlandsea|isles|mountainrange|volcano|canyon|mesas (none)")
 	fmt.println("  --hm-out PNG --cm-out PNG (optional grid exports)")
 	fmt.println("Colorset options: --out TXT (required)  --cm C (sample this colour map)")
 	fmt.println("  --from-save FILE.BLS (extract the save's embedded 64-colour palette)")
@@ -532,6 +532,14 @@ parse_mask :: proc(s: string) -> (hm.Proc_Mask, bool) {
 		return .Inland_Sea, true
 	case "isles", "scattered", "scatteredisles", "scattered-isles", "scattered_isles", "10":
 		return .Scattered_Isles, true
+	case "mountainrange", "mountain-range", "mountain_range", "mountain", "mountains", "11":
+		return .Mountain_Range, true
+	case "volcano", "volcanic", "12":
+		return .Volcano, true
+	case "canyon", "gorge", "13":
+		return .Canyon, true
+	case "mesas", "mesa", "badlands", "14":
+		return .Mesas, true
 	}
 	return .None, false
 }
@@ -760,7 +768,7 @@ parse_gen_flags :: proc(args: []string, o: ^Gen_Opts) -> bool {
 		case "--mask":
 			m, ok := parse_mask(val)
 			if !ok {
-				fmt.printf("error: unknown mask '%s' (try: none, island, archipelago, coastline, continent, atoll, twins, fjords, rift, inlandsea, isles)\n", val)
+				fmt.printf("error: unknown mask '%s' (try: none, island, archipelago, coastline, continent, atoll, twins, fjords, rift, inlandsea, isles, mountainrange, volcano, canyon, mesas)\n", val)
 				return false
 			}
 			o.proc_mask = m
