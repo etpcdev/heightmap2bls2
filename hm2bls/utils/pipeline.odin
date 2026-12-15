@@ -1364,7 +1364,7 @@ generate :: proc(p: Generate_Params) -> (status: string, ok: bool) {
 		lod_note = fmt.tprintf(", LOD %.0f%% cells", lod_plan_pct(lod_plan, w * h))
 	}
 	return fmt.tprintf(
-		"%d bricks -> %s (%dx%d)%s%s%s%s%s%s",
+		"%d bricks -> %s (%dx%d)%s%s%s%s%s",
 		brick_count,
 		p.out_path,
 		w,
